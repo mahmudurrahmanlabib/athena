@@ -26,6 +26,7 @@ from .connectors.chat_bot import Button, ChatBot, ChatMessage, Field, Row, priva
 from .db import Approval, Case, Draft, Knowledge, QuestLog, ScheduledJob, TeamMember, now
 from .events import OPEN_STATUSES
 from .goals import QUEST_POINTS, log_quest
+from .knowledge import repeats_a_note
 from .scope import Scope, scope_for
 
 if TYPE_CHECKING:
@@ -493,9 +494,12 @@ class TeamDesk:
         with self.db.session() as s:
             for d in s.scalars(_drafts_in(scope, select(Draft).where(Draft.status == "pending", Draft.required_level <= who.max_level))
                                .order_by(Draft.created_at).limit(MAX_QUESTS)):
-                out.append(Quest(f"approval:{d.id}", "approval", f"Approve or reject {d.kind} {d.id} r{d.revision}"
-                                 + (f" on {d.case_id}" if d.case_id else ""), d.id, f"{base}/drafts/{d.id}",
-                                 f"{d.revision}:{d.content_hash[:16]}"))
+                # A reply that repeats an internal note gets Open only: the briefing shows neither its warning nor its words.
+                whole_only = repeats_a_note(d.meta)
+                out.append(Quest(f"approval:{d.id}", "approval", f"{'Open and review' if whole_only else 'Approve or reject'} {d.kind} "
+                                 f"{d.id} r{d.revision}" + (f" on {d.case_id}" if d.case_id else "")
+                                 + (" (it repeats an internal note)" if whole_only else ""), d.id, f"{base}/drafts/{d.id}",
+                                 None if whole_only else f"{d.revision}:{d.content_hash[:16]}"))
             mine = self._mine(who)
             near = at - timedelta(minutes=policy.first_response_minutes / 2)
             for c in s.scalars(scope.filter_cases(select(Case).where(Case.org_id == org, Case.kind == "customer", Case.status.in_(OPEN_STATUSES),
@@ -560,6 +564,12 @@ class TeamDesk:
             await self._say(bot, channel, "That quest isn't yours.")
             return
         if verb == "approve" and q.kind == "approval":
+            d = self.athena.dispatcher.get(q.ref)
+            if d is not None and repeats_a_note(d.meta):  # a button posted before it was known, or from an older briefing
+                url = f"{self.config.web.public_url.rstrip('/')}/drafts/{d.id}"
+                await self._say(bot, channel, f"That reply repeats an internal note, so it isn't approved from here. "
+                                              f"Open it to read the warning and the whole reply, and decide there: {url}")
+                return
             rev, _, shown = pinned.partition(":")
             done, outcome = await bot.decision(user, "approve", q.ref, int(rev) if rev.isdigit() else 0, content_hash=shown)
             if done:

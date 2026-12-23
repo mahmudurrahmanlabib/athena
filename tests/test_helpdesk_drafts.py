@@ -155,7 +155,7 @@ def test_a_published_reply_closes_the_loop(tmp_path, monkeypatch, fake):
 def test_a_reply_repeating_an_internal_list_stays_in_athena(tmp_path, monkeypatch, fake):
     athena = world(tmp_path, monkeypatch, fake, owner=SAM)
     case = case_for(athena, "11")
-    listed = {"internal_list": [{"entry_id": "k1", "title": "Panel fields", "words": 14}]}
+    listed = {"internal_list": [{"knowledge_id": "k1", "title": "Panel fields", "labels": ["Max upload", "Memory limit"]}]}  # ListedFrom.meta()
     d = athena.dispatcher.create_draft(kind="reply", body="Hi! Set these:\n- Max upload\n- Memory limit", case_id=case.id,
                                        meta=listed)
     d = asyncio.run(athena.dispatcher.submit(d))

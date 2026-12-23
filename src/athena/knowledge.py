@@ -154,7 +154,8 @@ _NOT_A_LABEL = frozenset((
     "them their theirs who whom whose which what is are was were be been being am has have had do does did will "
     "would can could should shall must not never because until unless").split())
 # Words that make an item a credential, not a label, matched as whole words; a digit anywhere in an item does the same.
-# Underscores stay: setting names such as upload_max_filesize are what the exception is for.
+# Underscores stay: setting names such as upload_max_filesize are what the exception is for. Each part of such a name
+# is checked too, so db_password, api_key or client_secret is a credential (round 7).
 _SECRET_WORDS = frozenset((
     "password passwords passwd pass pin pins token tokens secret secrets key keys login logins credential credentials "
     "auth").split())
@@ -229,7 +230,7 @@ class _Words:
 
 
 def _secret(word: str) -> bool:
-    return word in _SECRET_WORDS or any(c.isdigit() for c in word)
+    return word in _SECRET_WORDS or any(part in _SECRET_WORDS for part in word.split("_")) or any(c.isdigit() for c in word)
 
 
 def _usable(word: str) -> bool:
@@ -353,8 +354,10 @@ def _labels(entry: _Words, runs: list[tuple[int, int]]) -> list[str] | None:
                     return None
                 if label not in out:
                     out.append(label)
+                    if len(out) > LIST_SHOWN_LABELS:  # already too many to show: the rest can't change that
+                        return None
                 item = []
-    return out if len(out) <= LIST_SHOWN_LABELS else None
+    return out
 
 
 def _words_of(grams: set[str], words: list[str]) -> str:
@@ -429,6 +432,14 @@ def reply_check(store: KnowledgeStore, config: Any, text_: str, case_id: str | N
     if found is not None or not listed:
         return found, {}
     return None, {"internal_list": [x.meta() for x in listed]}  # every one: the person approving sees them all
+
+
+def repeats_a_note(meta: dict[str, Any] | None) -> bool:
+    """Whether a draft carries a record that it repeats an internal note (a list, or a word-for-word quote after an edit).
+    Such a reply is approved only where the whole warning and the whole reply are shown (chat_bot.approvable_card, the
+    console, the chat app): never from a place that shows a title or part of it."""
+    meta = meta or {}
+    return bool(meta.get("internal_list") or meta.get("internal_quote"))
 
 
 def listed_line(meta: dict[str, Any] | None) -> str:

@@ -43,7 +43,7 @@ from .db_mcp import OAuthClient, OAuthCode, OAuthRequest
 from .db_mcp import OAuthToken as TokenRow
 from .dispatch import DispatchError
 from .identity import Principal, read_only
-from .knowledge import listed_line
+from .knowledge import listed_line, repeats_a_note
 from .policy import NOT_REVIEWERS
 from .scope import scope_for
 from .tooling import ToolContext
@@ -286,7 +286,8 @@ DESCRIPTIONS = {
     "draft_issue": "Draft a structured engineering issue for a case. A person files it after review.",
     "draft_reply": "Draft a customer-facing reply. Nothing is sent until a reviewer approves it in Athena. "
                    "Write it in the case's `product_voice` (get_case) when it has one.",
-    "approve_draft": "Approve a pending draft as yourself, up to your level on that product. Athena then sends it.",
+    "approve_draft": "Approve a pending draft as yourself, up to your level on that product. Athena then sends it. A reply that repeats "
+                     "an internal note has no content_hash in my_queue: a person approves it in Athena.",
     "my_goals": "Your goals and today's quests.",
     RECHECK_TOOL: "Check waiting drafts you can see against where their cases stand now. Drafts that no longer apply (the case "
                   "was closed or answered, the conversation is gone) are withdrawn with the reason; the rest are kept. Nothing "
@@ -356,6 +357,14 @@ async def call_tool(athena: Athena, p: Principal, name: str, args: dict[str, Any
                 case_id, refused = d.case_id, "external_investigation"
                 raise DispatchError("an external agent handed this draft over, so a person approves it in Athena (Approvals), "
                                     "not through this connection")
+            if d is not None and repeats_a_note(d.meta):
+                # It repeats an internal note: a list reply_check let through only because a person reads it, or a quote a
+                # person's edit added. An agent holding this token could have drafted it itself, so a person approves it
+                # in Athena, where the whole warning and the whole reply are shown.
+                athena.dispatcher.may_approve(d.id, p.id)
+                case_id, refused = d.case_id, "internal_note"
+                raise DispatchError("this reply repeats an internal note, so a person approves it in Athena (the console or "
+                                    f"the chat app), not through this connection: {_draft_url(athena, d.id)}")
             # Both come from what the agent read: defaulting to the current ones would approve a draft it never saw.
             d = await athena.dispatcher.approve(str(args["draft_id"]), p.id, revision=int(args["revision"]),
                                                 content_hash=str(args["content_hash"]), via="mcp", note=str(args.get("note") or ""))
@@ -414,13 +423,27 @@ def my_queue(athena: Athena, p: Principal) -> dict[str, Any]:
                 Case.id.in_({d.case_id for d in athena.dispatcher.pending(scope=scope) if d.case_id})))}
         for d in athena.dispatcher.pending(scope=scope):
             if athena.policy.can_approve(p, d.required_level, products.get(d.case_id or "")):
-                drafts.append({"draft_id": d.id, "revision": d.revision, "content_hash": d.content_hash, "kind": d.kind,
-                               "level": d.required_level, "case_id": d.case_id, "body": d.body[:1500],
+                # A reply that repeats an internal note has no hash: approve_draft refuses it, a person approves it in Athena.
+                drafts.append({"draft_id": d.id, "revision": d.revision, "kind": d.kind,
+                               **({"approve_in_athena": _draft_url(athena, d.id)} if repeats_a_note(d.meta) else {"content_hash": d.content_hash}),
+                               "level": d.required_level, "case_id": d.case_id, **_body(d, 1500),
                                "internal_summary": d.internal_summary,
                                **({"internal_list": listed} if (listed := listed_line(d.meta)) else {}),  # knowledge.reply_check
                                # A hand-over from an external agent: approve_draft refuses it here, a person approves it in Athena.
                                **({"from_external_agent": True} if investigations.of(d) else {})})
     return {"cases": rows[:50], "approvals": drafts[:30], "you": {"id": p.id, "role": p.role, "max_level": p.max_level}}
+
+
+def _draft_url(athena: Athena, draft_id: str) -> str:
+    return f"{athena.config.web.public_url.rstrip('/')}/drafts/{draft_id}"
+
+
+def _body(d: Any, limit: int) -> dict[str, Any]:
+    """A draft's body for an agent: cut to `limit` characters, except a reply that repeats an internal note, which comes
+    whole and says so: the agent sees what a person will be asked to approve in Athena."""
+    if repeats_a_note(d.meta):
+        return {"body": d.body, "body_is_whole": True}
+    return {"body": d.body[:limit]}
 
 
 def my_goals(athena: Athena, p: Principal) -> dict[str, Any]:

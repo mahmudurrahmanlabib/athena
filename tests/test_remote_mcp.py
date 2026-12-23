@@ -491,3 +491,49 @@ def test_the_tool_list_names_the_reply_rules_only_with_the_flag(world, on):
             assert "reply rules" in described[name], described[name]
         else:  # as before the flag existed
             assert described[name] == DESCRIPTIONS[name] and "rules" not in described[name]
+
+
+# A reply that repeats an internal note is approved by a person in Athena, never over this connection (round 7, G1): an
+# agent holding a reviewer's token could otherwise draft one and approve it itself. my_queue and get_case show its
+# warning and its whole body, and give no hash to approve it with; other drafts are cut and approvable as before.
+
+LONG_LIST_REPLY = "Hi! Please check these fields on your screen: Name, Email, Phone.\n\n" + "Then try again, please. " * 120
+
+
+@pytest.mark.parametrize("meta", [{"internal_list": [{"knowledge_id": "k1", "title": "Ticket note", "labels": ["Name", "Email", "Phone"]}]},
+                                  {"internal_quote": {"knowledge_id": "k1", "title": "Ticket note"}}], ids=["a list", "a quote"])
+def test_mcp_shows_the_whole_reply_that_repeats_an_internal_note(world, meta):
+    athena, c, cases = world
+    assert len(LONG_LIST_REPLY) > 2000
+    mcp = Mcp(c, connect(c, "kim")["access_token"])
+
+    def shown(draft_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        queued = {row["draft_id"]: row for row in json.loads(mcp.call("my_queue")[0])["approvals"]}
+        opened = {d["id"]: d for d in json.loads(mcp.call("get_case", case_id=cases["klasio"])[0])["open_drafts"]}
+        return queued[draft_id], opened[draft_id]
+
+    noted = athena.dispatcher.create_draft(kind="reply", body=LONG_LIST_REPLY, case_id=cases["klasio"], meta=meta)
+    queued, opened = shown(noted.id)
+    assert queued["body"] == LONG_LIST_REPLY and queued["body_is_whole"] is True and queued["internal_list"]
+    assert "content_hash" not in queued and queued["approve_in_athena"].endswith(f"/drafts/{noted.id}")
+    assert opened["body"] == LONG_LIST_REPLY and opened["body_is_whole"] is True and opened["internal_list"]
+    plain = athena.dispatcher.create_draft(kind="reply", body=LONG_LIST_REPLY, case_id=cases["klasio"])
+    queued, opened = shown(plain.id)  # as before
+    assert queued["body"] == LONG_LIST_REPLY[:1500] and "body_is_whole" not in queued and queued["content_hash"] == plain.content_hash
+    assert opened["body"] == LONG_LIST_REPLY[:2000] and "body_is_whole" not in opened
+
+
+@pytest.mark.parametrize("meta", [{"internal_list": [{"knowledge_id": "k1", "title": "Ticket note", "labels": ["Name", "Email", "Phone"]}]},
+                                  {"internal_quote": {"knowledge_id": "k1", "title": "Ticket note"}}], ids=["a list", "a quote"])
+def test_an_agent_cannot_approve_a_reply_that_repeats_an_internal_note_over_mcp(world, meta):
+    athena, _, cases = world
+    kim = athena.identity.get("kim")
+    d = athena.dispatcher.create_draft(kind="reply", body="Please check Name, Email and Phone.", case_id=cases["klasio"], meta=meta)
+    text, error = asyncio.run(call_tool(athena, kim, "approve_draft", {"draft_id": d.id, "revision": d.revision,
+                                                                       "content_hash": d.content_hash}))
+    assert error and "repeats an internal note" in text and "in Athena" in text, text
+    assert athena.dispatcher.get(d.id).status == "pending"
+    with athena.db.session() as s:
+        refused = [a.detail.get("refused") for a in s.scalars(select(AuditEvent).where(AuditEvent.action == "mcp.tool"))
+                   if a.detail.get("tool") == "approve_draft"]
+    assert refused == ["internal_note"]

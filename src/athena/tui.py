@@ -48,6 +48,7 @@ from .commands import COMMANDS, run_command
 from .config import athena_home
 from .db import Case
 from .dispatch import short_hash
+from .knowledge import repeats_a_note
 from .tooling import Tool
 
 ACCENT = "#9c86ff"
@@ -274,7 +275,8 @@ class Tui:
         self.status = _Status(
             attention=len(cases) + len(incidents),
             drafts=[(d.id, _draft_hint(d)) for d in drafts],
-            approvals=[(f"{d.id} {d.revision} {short_hash(d.content_hash)}", _draft_hint(d)) for d in drafts],
+            # A reply that repeats an internal note isn't offered to /approve, which refuses it: the console shows its warning.
+            approvals=[(f"{d.id} {d.revision} {short_hash(d.content_hash)}", _draft_hint(d)) for d in drafts if not repeats_a_note(d.meta)],
             cases=[(c.id, f"[{c.severity}] {_short(c.title, 50)}") for c in cases + [c for c in recent if c.id not in seen]],
         )
 

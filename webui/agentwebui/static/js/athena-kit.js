@@ -5,6 +5,7 @@ import { html, useState, useEffect, useRef, store, useStore, toast, cx, ago, nav
 import { Icon } from './icons.js';
 import { pageHref } from './athena-embed.js';
 import { ProductPicker, showAllProducts } from './athena-product.js';
+import { afterSave } from './athena-draft.js';
 
 const POLL_MS = 30000;
 const REFRESH = 'awl:athena-refresh';
@@ -431,7 +432,7 @@ export function DraftCard({ draft, onChanged, withCase = true, head = true }) {
     onChanged?.();
   });
   const save = () => act('edit', hasSubject ? { body, subject } : { body }, (next) => {
-    setShown({ ...shown, ...next });
+    setShown(afterSave(shown, next)); // a warning the edit took out goes with the old revision
     setChanged(false);
     setMode(null);
     setBody(next.body || '');

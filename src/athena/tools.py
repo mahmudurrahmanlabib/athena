@@ -21,7 +21,7 @@ from . import investigations, no_reply, permissions, product_voice, technical_le
 from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, now
 from .helpdesk import is_team_reply
 from .identity import Principal, read_only, read_only_words
-from .knowledge import listed_line, reply_check
+from .knowledge import listed_line, repeats_a_note, reply_check
 from .policy import NOT_REVIEWERS, Level
 from .redact import redact
 from .scope import Scope, scope_for
@@ -472,7 +472,9 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
             for m in msgs
         ],
         "open_drafts": [{"id": d.id, "kind": d.kind, "revision": d.revision, "status": d.status, "level": d.required_level,
-                         "body": d.body[:2000], **({"internal_list": x} if (x := listed_line(d.meta)) else {})}
+                         # A reply that repeats an internal note comes whole and says so: an agent may approve it only having seen it all.
+                         **({"body": d.body, "body_is_whole": True} if repeats_a_note(d.meta) else {"body": d.body[:2000]}),
+                         **({"internal_list": x} if (x := listed_line(d.meta)) else {})}
                         for d in drafts],
         "engineering_issues": [{"url": i.url, "title": i.title, "state": i.state, "owner": i.owner,
                                 "next_update_due": _iso(i.next_update_due)} for i in devs],

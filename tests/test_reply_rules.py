@@ -9,6 +9,7 @@ comma-separated list may repeat an internal entry; nothing else does, and a refu
 from __future__ import annotations
 
 import importlib
+import json
 import re
 import time
 from pathlib import Path
@@ -892,7 +893,8 @@ async def test_every_approval_surface_shows_the_list_line_before_the_reviewer_no
             assert page.index(LINE) < page.index("For the reviewer:")
     plain = await new_case(athena, n=2)
     await athena.toolbox.call("draft_reply", {"case_id": plain, "body": "Please try again."}, ToolContext(case_id=plain))
-    assert "internal_list" not in athena.dispatcher.describe(drafts_of(athena, plain)[0])
+    plain_card = athena.dispatcher.describe(drafts_of(athena, plain)[0])
+    assert plain_card["internal_list"] is None and plain_card["internal_list_hint"] is None  # said, so an edited card drops it
 
 
 # ----- items that hold a number or a credential word are never labels (round 3, item 3) -----------------------------------
@@ -910,6 +912,12 @@ SECRET_ITEMS = {
     "auth": "basic auth",
     "a digit": "upload size 64",
     "a version": "php8 runtime",
+    # A setting name is one word with underscores: each part counts (round 7, G4).
+    "a snake_case password": "db_password",
+    "a snake_case key": "api_key",
+    "a snake_case token": "auth_token",
+    "a snake_case secret": "client_secret",
+    "a path to keys": "api_keys_path",
 }
 
 
@@ -928,7 +936,7 @@ async def test_a_list_with_a_number_or_a_credential_word_stays_refused(tmp_path,
 
 async def test_setting_names_with_underscores_are_still_labels(tmp_path):
     athena = build(tmp_path)
-    items = f"{FIELDS}, upload_max_filesize, post_max_size, api_keys_path"
+    items = f"{FIELDS}, upload_max_filesize, post_max_size, max_input_vars"  # api_keys_path names keys: SECRET_ITEMS
     note(athena, "FlyWP", f"Server form: {items}. The customer is on the legacy plan.")
     case_id = await new_case(athena)
     assert quote(athena, f"Please set {items} in the panel.", case_id) is None
@@ -1593,8 +1601,11 @@ async def card_draft(athena: Athena, meta: dict[str, Any] | None, body: str = LI
     return athena.dispatcher.describe(athena.dispatcher.create_draft(kind="reply", body=body, case_id=case_id, meta=meta or {}))
 
 
+# A card shows a reply through private(): an address or a phone number it masks is not what goes out (round 7, item 6).
+MASKED = LIST_REPLY + " Write to billing@example.com if it fails."
 SURFACE_CASES = {"one note": (1, LIST_REPLY, True), "forty notes": (40, LIST_REPLY, False),
-                 "a long reply": (1, "Hi! " + "Please try again. " * 200, False), "a long plain reply": (0, "Hi! " + "Try. " * 700, True)}
+                 "a long reply": (1, "Hi! " + "Please try again. " * 200, False), "a long plain reply": (0, "Hi! " + "Try. " * 700, True),
+                 "a masked reply": (1, MASKED, False), "a masked plain reply": (0, MASKED, True)}
 
 
 @pytest.mark.parametrize("case", list(SURFACE_CASES), ids=list(SURFACE_CASES))
@@ -1650,7 +1661,8 @@ async def test_a_telegram_card_that_cannot_show_everything_has_no_approve(tmp_pa
 
 # Discord shows the summary in an embed cut at 1,900 characters and the reply in one cut at 3,600 (main's #175).
 DISCORD_CASES = {"one note": (1, LIST_REPLY, True), "forty notes": (40, LIST_REPLY, False),
-                 "a long reply": (1, "Hi! " + "Please try again. " * 250, False), "a long plain reply": (0, "Hi! " + "Try. " * 900, True)}
+                 "a long reply": (1, "Hi! " + "Please try again. " * 250, False), "a long plain reply": (0, "Hi! " + "Try. " * 900, True),
+                 "a masked reply": (1, MASKED, False), "a masked plain reply": (0, MASKED, True)}
 
 
 def discord_bot(athena: Athena) -> Any:
@@ -1776,3 +1788,203 @@ async def test_a_list_after_a_clause_still_shows_exactly_the_labels_it_lets_thro
     labels = ["blame upstream vendor", "keep billing active", "delay refund request", "close old tickets", "skip status page"]
     note(athena, "FlyWP", f"We secretly decided to drop legacy customer, {', '.join(labels)}.")
     assert listed(athena, f"Hi! Please {', '.join(labels)}.") == labels  # the clause's item is not one of them
+
+
+# ----- round 7: the shift briefing, MCP, the terminal and masked text -------------------------------------------------
+
+BRIEFING_RECORDS = {"a one-note list": many_notes(1), "a forty-note list": many_notes(40),
+                    "a quote": {"internal_quote": [{"knowledge_id": "k1", "title": "Ticket note"}]}}
+
+
+async def briefed_on_slack(tmp_path: Any, meta: dict[str, Any]) -> tuple[Athena, Any, Any, Draft]:
+    """A Lead on "Briefing only" whose start-of-shift briefing lists a reply carrying `meta` (team.py quests)."""
+    from test_team import dhaka, dm, press, team
+
+    athena, bot, fake = team(tmp_path)
+    athena.config.features = {**athena.config.features, "internal_quote_lists": True}
+    await dm(bot, "hello athena")
+    await press(bot, "athena_setup_keep")
+    await press(bot, "athena_setup_notify", "briefing")
+    await press(bot, "athena_setup_confirm")
+    case_id = (await athena.ingest(message_event())).case_id
+    d = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body=LIST_REPLY, case_id=case_id, meta=meta))
+    await athena.team.tick(at=dhaka(9, 30))
+    return athena, bot, fake, d
+
+
+def quest_row(athena: Athena, d: Draft) -> Any:
+    from athena.db import QuestLog
+
+    with athena.db.session() as s:
+        return s.scalars(select(QuestLog).where(QuestLog.kind == "approval", QuestLog.ref == d.id)).one()
+
+
+@pytest.mark.parametrize("record", list(BRIEFING_RECORDS), ids=list(BRIEFING_RECORDS))
+async def test_a_slack_briefing_offers_no_approve_for_a_reply_that_repeats_a_note(tmp_path, record):
+    from test_team import last_text, press
+
+    athena, bot, fake, d = await briefed_on_slack(tmp_path, BRIEFING_RECORDS[record])
+    brief = fake.of("chat.postMessage")[-1]
+    ids = [e["action_id"] for b in brief["blocks"] if b["type"] == "actions" for e in b["elements"]]
+    assert "athena_quest_open" in ids and "athena_quest_approve" not in ids  # Open stays: the console shows it whole
+    # A button posted before this change still names the revision; pressing it sends nothing.
+    await press(bot, "athena_quest_approve", f"{quest_row(athena, d).id}:{d.revision}:{d.content_hash[:16]}")
+    assert athena.dispatcher.get(d.id).status == "pending"
+    assert "Open it to read the warning" in last_text(fake) and f"/drafts/{d.id}" in last_text(fake)
+
+
+async def test_a_slack_briefing_still_approves_a_plain_reply(tmp_path):
+    from test_team import press
+
+    athena, bot, fake, d = await briefed_on_slack(tmp_path, {})
+    brief = fake.of("chat.postMessage")[-1]
+    [value] = [e["value"] for b in brief["blocks"] if b["type"] == "actions" for e in b["elements"] if e["action_id"] == "athena_quest_approve"]
+    await press(bot, "athena_quest_approve", value)
+    assert athena.dispatcher.get(d.id).status == "sent"
+
+
+@pytest.mark.parametrize("record", list(BRIEFING_RECORDS), ids=list(BRIEFING_RECORDS))
+async def test_a_mattermost_briefing_offers_no_approve_for_a_reply_that_repeats_a_note(tmp_path, record):
+    from test_mattermost import act
+    from test_mattermost import build as mm_build
+    from test_team import dhaka
+
+    athena, bot, fake = mm_build(tmp_path)
+    athena.config.features = {**athena.config.features, "internal_quote_lists": True}
+    athena.config.timezone = "Asia/Dhaka"
+    bot.on_ws_event({"event": "posted", "data": {"post": json.dumps({"id": "h1", "user_id": "mmlead", "channel_id": "dm1",
+                                                                     "message": "Hello Athena"}), "channel_type": "D"}})
+    await bot.drain()
+    member = athena.team.member("mattermost", "mmlead")
+    await act(bot, "mmlead", "athena_setup_keep", member.id)
+    await act(bot, "mmlead", "athena_setup_notify", "briefing")
+    await act(bot, "mmlead", "athena_setup_confirm", member.id)
+    case_id = (await athena.ingest(message_event())).case_id
+    d = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body=LIST_REPLY, case_id=case_id,
+                                                                      meta=BRIEFING_RECORDS[record]))
+    await athena.team.tick(at=dhaka(9, 30))
+    brief = [p for p in fake.of("POST", "/posts") if "quests" in p.get("message", "")][-1]
+    actions = [a["integration"]["context"]["action"] for x in brief["props"]["attachments"] for a in x.get("actions") or []]
+    assert "athena_quest_approve" not in actions and "athena_quest_snooze" in actions
+    await act(bot, "mmlead", "athena_quest_approve", f"{quest_row(athena, d).id}:{d.revision}:{d.content_hash[:16]}")
+    assert athena.dispatcher.get(d.id).status == "pending"
+    assert f"/drafts/{d.id}" in fake.of("POST", "/posts")[-1]["message"]
+
+
+# /approve, typed in the terminal, ACP or the web chat, takes an id, a revision and a hash: the suggestion it was picked
+# from shows a mark, not the warning and the reply. A reply that repeats a note is approved where both are shown (item 5).
+
+@pytest.mark.parametrize("record", list(BRIEFING_RECORDS), ids=list(BRIEFING_RECORDS))
+@pytest.mark.parametrize("via", ["cli", "acp", "web"])
+async def test_the_approve_command_sends_a_reply_that_repeats_a_note_to_the_console(tmp_path, via, record):
+    from athena.commands import run_command
+    from athena.connectors.chat_bot import Collector
+
+    athena = build(tmp_path)
+    case_id = await new_case(athena)
+    d = athena.dispatcher.create_draft(kind="reply", body=LIST_REPLY, case_id=case_id, meta=BRIEFING_RECORDS[record])
+    said = Collector()
+    await run_command(athena, "/approvals", said, via=via, operator=athena.identity.get("lead"))
+    [card] = [x for x in said.parts if LIST_REPLY in x]
+    assert f"/approve {d.id}" not in card and f"/drafts/{d.id}" in card
+    said = Collector()
+    await run_command(athena, f"/approve {d.id} {d.revision} {d.content_hash[:16]}", said, via=via, operator=athena.identity.get("lead"))
+    assert athena.dispatcher.get(d.id).status == "pending"
+    assert "repeats an internal note" in " ".join(said.parts) and f"/drafts/{d.id}" in " ".join(said.parts)
+
+
+# ----- the rules parser follows CommonMark's HTML blocks (round 7, item 3 and G2) --------------------------------------------
+
+# Every CommonMark type-6 tag the parser left out in round 6, and type 7: any complete tag alone on its line. Each opens an
+# HTML block that swallows the fence after it, so Markdown shows no code block where Athena would read one.
+TYPE_6_MISSED = ["base", "basefont", "body", "caption", "center", "col", "colgroup", "dir", "frame", "frameset", "head", "html",
+                 "legend", "link", "menu", "menuitem", "noframes", "optgroup", "option", "param", "search", "track"]
+TYPE_7 = ["<span>", "</span>", '<span class="x">', "<custom-box>", "</custom-box>", "<customer name>"]
+
+
+@pytest.mark.parametrize("opener", [f"<{t}>" for t in TYPE_6_MISSED] + [f"</{t}>" for t in ("center", "caption", "menu")]
+                         + [f"  <{t.upper()} x=1>" for t in ("center", "legend")] + TYPE_7)
+def test_a_fence_right_after_an_html_block_approves_no_wording(opener):
+    rules = f"{opener}\n```\n{TEMPLATE}\n```\n{SECRET}.\n```\nThanks.\n```"
+    assert product_voice.approved_wording(rules) == [] and product_voice.code_block_problem(rules), rules
+
+
+# An ordinary rule may name a placeholder that is also a tag name: inside a line it opens no block (G2d).
+INLINE_TAG_RULES = ["Confirm the customer's <address>", "Include the ticket <title>", "Write a short <summary>",
+                    "Link the help <article>", "Ask them to complete the <form>", "Send them the <link> to the guide",
+                    "Mention the <span> of days, then <center> the reply on them"]
+
+
+@pytest.mark.parametrize("line", INLINE_TAG_RULES)
+def test_a_tag_name_inside_a_rule_still_approves_wording(line):
+    rules = f"{line}.\n```\n{TEMPLATE}\n```"
+    assert product_voice.approved_wording(rules) == [TEMPLATE] and not product_voice.code_block_problem(rules)
+
+
+# Link reference definitions whose titles span lines (CommonMark 4.7) around fence lines: a fence interrupts the first
+# definition, so Markdown pairs the fences exactly as Athena does. Whatever Athena approves is what Markdown shows as code.
+LINK_DEFINITIONS = {
+    "titles holding the fences": f'[a]: /x "\n```\n"\n{SECRET}.\n[b]: /y "\n```\n"\n```\n{TEMPLATE}\n```',
+    "a title around one fence": f'[a]: /x "\n```\n{SECRET}.\n"\n```\n{TEMPLATE}\n```',
+    "a definition inside a block": f'```\n[a]: /x "\n```\n{SECRET}.\n"\n```\n{TEMPLATE}\n```',
+}
+
+
+@pytest.mark.parametrize("rules", list(LINK_DEFINITIONS.values()), ids=list(LINK_DEFINITIONS))
+def test_approved_wording_is_only_what_markdown_shows_as_code(rules):
+    from markdown_it import MarkdownIt
+
+    shown = [t.content.rstrip("\n") for t in MarkdownIt("commonmark").parse(rules) if t.type == "fence"]
+    approved = product_voice.approved_wording(rules)
+    assert all(block in shown for block in approved), (approved, shown)
+    assert not any(f"{SECRET}." == block.strip() for block in approved if block not in shown)
+
+
+# ----- every card says what to check, and drops the warning once an edit takes the note out (round 7, G3) ------------------
+
+async def test_a_case_and_a_saved_edit_carry_the_quote_hint_and_drop_a_cleared_warning(tmp_path, monkeypatch):
+    from athena.knowledge import LIST_HINT, QUOTE_HINT
+
+    athena = with_accounts(tmp_path, monkeypatch)
+    entry = note(athena, "FlyWP")
+    case_id = await new_case(athena)
+    d = athena.dispatcher.create_draft(kind="reply", body=LIST_REPLY, case_id=case_id,
+                                       meta={"internal_quote": {"knowledge_id": entry, "title": "Ticket note"}})
+    listed = athena.dispatcher.create_draft(kind="reply", body=LIST_REPLY, case_id=await new_case(athena, n=2), meta=many_notes(1))
+    assert athena.dispatcher.describe(listed)["internal_list_hint"] == LIST_HINT
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        login(c, "nadia")
+        [shown] = c.get(f"/api/cases/{case_id}").json()["drafts_pending"]
+        assert shown["internal_list"].startswith("Repeats an internal note word for word") and shown["internal_list_hint"] == QUOTE_HINT
+        r = c.post(f"/api/drafts/{d.id}/edit", json={"body": "Please try the upload again and tell us how it goes."})
+        assert r.status_code == 200, r.text
+        saved = r.json()
+        assert "internal_list" in saved and saved["internal_list"] is None and saved["internal_list_hint"] is None
+
+
+async def test_a_discord_card_says_approve_in_the_console_before_a_long_headline(tmp_path):
+    from athena.connectors.chat_bot import CONSOLE_ONLY
+
+    athena = build(tmp_path, discord_bot=True)
+    draft = await card_draft(athena, many_notes(40))
+    card = discord_bot(athena)._message("Approval needed: " + "a very long headline " * 100, draft, None)
+    assert card["content"].startswith(CONSOLE_ONLY)  # the cut at 1,900 takes the headline's end, never the notice (G5)
+    assert not any(b.get("custom_id", "").startswith("athena_approve|") for bar in card["components"] for b in bar["components"])
+
+
+def test_reading_labels_stops_once_there_are_too_many_to_show():
+    from types import SimpleNamespace
+
+    from athena.knowledge import LIST_SHOWN_LABELS, _labels
+
+    class Counted(list):
+        reads = 0
+
+        def __getitem__(self, i: Any) -> Any:
+            Counted.reads += 1
+            return super().__getitem__(i)
+
+    n = 2000
+    entry = SimpleNamespace(written=Counted(f"field{i}" for i in range(n)), gaps=[", "] * n)
+    assert _labels(entry, [(i, i) for i in range(n)]) is None  # type: ignore[arg-type]
+    assert Counted.reads == LIST_SHOWN_LABELS + 1  # G6: not one read per run

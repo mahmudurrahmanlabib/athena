@@ -9,7 +9,7 @@ from typing import Any
 from . import permissions
 from .dispatch import DispatchError, short_hash
 from .identity import read_only, read_only_words
-from .knowledge import listed_line
+from .knowledge import listed_line, repeats_a_note
 from .providers.base import Listener
 from .reports import daily_briefing
 from .scope import scope_for
@@ -106,7 +106,9 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
             if not drafts:
                 await say("No drafts waiting.")
             for d in drafts:
-                how = (f"[Review in the console]({athena.dispatcher.describe(d)['console_url']})" if via in TEAM_CHAT
+                # A reply that repeats an internal note is approved in the console, where its warning and the whole
+                # reply are shown: /approve refuses it (round 7).
+                how = (f"[Review in the console]({athena.dispatcher.describe(d)['console_url']})" if via in TEAM_CHAT or repeats_a_note(d.meta)
                        else f"`/approve {d.id} {d.revision} {short_hash(d.content_hash)}`")
                 listed = listed_line(d.meta)  # a reply that repeats a list from an internal note says so before anything else
                 await say(f"**{d.id}** r{d.revision} · {d.kind} · L{d.required_level} · case `{d.case_id}`\n"
@@ -121,6 +123,10 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
                 # The revision and hash come from the /approvals listing the person read, never from the draft as it is now.
                 if len(args) < 3 or not args[1].isdigit():
                     raise DispatchError("usage: /approve <draft_id> <revision> <hash>, as /approvals shows them")
+                found = athena.dispatcher.get(args[0])
+                if found is not None and repeats_a_note(found.meta):
+                    raise DispatchError("that reply repeats an internal note, so it isn't approved by command. Open it to read "
+                                        f"the warning and the whole reply, and decide there: {athena.dispatcher.describe(found)['console_url']}")
                 d = await athena.dispatcher.approve(args[0], operator.id, revision=int(args[1]), content_hash=args[2], via=via)
                 await say(f"Approved {d.id} r{d.revision} as {operator.id}: now **{d.status}**.")
             else:

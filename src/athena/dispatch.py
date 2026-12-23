@@ -21,7 +21,7 @@ from .db_notices import Notice
 from .evidence import as_list
 from .helpdesk import ATHENA, freescout_user_id, team_answered
 from .identity import ConfigIdentityProvider, IdentityProvider
-from .knowledge import KnowledgeStore, listed_line
+from .knowledge import KnowledgeStore, listed_hint, listed_line
 from .policy import Level, Policy
 from .redact import forget_known
 from .scope import Scope, scope_for
@@ -907,8 +907,11 @@ class Dispatcher:
             # the claim check of this revision, if one ran, held against the product's reply rules as they are now
             "verification": verification.view_for(self.config, self.db, d),
         }
-        if listed := listed_line(d.meta):  # a reply that repeats a list from an internal note: the reviewer reads it first
-            out["internal_list"] = listed
+        # A reply that repeats a list from an internal note, or a note word for word: the reviewer reads the line first,
+        # then what to check. Both are always said (None when it repeats nothing), so a card that saved an edit drops a
+        # warning the edit took out.
+        out["internal_list"] = listed_line(d.meta) or None
+        out["internal_list_hint"] = listed_hint(d.meta) or None
         written = ((d.meta or {}).get("model") or {}).get("label")
         if written:  # the named model that wrote it ("Sonnet 5.5"), when the run was routed (model_router.py)
             out["model"] = written

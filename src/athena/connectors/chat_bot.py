@@ -91,11 +91,14 @@ def approvable_card(draft: dict[str, Any], *shown: tuple[str, int], shortened: b
     """Whether a chat card may carry Approve. A reply that repeats internal knowledge (knowledge.listed_line, the draft's
     "internal_list" line) is approved only by someone who saw the whole line and the whole reply, so its card has no
     Approve when the reply is shortened (MAX_BODY), any (text, limit) the surface cuts its message at doesn't fit, or
-    the surface says it shortened either itself. Every chat surface asks this one question (Slack, Mattermost,
-    Telegram, Discord)."""
+    the surface says it shortened either itself, or when private() masks part of the line or the reply (what the card
+    shows is then not what goes out). Every chat surface asks this one question (Slack, Mattermost, Telegram, Discord)."""
     if not draft.get("internal_list"):
         return True
-    return not shortened and len(draft.get("body") or "") <= MAX_BODY and all(len(text) <= limit for text, limit in shown)
+    body, line = str(draft.get("body") or ""), str(draft["internal_list"])
+    if private(body) != body or private(line) != line:
+        return False
+    return not shortened and len(body) <= MAX_BODY and all(len(text) <= limit for text, limit in shown)
 
 
 def button_value(value: str) -> tuple[str, str, str]:

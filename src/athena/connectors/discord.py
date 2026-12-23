@@ -386,7 +386,7 @@ class Discord(ChatBot):
             else:
                 value = approval_key(draft)
                 approve = [Button(draft.get("approve_label") or "Approve", APPROVE, value, style="primary")] if whole else []
-                lines.insert(1, "" if whole else CONSOLE_ONLY)  # first after the headline, so the cut can't take it
+                lines.insert(0, "" if whole else CONSOLE_ONLY)  # before the headline, as Mattermost and Telegram: the cut can't take it
                 bars.append([*approve, Button("Reject", REJECT, value, style="danger"), Button("Edit in console", "", url=url or None)])
         for row in rows or []:
             if row.text:

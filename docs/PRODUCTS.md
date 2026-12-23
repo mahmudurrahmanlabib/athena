@@ -68,9 +68,11 @@ Internal entries (`visibility: internal`) help the team and Athena understand a 
     (below). Another product's rules exempt nothing, and rule text outside a code block exempts nothing (issue #177). A
     fence is ``` alone on its line (up to three spaces before it; a word such as `text` may follow the opening one). If
     any other line of the rules has three backticks in a row, the rules hold `~~~` anywhere or anything that opens an
-    HTML block in Markdown (`<!--`, `<?`, `<!DOCTYPE`, `<![CDATA[`, or a block tag such as `<pre>`, `<code>`, `<div>`
-    or `<details>`; a placeholder such as `<preferred date>` is fine), or a block is left open, Athena can't tell for
-    sure where the blocks are,
+    HTML block in Markdown (`<!--`, `<?`, `<!DOCTYPE`, `<![CDATA[` or a `<pre>` or `<code>` tag anywhere; a block tag
+    such as `<div>`, `<details>` or `<center>` at the start of a line, or any tag alone on its line, such as `<span>`;
+    a placeholder such as `<preferred date>`, or a tag name inside a sentence such as "the customer's <address>", is
+    fine), a block is left open, or CommonMark would pair the fences differently, Athena can't tell for sure where the
+    blocks are,
     and then no wording in those rules is approved until someone fixes them;
   - with `internal_quote_lists` on, a **short list of labels**, such as the field names of a settings form in the order
     the panel shows them (issue #179). Athena takes the whole run of words the draft and the entry share, as far as it
@@ -242,8 +244,8 @@ no quote guard (they stay in the database).
   cases, and into `get_case`'s `product_voice.rules`, as the team's instructions that come before the learned style.
 - **Approved wording.** Text inside ``` code blocks in the rules is wording the team approved for customers. The
   internal-quote guard lets a draft on that product repeat it, even when an internal note says the same. Put ``` alone
-  on the lines before and after each block and nowhere else, and use no `~~~`, `<!--` comments or HTML block tags
-  (`<pre>`, `<code>`, `<div>`, `<details>` and the like). When a block can't be read for certain, the rules still save, but no wording in them is approved: the
+  on the lines before and after each block and nowhere else, and use no `~~~`, `<!--` comments, `<pre>` or `<code>`,
+  and no HTML tag at the start of a line or alone on one (`<div>`, `<details>`, `<span>` and the like). When a block can't be read for certain, the rules still save, but no wording in them is approved: the
   save says so (the page notice, `warning` in the API's answer, a line on the command line), and the product page
   shows a warning until the rules are fixed.
 - **The claim check reads them** (with `draft_verification` on): broken rules are listed apart from the claims, as

@@ -30,6 +30,8 @@ import re
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
+from markdown_it import MarkdownIt
+
 from .connectors.base import BRANDS
 from .db import Product, now
 
@@ -79,43 +81,53 @@ def rules_of(product: Product | None) -> str:
 # and closers take turns. Any other line with three backticks in a row (a fence in a list item, a four-backtick fence,
 # a closer with text after it, ```code``` in a sentence or inside a block) or a block left open makes the whole text
 # ambiguous: then nothing in it is approved until a person fixes it (CODE_BLOCK_PROBLEM). So does ~~~ anywhere (another
-# fence, which Markdown also opens inside a list item or a quote: "- ~~~", "> ~~~"), and anything that starts an HTML
-# block in Markdown: a comment (<!--), <![CDATA[, <?, <!DOCTYPE and the block tags (<details>, <div>, <pre>, <code> ...).
-# Markdown shows a fence line inside such a block as part of it, so the person reading the rules would see other
-# blocks than Athena reads. A placeholder such as <preferred date> or <code_name> is not a tag. One or two backticks
-# are ordinary text.
-_BLOCK_TAGS = ("address|article|aside|blockquote|details|dialog|dd|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|"
-               "header|hr|iframe|li|main|nav|noscript|ol|p|pre|script|section|style|summary|table|tbody|td|textarea|tfoot|"
-               "th|thead|title|tr|ul|xmp|code")
+# fence, which Markdown also opens inside a list item or a quote: "- ~~~", "> ~~~"), a comment (<!--), <![CDATA[, <?,
+# <!DOCTYPE, and a <pre> or <code> tag or a tag whose text a browser shows raw (<script>, <textarea> ...) anywhere.
+# Then the reading is checked against Markdown's own (CommonMark, as markdown-it parses it): any HTML block (a block tag
+# such as <div> or <center> at the start of a line, or any whole tag alone on its line, such as <span>) or any fence
+# Markdown pairs differently from Athena approves nothing. Markdown shows a fence line inside an HTML block as part of
+# it, so the person reading the rules would see other blocks than Athena reads. A tag name inside a sentence ("the
+# customer's <address>") opens no block; nor does a placeholder such as <preferred date> or <code_name>. One or two
+# backticks are ordinary text.
+_RAW_TAGS = "pre|code|script|style|textarea|xmp|plaintext|iframe|noembed|noframes|noscript"
 # The tag name ends there: not <preferred date>, <code_name>, <prefix>.
-_HTML_BLOCK = re.compile(rf"<!--|<!\[CDATA\[|<\?|<![A-Za-z]|</?(?:{_BLOCK_TAGS})(?=[\s/>]|$)|~~~", re.IGNORECASE)
+_HTML_ANYWHERE = re.compile(rf"<!--|<!\[CDATA\[|<\?|<![A-Za-z]|</?(?:{_RAW_TAGS})(?=[\s/>]|$)|~~~", re.IGNORECASE)
 _FENCE_OPEN = re.compile(r" {0,3}```[^`]*")
 _FENCE_CLOSE = re.compile(r" {0,3}```[ \t]*")
+_MARKDOWN = MarkdownIt("commonmark")
 CODE_BLOCK_PROBLEM = ("A code block in these rules isn't written in a way Athena can read, so no wording in them counts as "
                       "approved for customers. Put ``` alone on the lines before and after each block (a word such as "
-                      "text may follow the opening one), use three backticks nowhere else, and leave out ~~~, <!-- comments "
-                      "and HTML block tags such as <pre>, <code>, <div> or <details>.")
+                      "text may follow the opening one), use three backticks nowhere else, and leave out ~~~, <!-- comments, "
+                      "<pre> and <code>, and HTML tags at the start of a line or alone on one, such as <div> or <details>.")
 CODE_BLOCK_SAVED = "No wording is approved yet: see the note below."  # the page shows CODE_BLOCK_PROBLEM in full
 
 
 def _code_blocks(rules: str | None) -> list[str] | None:
     """The text of each ``` block in the rules, or None when the blocks can't be read for certain."""
     blocks: list[str] = []
+    spans: list[tuple[int, int]] = []  # each block's opening and closing line, to check against Markdown's reading
     inside: list[str] | None = None
-    lines = (rules or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    if _HTML_BLOCK.search(rules or ""):
+    text = (rules or "").replace("\r\n", "\n").replace("\r", "\n")
+    if _HTML_ANYWHERE.search(text):
         return None
-    for line in lines:
+    for n, line in enumerate(text.split("\n")):
         if inside is None and _FENCE_OPEN.fullmatch(line):
-            inside = []
+            inside, opened = [], n
         elif inside is not None and _FENCE_CLOSE.fullmatch(line):
             blocks.append("\n".join(inside))
+            spans.append((opened, n + 1))
             inside = None
         elif "```" in line:
             return None
         elif inside is not None:
             inside.append(line)
-    return None if inside is not None else blocks
+    if inside is not None:
+        return None
+    tokens = _MARKDOWN.parse(text)
+    if any(t.type == "html_block" for t in tokens):
+        return None
+    fences = [(t.map[0], t.map[1]) for t in tokens if t.type == "fence" and t.map]
+    return blocks if fences == spans else None
 
 
 def approved_wording(rules: str | None) -> list[str]:
