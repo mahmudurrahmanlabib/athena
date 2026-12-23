@@ -49,6 +49,7 @@ from sqlalchemy import select
 from . import ai_connections, ledger, model_health
 from .db import AgentRun, Case, Draft, Message, now
 from .dispatch import ANSWER_KINDS
+from .evidence import as_list
 from .investigations import evidence_view
 from .providers import BrainUnavailable, NullListener, Provider, RunRequest, RunResult, make_provider
 from .providers.cli import CheckerUsedTool
@@ -347,7 +348,7 @@ class Verifier:
             row = s.get(Draft, key[0])
             if row is None:
                 return
-            evidence = list(row.evidence or [])
+            evidence = as_list(row.evidence)
             customer = [m.body or "" for m in s.scalars(
                 select(Message).where(Message.case_id == row.case_id, Message.direction == "inbound")
                 .order_by(Message.created_at.desc()).limit(CUSTOMER_MESSAGES))][::-1] if row.case_id else []
@@ -594,7 +595,8 @@ def view(draft: Any) -> dict[str, Any] | None:
                     "note": str(c.get("note") or "")[:MAX_NOTE]} for c in claims],
         "truncated": bool(found.get("truncated")),
         "warning": str(found.get("warning") or "")[:300] or None,
-        "capped_from": found.get("capped_from"),
+        "capped_from": found.get("capped_from"),  # None too when the writer gave no confidence: then only `capped` says it
+        "capped": "capped_from" in found,
         "model": str(found.get("model") or "")[:160],
         "by": by_words(found),
         "same_as_writer": bool(found.get("same_as_writer")),

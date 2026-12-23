@@ -73,9 +73,12 @@ def chat_hash(path: str, query: str = "") -> str:
     if path.startswith(("/approvals", "/drafts/")):
         return "#/athena/approvals"
     if path == "/knowledge":
-        return "#/athena/knowledge"
+        entry = (q.get("entry") or [""])[0].strip()  # one entry, from a search
+        return "#/athena/knowledge" + ("?p=" + quote(f"/knowledge?entry={quote(entry, safe='')}", safe="/") if entry else "")
     if path == "/incidents":
         return "#/athena/incidents"
+    if path.startswith("/incidents/"):
+        return "#/athena/incidents/" + quote(path.split("/")[2], safe="")
     if path == "/guide":  # How Athena works lives only in the chat app
         part = (q.get("s") or [""])[0].strip()
         return "#/athena/guide" + ("?s=" + quote(part, safe="") if part else "")

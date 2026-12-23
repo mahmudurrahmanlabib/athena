@@ -66,8 +66,13 @@ them in their chats (docs/CONNECTORS.md). That goes through one shared freescout
 4. Map each mailbox to its project on the same page (the API connector's "Which project each mailbox is for"). People
    then connect in Your accounts, or in their first-day setup.
 
-Leave `FREESCOUT_REPLY_ENABLED` unset: then freescout-mcp has no tool that emails a customer, and Athena never asks for
-one either way. Customer replies are approved in Athena and delivered by the API connector, as before.
+Leave `FREESCOUT_REPLY_ENABLED` unset on this server: then it has no tool that emails a customer, and Athena never asks for
+one on a person's behalf either way. Customer replies are approved in Athena and delivered by the API connector, as before.
+
+If the team's inbox itself comes in through freescout-mcp (a `freescout_mcp` connector) and approved replies should be sent, not
+saved as drafts, run a separate freescout-mcp for it with `FREESCOUT_REPLY_ENABLED=1` and `FREESCOUT_REPLY_MAILBOXES` (the
+mailbox ids it may reply in), and set `send_replies: true` on the connector. See "Sending through freescout-mcp" in
+[CONNECTORS.md](CONNECTORS.md).
 
 Images for amd64 and arm64 are built by `.github/workflows/images.yml` and pushed to GHCR on version tags (`v*`): `athena` from the `Dockerfile`, and `athena-webui` from `deploy/agentwebui/Dockerfile` with `webui/`.
 
@@ -158,8 +163,9 @@ Mappings merge and lists replace; `connectors` and `mcp_servers` merge by name, 
 one. Secrets never go into the override: each is a `${ATHENA_CFG_…}` variable in the `.env` beside it (mode 600).
 The previous override and `.env` are kept in `.athena-backups/` (the last 10). `_dashboard: {enabled: false}` in the
 file, or the switch at the top of the page, makes Athena use athena.yaml alone.
-Each Admin save also writes `athena.override.yaml.trusted.json` (hashes, no secrets): where each server and
-connector holding a secret connects as an Admin left it. A Lead's save may not put one of those secrets anywhere else.
+Each save also writes `athena.override.yaml.trusted.json` (hashes, no secrets): which secret an Admin sends to which
+address, and which secrets a Lead pasted. A Lead's save may not send an Admin's secret anywhere else. Without this file
+every secret in the override counts as an Admin's: a Lead who wants to move a server of their own pastes its key again.
 
 Where the files go: beside athena.yaml when its folder is writable, else in `data_dir` (Docker mounts athena.yaml
 read-only, so the override lands in the `athena-data` volume), or wherever `ATHENA_OVERRIDE` points.
@@ -329,7 +335,7 @@ Everything that can't be rebuilt from the repository:
 | What | Where it lives | Settings → Backups | Nightly job |
 |---|---|---|---|
 | Athena's database: cases, drafts, knowledge, people, connectors, audit | `athena.db` in the `athena-data` volume, or PostgreSQL | yes | SQLite only |
-| The console's changes | `athena.override.yaml` in the `athena-data` volume | yes | yes |
+| The console's changes | `athena.override.yaml` and `athena.override.yaml.trusted.json` in the `athena-data` volume | yes | yes |
 | `athena.yaml` | the compose folder (`/opt/athena/app`) | yes | keep a copy off the server |
 | Uploaded originals, avatars, logos | the `athena-data` volume | yes; those in a bucket are listed, not copied | no |
 | The chat app's chats | `chats.db` in the chat app's data volume | no | yes |
@@ -374,7 +380,8 @@ athena backup list        # the archives here and in the bucket
 ### `athena backup` alone: the database's copy
 
 `athena backup [--out DIR] [--keep N] [--verify]` writes a consistent copy of the SQLite database while Athena runs,
-named `athena-<UTC time>.db` (mode 600), plus `athena.override-<UTC time>.yaml` when the console has saved changes.
+named `athena-<UTC time>.db` (mode 600), plus `athena.override-<UTC time>.yaml` and its
+`athena.override-<UTC time>.trusted.json` when the console has saved changes.
 It prints the paths, keeps the newest `--keep` copies (default 14) and leaves other files in the folder alone.
 `--verify` opens the copy and runs SQLite's integrity check before it counts. The default folder is `backups/` beside
 `athena.yaml`. Run it as the user Athena runs as. With PostgreSQL it stops and points you to `pg_dump`:
@@ -383,7 +390,7 @@ use Settings → Backups or `athena backup create` there.
 ### The nightly job (Docker Compose)
 
 `deploy/backup/athena-backup.sh` runs `athena backup --verify` in the `athena` container and `agentwebui backup` in the
-`agentwebui` container, copies both files (and the override) out of the volumes into `/opt/athena/backups` (mode
+`agentwebui` container, copies both files (and the override with its record) out of the volumes into `/opt/athena/backups` (mode
 700, files 600), keeps the newest 30 of each, and with `ATHENA_BACKUP_REMOTE` set runs `rclone copy` of that folder
 off the server. It prints one line, and exits non-zero on any failure. Install it with its systemd timer (every night
 at 20:30 UTC; a night missed while the server was off runs at the next boot):
@@ -462,7 +469,9 @@ sudo docker compose exec athena athena doctor
 The `-wal` and `-shm` files belong to the database that was replaced; left in place they would be replayed over the
 restored copy. To restore the chat app's chats, do the same with the `agentwebui` service, its `chats-….db` file and
 `/data/chats.db`. To restore the console's changes, copy `athena.override-….yaml` to `/data/athena.override.yaml` the
-same way. A release that went wrong is rolled back first (see Releases); restore the database only if the release
+same way, and `athena.override-….trusted.json` of the same time to `/data/athena.override.yaml.trusted.json`. If that
+backup has no `.trusted.json`, delete the one in `/data`: a record that belongs to another override could let a Lead
+move an Admin's secret, while a missing one only makes Leads paste their own keys again. A release that went wrong is rolled back first (see Releases); restore the database only if the release
 changed it in a way the previous version can't read.
 
 **Restore drill.** Once a quarter, restore last night's file on your laptop and check it opens:

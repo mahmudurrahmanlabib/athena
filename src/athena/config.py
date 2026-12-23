@@ -99,7 +99,8 @@ class PolicyConfig(BaseModel):
     # Highest level Athena may perform without anyone (L2 = templated acks, internal tasks).
     auto_allowed_up_to: int = 2
     approval_ttl_hours: float = 48
-    auto_acknowledge: bool = True
+    # Off since issue #51: an acknowledgment reaches a customer without a person reading it, so an install asks for it.
+    auto_acknowledge: bool = False
     acknowledgment_template: str = (
         "Hi {customer_name},\n\nThanks for reaching out. We've received your request "
         "(reference {case_id}) and are looking into it now. We'll follow up as soon as we "
@@ -795,6 +796,11 @@ class Config(BaseModel):
 
 
 OVERRIDE_NAME = "athena.override.yaml"
+# Where an MCP server or connector connects: its secrets are sent there, so moving it is moving them.
+ADDRESS_FIELDS = ("url", "base_url", "host", "imap_host", "smtp_host", "imap_port", "smtp_port")
+# A connector's secrets that only check what comes in (webhooks, Slack's signature, Mattermost's slash command): never sent
+# to its address, so it may move with them. A secret that is also sent anywhere doesn't belong here.
+INBOUND_ONLY_SETTINGS = frozenset({"webhook_secret", "signing_secret", "command_token"})
 DASHBOARD_KEY = "_dashboard"  # the override's own settings: {enabled: true|false, updated_at, updated_by}
 REMOVE_KEY = "_remove"  # in an override's connectors or mcp_servers: {name: x, _remove: true} drops x
 KEYED_LISTS = {"connectors": "name", "mcp_servers": "name"}  # merged item by item; every other list replaces
@@ -926,7 +932,7 @@ def read_env_file(path: Path) -> dict[str, str]:
     except OSError:  # another user's .env (mode 600), as for a chat agent in its own container: nothing to read
         return {}
     out: dict[str, str] = {}
-    for line in text.splitlines():
+    for line in text.split("\n"):  # not splitlines(): a pasted secret holding U+2028 or \x85 would start a line of its own
         m = _ENV_LINE.match(line)
         if m and not line.lstrip().startswith("#"):
             out[m.group(1)] = parse_env_value(m.group(2))

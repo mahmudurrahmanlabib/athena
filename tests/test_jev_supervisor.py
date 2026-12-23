@@ -303,6 +303,7 @@ async def test_no_answer_ever_closes_a_case_or_sends_anything(tmp_path, monkeypa
                 (tmp_path / str(n)).mkdir()
                 athena, _ = build(tmp_path / str(n), monkeypatch, followup_useful=useful, fix_worked=fix, ready_to_close=ready,
                                   stalled=("waiting_on_customer", 1.0), chasing=0.0)
+                athena.config.policy.auto_acknowledge = True
                 case_id = await resolved(athena)
                 await athena.supervisor.tick(now() + timedelta(hours=100))
                 await athena.supervisor.tick(now() + timedelta(hours=200))

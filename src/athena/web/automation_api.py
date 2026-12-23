@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Depends, HTTPException
 
 from .. import permissions
-from ..automation.levels import LevelError
+from ..automation.levels import LevelError, LevelNotAllowed
 from ..automation.n8n import N8nError, describe
 from ..config import Reviewer
 from ..scope import scope_for
@@ -97,6 +97,8 @@ def automation_router(athena: Athena, reviewer: Callable[..., Reviewer]) -> APIR
         try:
             return athena.levels.set(product.id, str(payload["action"]), payload["level"], actor=r.id,
                                      note=str(payload.get("note") or ""))
+        except LevelNotAllowed as e:
+            raise HTTPException(403, str(e)) from e
         except LevelError as e:
             raise HTTPException(400, str(e)) from e
 

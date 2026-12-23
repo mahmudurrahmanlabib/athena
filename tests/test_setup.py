@@ -17,6 +17,7 @@ from athena.connectors.chatwoot import Chatwoot
 from athena.connectors.freescout import FreeScout
 from athena.connectors.github import GitHub
 from athena.connectors.telegram import Telegram
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.web.app import create_app
 
@@ -89,7 +90,7 @@ def test_first_run_needs_the_setup_token_and_makes_an_admin(tmp_path, monkeypatc
 
 
 def admin_client(athena: Athena) -> TestClient:
-    user, temp = athena.accounts.create(email="ada@example.com", role="admin", by="test", password=PW, must_change=False)
+    user, temp = athena.accounts.create(email="ada@example.com", role="admin", by=CLI, password=PW, must_change=False)
     c = TestClient(create_app(athena, run_loop=False))
     c.__enter__()
     assert c.post("/api/auth/login", json={"email": "ada@example.com", "password": PW}).status_code == 200
@@ -200,11 +201,11 @@ def test_health_page_and_api(tmp_path, monkeypatch):
         assert c.post("/settings/health/test/desk", data={"token": token}).status_code == 200
     finally:
         c.__exit__(None, None, None)
-    athena.accounts.create(email="kim@example.com", role="engineer", by="ada", password=PW, must_change=False)
+    athena.accounts.create(email="kim@example.com", role="engineer", by=CLI, password=PW, must_change=False)
     with TestClient(create_app(athena, run_loop=False)) as eng:  # Engineers have no Health (round 8)
         eng.post("/api/auth/login", json={"email": "kim@example.com", "password": PW})
         assert eng.get("/settings/health").status_code == 403 and eng.get("/api/health/details").status_code == 403
-    athena.accounts.create(email="vee@example.com", role="viewer", by="ada", password=PW, must_change=False)
+    athena.accounts.create(email="vee@example.com", role="viewer", by=CLI, password=PW, must_change=False)
     with TestClient(create_app(athena, run_loop=False)) as viewer:  # Viewers look, never act
         viewer.post("/api/auth/login", json={"email": "vee@example.com", "password": PW})
         assert viewer.get("/settings/health").status_code == 200
@@ -283,7 +284,7 @@ def test_test_results_never_echo_secrets(tmp_path, monkeypatch):
     athena = fresh(tmp_path, monkeypatch, connector_store=True)
     from athena import health
 
-    athena.connector_store.create(type="fake", name="leaky", settings={"api_key": "fk_live_supersecret_9999"}, by="ada")
+    athena.connector_store.create(type="fake", name="leaky", settings={"api_key": "fk_live_supersecret_9999"}, by=CLI)
     asyncio.run(athena.reload_connector("leaky"))
 
     async def leaky(conn, send):

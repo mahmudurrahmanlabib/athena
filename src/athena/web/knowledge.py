@@ -44,7 +44,7 @@ from ..policy import Level
 from ..scope import scope_for
 from ..sources import SourceError, hidden_upload
 from ..storage import StorageError, attachment
-from . import ui
+from . import forms, ui
 
 if TYPE_CHECKING:
     from ..runtime import Athena
@@ -197,7 +197,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     @app.get("/knowledge", response_class=HTMLResponse)
     async def knowledge_page(request: Request, q: str = "", tab: str = "all", panel: str = "", edit: str = "",
-                             p: Principal = Depends(require)) -> HTMLResponse:
+                             entry: str = "", p: Principal = Depends(require)) -> HTMLResponse:
         principal = athena.identity.get(p.id) or p
         scope = scope_for(principal)
         products = {x.id: x for x in visible_products(p)}
@@ -205,6 +205,9 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         current = ui.current_project_id(request)
         if current not in products:  # "all products" (or one they lost): the only one they have, else they pick
             current = next(iter(products)) if len(products) == 1 else ""
+        one = visible_entry(p, entry) if entry else None  # a search result: this entry alone, in its own product
+        if one is not None:
+            q, tab, current = "", "all" if one.product_id else UNASSIGNED[0], one.product_id or current
         cur = products.get(current)
         with athena.db.session() as s:
             n_unassigned = s.scalar(select(func.count(Knowledge.id)).where(
@@ -229,6 +232,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 select(Knowledge.status, Knowledge.visibility, func.count())).where(Knowledge.status.in_(LIVE))
                 .group_by(Knowledge.status, Knowledge.visibility))}
             stmt = listed(select(Knowledge)).where(Knowledge.status.in_(LIVE))
+            if one is not None:
+                stmt = stmt.where(Knowledge.id == one.id)
             if tab == "verified":
                 stmt = stmt.where(Knowledge.status == "verified")
             elif tab == "proposed":
@@ -289,7 +294,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             return back(tab=t if t != "all" else None, q=(q.strip() or None) if keep_q else None, panel=panel_, edit=edit_) + \
                 (f"#{anchor}" if anchor else "")
 
-        return page(request, "knowledge.html", p, kb_url=kb_url, q=q, tab=tab, panel=panel if panel in ("write", "upload", "source") else "",
+        return page(request, "knowledge.html", p, kb_url=kb_url, one=one is not None, q=q, tab=tab, panel=panel if panel in ("write", "upload", "source") else "",
                     edit=edit, rows=rows, tabs=tabs, counts={"all": n_ver + n_open, "verified": n_ver, "proposed": n_open_all,
                                                              "internal": n_int, "sources": len(source_rows),
                                                              "unassigned": n_unassigned or 0},
@@ -418,6 +423,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             product = form_product(p, str(form.get("product_id") or ""))
             made = []
             for f in files:
+                forms.still_allowed(request)  # reading the file before this one can take minutes
                 if not is_lead(p) and _upload_exists(athena, product.id, f.filename or ""):
                     raise ValueError(f"{f.filename} is already there. A lead can replace it; or upload it under a new name.")
                 entry = await athena.sources.import_upload(product.id, f.filename or "upload.md", await f.read(), visibility=visibility, actor=p.id)

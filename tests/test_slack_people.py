@@ -27,6 +27,7 @@ from athena.agent_setup import links
 from athena.config import ConnectorConfig
 from athena.connectors.slack import Slack
 from athena.db import AuditEvent, Draft, now
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.web.app import create_app
 
@@ -140,10 +141,10 @@ def build(tmp_path: Any, monkeypatch: Any, *, features: dict[str, bool] | None =
     ids = {}
     for email, role, name in (("alex@example.com", "admin", "Alex Admin"), ("sam@example.com", "engineer", "Sam Rivera"),
                               ("priya@example.com", "engineer", "Priya Shah"), ("eli@example.com", "viewer", "Eli Viewer")):
-        user, temp = a.accounts.create(email=email, role=role, name=name, by="test")  # type: ignore[union-attr]
+        user, temp = a.accounts.create(email=email, role=role, name=name, by=CLI)  # type: ignore[union-attr]
         a.accounts.change_password(user.id, temp, PASSWORD)  # type: ignore[union-attr]
         ids[name.split()[0].lower()] = user.id
-    a.accounts.update(ids["priya"], by="test", slack_user_id="UPRI")  # type: ignore[union-attr]  # linked before, on /welcome/slack
+    a.accounts.update(ids["priya"], by=CLI, slack_user_id="UPRI")  # type: ignore[union-attr]  # linked before, on /welcome/slack
     a.ids = ids  # type: ignore[attr-defined]
     return a, fake
 

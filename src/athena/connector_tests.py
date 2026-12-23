@@ -254,7 +254,7 @@ async def _freescout_mcp(conn: Any, send: bool) -> TestResult:
     if live is None:
         return TestResult(False, "couldn't start or reach freescout-mcp")
     tools = getattr(live, "tools", None) or []
-    return TestResult(True, f"freescout-mcp is up with {len(tools)} tool(s)")
+    return TestResult(True, f"freescout-mcp is up with {len(tools)} tool(s). {conn.delivery_mode()}")
 
 
 # ----- inbound webhooks only ----------------------------------------------------------------------

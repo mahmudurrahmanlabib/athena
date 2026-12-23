@@ -119,6 +119,7 @@ def create_app(settings: Settings) -> web.Application:
         web.put("/api/chats/{id}/shares", share_chat),
         web.post("/api/chats/{id}/leave", leave_chat),
         web.get("/api/search", search),
+        web.post("/api/search", search),
         web.post("/api/chats/{id}/messages", send_message),
         web.post("/api/chats/{id}/retry", retry_reply),
         web.post("/api/chats/{id}/version", show_version),
@@ -645,7 +646,13 @@ async def list_chats(request: web.Request) -> web.Response:
 
 
 async def search(request: web.Request) -> web.Response:
-    query = request.query.get("q", "")[:200]
+    """Your chats by title and text. The palette asks with POST: it sends what someone types there, often a customer's
+    name, and an address ends up in a proxy's log."""
+    query = request.query.get("q", "")
+    if request.method == "POST":
+        body = await _body(request)
+        query = body.get("q", "")
+    query = query[:200] if isinstance(query, str) else ""
     person = await athena.person_id(request)
     return web.json_response(_live_all(request.app, request.app[STORE].search(query, person=person), person))
 

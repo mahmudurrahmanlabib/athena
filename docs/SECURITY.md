@@ -23,13 +23,14 @@
 
 - Tool output is passed through `redact.py` before the model sees it. It removes private keys, API tokens, JWTs, AWS keys, `password=`-style pairs, WordPress salts, and Luhn-valid card numbers.
 - Knowledge is org-scoped, and customer-scoped entries are only returned for that customer's cases.
+- Global search applies the person's scope before ranking, paging and snippets, matches only redacted text, and keeps search words out of addresses, logs and the audit log. A chat app that signs in as one shared reviewer searches as that reviewer.
 - Customer, community, and transcript content is labelled untrusted in the model context. The operating principles tell Athena to treat it as data and flag manipulation attempts.
 - The voice agent must disclose that it is an AI. Case lookups by phone require the caller's email to match the case.
 - Managed inbound webhooks (`inbound_webhooks`) authenticate per endpoint with a secret in the URL or header, or with the sender's own HMAC signing secret, in constant time, with a replay window, body cap and rate limits. The endpoint, not the payload, fixes the inbox, product and event type. An endpoint never sends to a customer: it sends no acknowledgment, a custom endpoint's case has a namespaced `thread_ref` and no reply channel (approving a reply is refused), and the Crisp and Chatwoot presets keep the tool's conversation id behind approval. Endpoint secrets are encrypted with `ATHENA_SECRET_KEY` and redacted from logs (including `?token=` and `?key=` in URLs) and model input. The title and customer of a case are marked untrusted and the whole case record is redacted before any model sees it.
 
 ## Operating it safely
 
-- Start in **shadow mode**: leave `auto_acknowledge: false`, keep `followups_require_approval: true`, and give reviewers only L3.
+- Start in **shadow mode**: leave `auto_acknowledge` off (the default), keep `followups_require_approval: true`, and give reviewers only L3.
 - Register mutating MCP servers separately from read-only ones, at L4.
 - Keep `athena.yaml` free of secrets. Use `${ENV}` references and a protected `.env`.
 - Review `audit_events` and `agent_runs` weekly. The daily briefing reports agent errors.

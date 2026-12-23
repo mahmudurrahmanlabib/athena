@@ -7,7 +7,7 @@ import sys
 from typing import Any
 
 from .accounts import ROLE_LABELS, AccountError, Accounts, user_row
-from .identity import ROLE_ALIASES, ROLES
+from .identity import CLI, ROLE_ALIASES, ROLES
 from .secretbox import ENV_KEY, SecretBox, new_key
 
 
@@ -77,7 +77,7 @@ def _find(accounts: Accounts, who: str) -> str:
 def cmd_users_add(args: argparse.Namespace) -> None:
     accounts = _accounts(args)
     try:
-        user, temp = accounts.create(email=args.email, role=args.role, name=args.name, max_level=args.level, by="cli", source="cli")
+        user, temp = accounts.create(email=args.email, role=args.role, name=args.name, max_level=args.level, by=CLI, source="cli")
     except AccountError as e:
         raise SystemExit(f"Couldn't create the account: {e}") from None
     print(f"Created {user.id} <{user.email}>, {ROLE_LABELS[user.role]}.")
@@ -103,7 +103,7 @@ def cmd_users_reset(args: argparse.Namespace) -> None:
     accounts = _accounts(args)
     user_id = _find(accounts, args.who)
     try:
-        temp = accounts.reset_password(user_id, by="cli")
+        temp = accounts.reset_password(user_id, by=CLI)
     except AccountError as e:
         raise SystemExit(str(e)) from None
     print(f"Temporary password for {user_id}: {temp}")
@@ -113,7 +113,7 @@ def cmd_users_reset(args: argparse.Namespace) -> None:
 def cmd_users_enable(args: argparse.Namespace) -> None:
     accounts = _accounts(args)
     user_id = _find(accounts, args.who)
-    accounts.update(user_id, by="cli", disabled=False)
+    accounts.update(user_id, by=CLI, disabled=False)
     print(f"Enabled {user_id}.")
 
 

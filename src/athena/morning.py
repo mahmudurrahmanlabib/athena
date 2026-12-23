@@ -41,6 +41,7 @@ from sqlalchemy import func, or_, select
 
 from .db import Case, Customer, Draft, Incident, Knowledge, Product, QuestLog, ScheduledJob, now
 from .events import OPEN_STATUSES
+from .evidence import as_list
 from .permissions import triages_unassigned
 from .policy import Policy
 from .products import auto_send_mode
@@ -328,7 +329,7 @@ def _draft_item(d: Draft, case: Case | None, customer: Customer | None, at: date
         title = "Review a proposal to close without a reply"
     else:
         title = f"Review a {d.kind.replace('_', ' ')}"
-    sources = len(d.evidence or [])
+    sources = len(as_list(d.evidence))
     why = f"“{case.title}”. " if case is not None and case.title else ""
     why += f"Athena drafted it {ago(d.created_at, at)}"
     why += f" and cites {sources} source{'s' if sources != 1 else ''}." if sources else ". It cites no sources, so read it closely."

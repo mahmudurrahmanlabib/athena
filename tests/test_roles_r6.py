@@ -24,6 +24,7 @@ from athena.config import ConnectorConfig
 from athena.db import AuditEvent
 from athena.db_access import ProductLevel
 from athena.db_accounts import User
+from athena.identity import CLI
 from athena.profile import get_profile
 from athena.runtime import Athena
 from athena.scope import scope_for
@@ -47,7 +48,7 @@ def _athena(tmp_path, monkeypatch, **features) -> Athena:
     a.accounts.hasher = FAST
     for email, role, name in (("ada@example.com", "admin", "Ada Lovelace"), ("sam@example.com", "engineer", "Sam Rivera"),
                               ("kim@example.com", "lead", "Kim Park"), ("vic@example.com", "viewer", "Vic Stone")):
-        user, temp = a.accounts.create(email=email, role=role, name=name, by="test")
+        user, temp = a.accounts.create(email=email, role=role, name=name, by=CLI)
         a.accounts.change_password(user.id, temp, PW)
     access_mod.set_user_projects(a.db, "sam", [_pid(a, "klasio")], by="test")
     access_mod.set_user_projects(a.db, "kim", [_pid(a, "klasio"), _pid(a, "dokan")], by="test")
@@ -94,7 +95,7 @@ def _role(athena: Athena, who: str) -> tuple[str, int]:
 
 def _only_ada_is_admin(athena: Athena) -> None:
     for yaml_admin in ("cto", "sec"):  # conftest's athena.yaml reviewers at L5 are Admins too
-        athena.accounts.update(yaml_admin, by="test", disabled=True)
+        athena.accounts.update(yaml_admin, by=CLI, disabled=True)
 
 
 # ----- the Role card and its confirmation ----------------------------------------------------------------------------
@@ -242,9 +243,9 @@ def test_the_last_enabled_admin_is_never_demoted_or_disabled(athena, ada):
     r = ada.post("/settings/users/ada/disable", headers=FETCH, data={"token": token})
     assert r.status_code == 422 and not athena.accounts.get("ada").disabled
     with pytest.raises(AccountError, match="last Admin"):  # the API and the CLI go through the same check
-        athena.accounts.update("ada", by="cli", role="lead")
+        athena.accounts.update("ada", by=CLI, role="lead")
     with pytest.raises(AccountError, match="last Admin"):
-        athena.accounts.update("ada", by="cli", disabled=True)
+        athena.accounts.update("ada", by=CLI, disabled=True)
     listing = ada.get("/settings/users").text
     assert 'action="/settings/users/ada/role"' not in listing and "/settings/users/ada/delete" not in listing  # yourself
     assert "/settings/users/ada/disable" not in listing
@@ -303,7 +304,7 @@ def test_athena_yaml_reviewers_are_read_only_here(athena, ada):
 
 
 def test_athena_yaml_never_demotes_the_last_admin(athena):
-    athena.accounts.update("cto", by="test", disabled=True)
+    athena.accounts.update("cto", by=CLI, disabled=True)
     with athena.db.session() as s:
         s.get(User, "ada").role = "lead"
     athena.config.reviewer("sec").max_level = 3  # sec would become an Engineer
@@ -485,7 +486,7 @@ def test_an_admin_deletes_an_account_for_good(athena, ada):
     assert r.status_code == 422 and "athena.yaml" in r.json()["error"]
     with pytest.raises(AccountError, match="last Admin"):
         _only_ada_is_admin(athena)
-        athena.accounts.delete("ada", by="cli")  # a Lead (kim) is refused before that: tests/test_roles_r8.py
+        athena.accounts.delete("ada", by=CLI)  # a Lead (kim) is refused before that: tests/test_roles_r8.py
 
 
 def test_role_changes_stay_out_of_chat(athena):

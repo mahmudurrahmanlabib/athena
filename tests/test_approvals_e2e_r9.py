@@ -8,6 +8,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from athena.identity import CLI
 from athena.web.app import create_app
 from test_freescout_scope_r6 import PW, build, cases_by_ref, fake, poll, project  # noqa: F401  (fake is a fixture)
 
@@ -30,7 +31,7 @@ def posted_replies(fake) -> list[dict[str, Any]]:
 def world(tmp_path, monkeypatch, fake):
     fake.add(11, 1, "Quiz export is broken", body="The export button does nothing.")
     athena = build(tmp_path, monkeypatch)
-    user, temp = athena.accounts.create(email=VIEWER, role="viewer", by="test")
+    user, temp = athena.accounts.create(email=VIEWER, role="viewer", by=CLI)
     athena.accounts.change_password(user.id, temp, PW)
     assert poll(athena) == 1
     fake.calls.clear()  # intake's auto-acknowledgment (off on the live site) isn't an approval

@@ -28,6 +28,7 @@ from . import (
     person_tools,
     product_voice,
     scope,
+    tool_levels,
 )
 from . import connectors as _connectors  # noqa: F401  (registers connector types)
 from .access import Access
@@ -57,7 +58,7 @@ from .feedback.service import Feedback
 from .github_links import GitHubLinks
 from .holding import HoldingReplies
 from .hybrid import HybridSearch
-from .identity import ConfigIdentityProvider, IdentityProvider, normalize_role
+from .identity import ConfigIdentityProvider, IdentityProvider, Operator, actor_role
 from .inbound import InboundEndpoints
 from .issues import Issues
 from .jev import Jev
@@ -124,6 +125,8 @@ class Athena:
         if self.accounts is not None and config.feature("setup_ui"):
             self.setup = Setup(self.db, config, self.secret_box)
             self.setup.apply()
+            self.setup.mcp.role_of = lambda by: actor_role(self.identity, by)
+            self.config_layer.wizard_model = self.setup.wizard_model
         # Per-team access (PRD R18): every scope_for() narrows to the person's teams' products.
         self.access: Access | None = None
         if self.accounts is not None and config.feature("team_scope"):
@@ -132,9 +135,12 @@ class Athena:
             self.access.mailbox_rule = lambda p, product_ids: freescout_mailboxes.scope_part(self, p, product_ids)
         scope.use(self.access.scope if self.access else None)
         # A Lead's (or anyone's but an Admin's) config changes are checked as a whole (config_layer.lead_refusal).
-        self.config_layer.restricted = lambda by: (who := self.identity.get(by)) is not None and normalize_role(who.role) != "admin"
+        self.config_layer.role_of = lambda by: actor_role(self.identity, by)
+        # An Engineer's or a Viewer's with `settings` never lower a destructive tool either (tool_levels.py).
+        self.config_layer.level_refusal = lambda before, after: tool_levels.config_refusal(self, before, after)
         # Roles & permissions (round 9): what Leads, Engineers and Viewers may do, as an Admin set it (permissions.py).
         self.permissions = permissions.PermissionStore(self.db, config.organization_id)
+        self.permissions.role_of = lambda who: actor_role(self.identity, who if isinstance(who, Operator) else getattr(who, "id", None))
         permissions.use(self.permissions if self.accounts is not None else None)
         self.products = ProductStore(self.db)
         self.products.sync(config.products)
@@ -147,6 +153,7 @@ class Athena:
         if config.feature("connector_store"):  # connectors added through the API, with encrypted secrets (PRD R1)
             self.connector_store = ConnectorStore(self.db, config.organization_id, self.secret_box,
                                                   yaml_names={c.name or c.type for c in config.connectors})
+            self.connector_store.role_of = lambda by: actor_role(self.identity, by)
         self.connectors = ConnectorSet(config.connectors + (self.connector_store.configs() if self.connector_store else []), self.ctx)
         self.knowledge = KnowledgeStore(self.db, config.organization_id)
         self.jev = Jev(config, self.db)  # typed judgments; asks nothing until `features: {jev: true}` (jev.py)

@@ -4,7 +4,7 @@ import { html, useState, useEffect, store, useStore, api, copyText, toast } from
 import { Icon } from './icons.js';
 import { BrandLogo } from './brand.js';
 import { OwlMark } from './athena-kit.js';
-import { newChat, openPalette, resetSession } from './actions.js';
+import { newChat, openPalette, resetSession, signedInAs } from './actions.js';
 
 const brandName = () => document.title || 'AgentWebUI';
 
@@ -109,7 +109,7 @@ export function SignIn() {
       const body = emailRequired ? { email, password } : { password };
       if (needCode) body.otp = code;
       const session = await api('/api/login', { method: 'POST', body });
-      store.set({ signedIn: true, mustChange: !!session?.must_change_password, athenaUser: session?.user || null });
+      signedInAs(session);
       window.dispatchEvent(new Event('awl:signed-in'));
     } catch (err) {
       if (athena && err.code === 'otp_required') { setNeedCode(true); setCode(''); }

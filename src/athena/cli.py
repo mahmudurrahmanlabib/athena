@@ -406,7 +406,8 @@ def cmd_sync_helpdesk(args: argparse.Namespace) -> None:
 
 
 def cmd_backup(args: argparse.Namespace) -> None:
-    """A consistent copy of Athena's SQLite database (and the console's override file), safe while Athena runs.
+    """A consistent copy of Athena's SQLite database (and the console's override file with its record of trusted secrets),
+    safe while Athena runs.
     Never copies .env: it holds the secrets, so it is backed up separately (docs/DEPLOYMENT.md, Backups).
     With a word after it (create, list, restore) it is about whole archives instead: cmd_backup_archive."""
     if args.what:
@@ -444,10 +445,16 @@ def cmd_backup(args: argparse.Namespace) -> None:
         sys.exit(f"athena backup failed: {e}")
     copied = [target]
     if cfg.override_path and Path(cfg.override_path).is_file():
-        copied.append(copy_private(Path(cfg.override_path), out / f"athena.override-{stamp}.yaml"))
+        override = Path(cfg.override_path)
+        copied.append(copy_private(override, out / f"athena.override-{stamp}.yaml"))
+        # Which secrets are an Admin's and where they go (hashes only): restored with the override (config_layer.TrustRecord).
+        record = override.with_name(override.name + ".trusted.json")
+        if record.is_file():
+            copied.append(copy_private(record, out / f"athena.override-{stamp}.trusted.json"))
     # Only names this command writes are rotated, so backups made by hand in the same folder are left alone.
     prune(out, "athena-[0-9]*T[0-9]*Z.db", args.keep)
     prune(out, "athena.override-[0-9]*T[0-9]*Z.yaml", args.keep)
+    prune(out, "athena.override-[0-9]*T[0-9]*Z.trusted.json", args.keep)
     for path in copied:
         print(path)
 

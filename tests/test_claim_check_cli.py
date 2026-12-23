@@ -19,6 +19,7 @@ from athena import ai_connections as ai
 from athena import verification
 from athena.config import ModelChoice, ModelConfig, VerificationConfig
 from athena.db import AgentRun, AuditEvent, Case, Draft
+from athena.identity import CLI
 from athena.profile import ProfileError, get_profile, update_profile
 from athena.runtime import Athena
 from athena.web.app import create_app
@@ -74,7 +75,7 @@ def build(tmp_path, *, on: bool = True, accounts: bool = False, models: list[Mod
         athena.accounts.hasher = FAST  # type: ignore[union-attr]
         for email, role, name in (("alex@example.com", "admin", "Alex Admin"), ("sam@example.com", "engineer", "Sam Rivera"),
                                   ("kim@example.com", "engineer", "Kim Lee")):
-            user, temp = athena.accounts.create(email=email, role=role, name=name, by="test")  # type: ignore[union-attr]
+            user, temp = athena.accounts.create(email=email, role=role, name=name, by=CLI)  # type: ignore[union-attr]
             athena.accounts.change_password(user.id, temp, PASSWORD)  # type: ignore[union-attr]
     return athena
 

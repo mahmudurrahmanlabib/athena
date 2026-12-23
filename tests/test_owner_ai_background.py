@@ -25,6 +25,7 @@ from athena import ai_connections as ai
 from athena import notifications, owner_sla
 from athena.brain import BrainUnavailable, RunResult
 from athena.db import AgentRun, AuditEvent, Case, Draft, Message, now
+from athena.identity import CLI
 from athena.profile import get_profile, update_profile
 from athena.providers.base import NullListener, RunRequest
 from athena.runtime import Athena
@@ -76,7 +77,7 @@ def build(tmp_path, *, team_ai: bool = False, mode: str | None = "owner_ai", tea
     a.accounts.hasher = FAST  # type: ignore[union-attr]
     for email, role, name in (("alex@example.com", "admin", "Alex Admin"), ("sam@example.com", "engineer", "Sam Rivera"),
                               ("kim@example.com", "engineer", "Kim Lee"), ("vic@example.com", "viewer", "Vic Viewer")):
-        user, temp = a.accounts.create(email=email, role=role, name=name, by="test")  # type: ignore[union-attr]
+        user, temp = a.accounts.create(email=email, role=role, name=name, by=CLI)  # type: ignore[union-attr]
         a.accounts.change_password(user.id, temp, PASSWORD)  # type: ignore[union-attr]
     if mode is not None:
         a.background.update({"mode": mode}, by="alex")  # type: ignore[union-attr]

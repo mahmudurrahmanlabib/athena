@@ -33,6 +33,7 @@ from athena.db import AuditEvent, now
 from athena.db_accounts import UserSession
 from athena.db_autosend import AutoSend
 from athena.db_backups import Backup
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.web.app import create_app
 from fake_s3 import running as fake_bucket
@@ -326,7 +327,7 @@ def test_a_failed_backup_deletes_nothing(athena, monkeypatch):
 
 
 def _person(athena: Athena, role: str, name: str) -> str:
-    user, temp = athena.accounts.create(email=f"{name}@example.com", role=role, name=name.title(), by="test")
+    user, temp = athena.accounts.create(email=f"{name}@example.com", role=role, name=name.title(), by=CLI)
     athena.accounts.change_password(user.id, temp, GOOD)
     return user.id
 

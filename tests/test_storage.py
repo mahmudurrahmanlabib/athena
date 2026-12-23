@@ -19,6 +19,7 @@ from athena import cli, redact, storage
 from athena.config import S3Config, StorageConfig
 from athena.db import AuditEvent, Customer, Knowledge
 from athena.db_storage import StoredFile
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.secretbox import SecretBox
 from athena.sources import SourceError
@@ -55,7 +56,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
 
 
 def _person(athena: Athena, role: str, name: str) -> str:
-    user, temp = athena.accounts.create(email=f"{name}@example.com", role=role, name=name.title(), by="test")
+    user, temp = athena.accounts.create(email=f"{name}@example.com", role=role, name=name.title(), by=CLI)
     athena.accounts.change_password(user.id, temp, GOOD)
     return user.id
 

@@ -29,12 +29,13 @@ from ..config import McpServerConfig
 from ..config_layer import PROVIDER_KEY_ENV
 from ..connector_forms import CUSTOMER_TYPES, TEAM_TYPES, parse
 from ..db import now
-from ..identity import ROLES, Principal, normalize_role
+from ..identity import ROLES, SETUP, Principal, actor_role, is_admin
 from ..redact import forget_known
 from ..secretbox import SecretBoxError
 from ..setup import KNOWN_MODELS, STEPS, WIZARD, WIZARD_IDS, announce_token
+from ..tool_levels import may_lower
 from ..tooling import ToolContext
-from . import brands
+from . import brands, tool_levels
 from .ui import ICONS, SettingsLink, add_settings_link, route_exists
 
 if TYPE_CHECKING:
@@ -382,7 +383,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
             domains = parse_domains(data.get("allowed_domains", ""))
             if domains and data.get("email", "").strip().lower().rsplit("@", 1)[-1] not in domains:
                 raise AccountError("your own email must use one of the allowed domains")
-            user, _ = accounts.create(email=data.get("email", ""), name=data.get("name", ""), role="admin", by="setup",
+            user, _ = accounts.create(email=data.get("email", ""), name=data.get("name", ""), role="admin", by=SETUP,
                                       password=data.get("password"), source="setup", must_change=False)
             if domains:
                 accounts.update_settings({"allowed_email_domains": domains}, by=user.id)
@@ -444,7 +445,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         chosen = asked if asked in TEAM_PROVIDERS else (
             (running.provider if running.provider in TEAM_PROVIDERS else "") if configured
             else ("none" if setup.state().get("model") else ""))  # nothing picked: saving keeps what athena.yaml says
-        personal_on = set(ai_connections.allowed(athena.db))
+        personal = ai_connections.team_choices(athena.db)
         env = layer.environ()
         cards = []
         for card in PROVIDER_CARDS:
@@ -457,7 +458,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
             cards.append({**card, "default_name": provider_default(pid), "has_key": has_key, "known": known,
                           "model_name": running.name if running.provider == pid and running.name else "",
                           "base_url": running.base_url if running.provider == pid and running.base_url else "",
-                          "on": pid in personal_on if card.get("personal") else pid == chosen})
+                          **personal.get(pid, {}), "on": pid == chosen})
         legacy = running.provider if configured and running.provider not in TEAM_PROVIDERS else ""
         return {"ta_cards": cards, "ta_chosen": chosen, "ta_legacy": legacy, "ta_dashboard_on": layer.enabled(),
                 "ta_yaml_model": "model" in layer.read_base(), "ta_test": setup.model_test(), "ta_brain": athena.brain}
@@ -479,10 +480,13 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         data = await form(request, p)
         provider = data.get("provider", "")
         layer = athena.config_layer
-        if data.get("personal_posted"):  # which AI each person may connect with their own account
-            ai_connections.set_allowed(athena.db, [c["id"] for c in PROVIDER_CARDS if c.get("personal") and data.get(f"personal__{c['id']}")],
-                                       by=p.id, org_id=athena.config.organization_id)
         back = "/settings/background" if athena.background is not None else "/settings/config"
+        if data.get("personal_posted"):  # which AI each person may connect with their own account, and which lists show
+            try:
+                ai_connections.set_team_choices(athena.db, {x: data[f"personal__{x}"] for x in ai_connections.PERSONAL
+                                                            if f"personal__{x}" in data}, by=p.id, org_id=athena.config.organization_id)
+            except ValueError as e:
+                return go(back, str(e))
         if provider and provider not in TEAM_PROVIDERS:
             return go(back, "Claude Code and Codex are each person's own: people connect them in Connect your AI")
         try:
@@ -493,10 +497,10 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
                 before = layer.effective().model_dump(mode="json")
                 changed = layer.save_model(provider=provider, name=data.get(f"name__{provider}", data.get("name", "")),
                                            base_url=data.get("base_url", ""),
-                                           api_key=data.get(f"api_key__{provider}", data.get("api_key", "")), by=p.id,
-                                           endpoint_fixed=normalize_role(p.role) != "admin")
-                if athena.db.kv_get("setup", "model"):
-                    athena.db.kv_set("setup", "model", None)  # an older install's wizard model: the override has it now
+                                           api_key=data.get(f"api_key__{provider}", data.get("api_key", "")), by=p.id)
+                # An older install's wizard model: the override has it now. Its key is an Admin's, so only they let go of it.
+                if athena.db.kv_get("setup", "model") and is_admin(athena.identity, p.id):
+                    athena.db.kv_set("setup", "model", None)
                 if changed:
                     setup.record_model_test(None)  # a new model hasn't been tested yet
                     athena.db.audit(athena.config.organization_id, p.id, "setup.model_saved", provider=provider,
@@ -672,7 +676,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
             levels = sorted({cfg.levels.get(t.name, cfg.level) for t in conn.tools if cfg.allow is None or t.name in cfg.allow}) \
                 if conn else []
             out.append({"name": cfg.name, "url": cfg.url, "command": " ".join([cfg.command or "", *cfg.args]).strip(),
-                        "level": cfg.level, "levels": levels or [cfg.level], "running": conn is not None,
+                        "level": cfg.level, "levels": levels, "running": conn is not None,
                         "tools": len(conn.tools) if conn else None, "allowed": len(conn.as_tools()) if conn else None,
                         "stored": cfg.name in stored, "headers": stored.get(cfg.name, {}).get("headers", [])})
         return out
@@ -680,13 +684,48 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
     def taken() -> set[str]:
         return {m.name for m in athena.config.mcp_servers} | {s["name"] for s in setup.mcp.list()}
 
-    def tool_rows(infos: list[mcp_store.ToolInfo], cfg: McpServerConfig | None) -> list[dict[str, Any]]:
+    def tool_rows(infos: list[mcp_store.ToolInfo], cfg: McpServerConfig | None, by_hand: set[str] | None = None) -> list[dict[str, Any]]:
         rows = []
         for t in infos:
             allowed = cfg is None or cfg.allow is None or t.name in cfg.allow
             level = cfg.levels.get(t.name, cfg.level) if cfg is not None else t.suggested
-            rows.append({**vars(t), "allowed": allowed, "level": level})
+            if not allowed and t.hint == "destructive" and t.name not in cfg.levels:  # nobody chose one yet
+                level = t.suggested
+            rows.append({**vars(t), "allowed": allowed, "level": level, "was": level, "was_allowed": allowed,
+                         "by_hand": t.name in (by_hand or ()), "bulk": False})
         return rows
+
+    def reviewers(level: int) -> int:
+        """How many people approve a call at this level."""
+        return athena.policy.approvals_required(level) if athena.policy.needs_human(level) else 0
+
+    def server_rows(cfg: McpServerConfig) -> list[dict[str, Any]]:
+        """A running server's tools as they are saved. One it has added since is off and starts from its own hints."""
+        conn, stored = mcp_store.connection(athena, cfg.name), setup.mcp.get(cfg.name)
+        infos = mcp_store.tool_infos(conn.each_tool(), cfg.level, cfg.url) if conn else []
+        if stored and cfg.allow is not None:
+            fresh = {t.name: t.suggested for t in infos if t.name not in cfg.levels and t.name not in cfg.allow}
+            cfg = cfg.model_copy(update={"levels": {**fresh, **cfg.levels}})
+        return tool_rows(infos, cfg, mcp_store.set_by_hand(stored, infos) if stored else None)
+
+    async def read_draft(request: Request, rows: list[dict[str, Any]], cfg: McpServerConfig, *,
+                         more: bool = False) -> tuple[tool_levels.Draft, bool]:
+        """The posted tool table, with the bulk change it asks for applied; and whether to save it now. A bulk change
+        that was filled in but not previewed is previewed, never skipped. `more`: saving does more than the table says."""
+        raw = await request.form()
+        draft = tool_levels.Draft.read(raw, rows, cfg, reviewers=reviewers, more=more)
+        to, do, preview = str(raw.get("bulk_to") or ""), raw.get("do"), False
+        default = str(raw.get("default_to") or draft.new_default)
+        if do == "default" or default != str(draft.new_default):
+            draft.set_default(default, str(raw.get("default_for") or "kept"))
+            preview = True
+        if (do == "bulk" or to) and not draft.error:
+            draft.set_many(to, names=str(raw.get("bulk_names") or ""), by_hand_too=bool(raw.get("bulk_by_hand")))
+            preview = True
+        if preview:
+            return draft, False
+        draft.asked = draft.must_show()
+        return draft, not draft.asked
 
     def tally(rows: list[dict[str, Any]]) -> dict[str, int]:
         on = [r for r in rows if r["allowed"]]
@@ -694,28 +733,35 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         return {"total": len(rows), "allowed": len(on), "reviewer": sum(1 for r in needs if r["level"] < 5),
                 "two": sum(1 for r in on if r["level"] >= 5)}
 
-    def tools_page(request: Request, p: Principal, status: int = 200, **ctx: Any) -> HTMLResponse:
+    def tools_page(request: Request, p: Principal, status: int = 200, draft: tool_levels.Draft | None = None,
+                   server: str | None = None, origins: Any = ..., **ctx: Any) -> HTMLResponse:
+        """`draft`: a tool table posted but not saved, for `server`, or for the server under review when that is None."""
+        def opened(cfg: McpServerConfig, rows: list[dict[str, Any]]) -> str:
+            """What this page shows as saved. After an error nothing was shown, so the page keeps the mark it came with."""
+            return draft.opened if draft and draft.error and draft.opened else tool_levels.version(cfg, rows)
+
         q = request.query_params
         runs = "command" if q.get("runs") == "command" else "url"
         preset = MCP_PRESETS.get(q.get("preset", ""))
         review = None
-        if q.get("review") == "1":
+        if q.get("review") == "1" or (draft is not None and server is None):
             found = setup.mcp.pending(p.id)
             if found:
                 cfg, infos = found
-                rows = tool_rows(infos, None)
+                rows = draft.rows if draft else tool_rows(infos, None)
                 review = {"name": cfg.name, "url": cfg.url, "level": cfg.level, "headers": sorted(cfg.headers), "tools": rows,
-                          "tally": tally(rows)}
+                          "tally": tally(rows), "opened": opened(cfg, rows)}
         editing = None
-        name = q.get("server")
+        name = server or q.get("server")
         if name:
             cfg = next((m for m in athena.config.mcp_servers if m.name == name), None)
             if cfg is None:
                 raise HTTPException(404, "no such MCP server")
             conn = mcp_store.connection(athena, name)
-            rows = tool_rows(mcp_store.tool_infos(conn.tools, cfg.level), cfg) if conn else []
+            rows = draft.rows if draft else server_rows(cfg)
             editing = {"name": name, "url": cfg.url, "stored": setup.mcp.get(name) is not None, "running": conn is not None,
-                       "tools": rows, "tally": tally(rows), "level": cfg.level, "origins": cfg.origins}
+                       "tools": rows, "tally": tally(rows), "level": draft.new_default if draft else cfg.level, "opened": opened(cfg, rows),
+                       "origins": cfg.origins if origins is ... else origins}
         snippet = None
         if runs == "command" and q.get("command"):
             cmd_name = re.sub(r"[^a-z0-9_-]", "", (q.get("name") or "").lower())[:40] or "tools"
@@ -727,7 +773,9 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
                                  "    # env: {API_KEY: ${MY_SERVICE_API_KEY}}   # secrets go in .env, referenced like this"])
         return render(request, p, "setup_tools.html", "tools", status=status, servers=servers(), runs=runs, preset=preset,
                       presets=MCP_PRESETS, review=review, editing=editing, snippet=snippet, remote_on=athena.remote_mcp is not None,
-                      origin_choices=mcp_store.ORIGIN_CHOICES, **ctx)
+                      origin_choices=mcp_store.ORIGIN_CHOICES, draft=draft, changes=draft.changes if draft else None,
+                      level_people=[tool_levels.people(reviewers(n)) for n in range(6)], level_reviewers=[reviewers(n) for n in range(6)],
+                      may_lower=may_lower(actor_role(athena.identity, p.id)), **ctx)
 
     @app.get("/setup/tools", response_class=HTMLResponse, include_in_schema=False)
     async def setup_tools(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
@@ -749,16 +797,6 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         setup.mcp.stash(p.id, cfg, mcp_store.tool_infos(tools, level))
         return RedirectResponse("/setup/tools?review=1#review", status_code=303)
 
-    async def chosen_tools(request: Request, names: list[str]) -> tuple[list[str], dict[str, int]]:
-        raw = await request.form()
-        allow = [n for n in raw.getlist("allow") if n in names]
-        levels = {}
-        for n in names:
-            v = raw.get(f"level:{n}")
-            if isinstance(v, str) and v.isdigit() and 0 <= int(v) <= 5:
-                levels[n] = int(v)
-        return allow, levels
-
     @app.post("/setup/tools/add", include_in_schema=False)
     async def setup_tools_add(request: Request, p: Principal = Depends(admin)) -> Response:
         await form(request, p)
@@ -766,12 +804,15 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         if found is None:
             return go("/setup/tools", "that server's tool list expired; find its tools again")
         cfg, infos = found
-        allow, levels = await chosen_tools(request, [t.name for t in infos])
-        cfg = cfg.model_copy(update={"allow": allow, "levels": levels})
+        draft, save = await read_draft(request, tool_rows(infos, None), cfg, more=True)
+        if not save:
+            return tools_page(request, p, status=422 if draft.error else 200, draft=draft)
+        new = draft.stored()  # the default level was chosen with the URL; the review only sets the tools'
+        cfg = cfg.model_copy(update={"allow": new["allow"], "levels": new["levels"]})
         try:
-            setup.mcp.add(cfg, by=p.id, taken=taken())
+            setup.mcp.add(cfg, by=p.id, taken=taken(), tools=infos, by_hand=new["by_hand"], lost_reviewer=new["lost_reviewer"])
         except mcp_store.McpStoreError as e:
-            return go("/setup/tools", str(e))
+            return go("/setup/tools", str(e), review="1")
         setup.mcp.drop_pending(p.id)
         athena.apply_setup()
         setup.mark("tools")
@@ -784,23 +825,37 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
     @app.post("/setup/tools/{name}/tools", include_in_schema=False)
     async def setup_tools_edit(name: str, request: Request, p: Principal = Depends(admin)) -> Response:
         await form(request, p)
-        conn = mcp_store.connection(athena, name)
-        if setup.mcp.get(name) is None or conn is None:
+        cfg = next((m for m in athena.config.mcp_servers if m.name == name), None)
+        conn, stored = mcp_store.connection(athena, name), setup.mcp.get(name)
+        if stored is None or cfg is None or conn is None:
             return go("/setup/tools", f"{name} isn't running or wasn't added here")
-        allow, levels = await chosen_tools(request, [t.name for t in conn.tools])
+        # One in athena.yaml may run under this name: its hints say nothing about the stored server's tools. With both a
+        # program and an address, the program is what runs.
+        same = not conn.cfg.command and conn.cfg.url == stored["url"]
+        infos = mcp_store.tool_infos(conn.each_tool(), stored["level"], stored["url"]) if same else None
         raw = await request.form()
         origins: list[str] | None | object = ...  # a form without the "Offered to" boxes leaves them as they were
         if raw.get("origins_shown"):
             picked = [o for o in raw.getlist("origins") if isinstance(o, str)]
             origins = None if set(picked) >= set(mcp_store.ORIGIN_CHOICES) else picked
+        moved = origins is not ... and set(origins or mcp_store.ORIGIN_CHOICES) != set(cfg.origins or mcp_store.ORIGIN_CHOICES)
+        draft, save = await read_draft(request, server_rows(cfg), cfg, more=moved)
+        if not save:
+            return tools_page(request, p, status=422 if draft.error else 200, draft=draft, server=name, origins=origins)
         try:
-            setup.mcp.set_tools(name, allow=allow, levels=levels, by=p.id, origins=origins)
+            setup.mcp.set_tools(name, **draft.stored(), by=p.id, origins=origins, tools=infos)
         except mcp_store.McpStoreError as e:
             return go("/setup/tools", str(e), server=name)
         athena.apply_setup()
         cfg = next(m for m in athena.config.mcp_servers if m.name == name)
         mcp_store.retool(athena, cfg)
         return go("/setup/tools", done=f"saved:{name}")
+
+    @app.get("/setup/tools/add", include_in_schema=False)
+    @app.get("/setup/tools/{name}/tools", include_in_schema=False)
+    async def setup_tools_reload(name: str = "", p: Principal = Depends(admin)) -> Response:
+        """A preview is the answer to a POST; opening its address again goes back to the saved tools."""
+        return go("/setup/tools", server=name) if name else go("/setup/tools", review="1")
 
     @app.post("/setup/tools/{name}/start", include_in_schema=False)
     async def setup_tools_start(name: str, request: Request, p: Principal = Depends(admin)) -> Response:

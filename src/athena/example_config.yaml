@@ -52,7 +52,7 @@ model:
 policy:
   human_approval_from: 3          # L3+ (individual customer messages, production changes) waits for a human
   auto_allowed_up_to: 2           # L2 (templated acks, engineering tickets, team notices) runs by policy
-  auto_acknowledge: true
+  auto_acknowledge: false         # true: a templated "we've received your request" goes out with nobody reading it first
   # team_name: Your Company Support
   followups_require_approval: true
   first_followup_hours: 24
@@ -113,16 +113,21 @@ connectors:
     api_key: ${FREESCOUT_API_KEY}
     user_id: 1                   # FreeScout user that replies are posted as
     mailbox_id: 1
+    # assignees: [-1, 12]        # only tickets assigned to these FreeScout user ids; -1 is unassigned
     poll_seconds: 60
 
   # The same inbox without the API module, through freescout-mcp (https://github.com/ma-04/freescout-mcp),
-  # logged in as a support agent. It has no send tool, so approved replies (and auto-acks) become FreeScout
-  # reply drafts that agent sends. Polling only; no webhook. Enable this or `freescout`, not both.
+  # logged in as a support agent. Approved replies become FreeScout reply drafts that agent sends, unless
+  # `send_replies` is on. Polling only; no webhook. Enable this or `freescout`, not both.
   - type: freescout_mcp
     name: helpdesk-mcp
     enabled: false
     mailbox_id: 1                # omit to poll every mailbox the agent can see
     folders: [unassigned, mine, assigned]
+    # assignees: [-1, 12]        # only tickets assigned to these FreeScout user ids; -1 is unassigned
+    max_pages: 10                # list pages (50 conversations each) read per folder per poll, at least 4
+    send_replies: false          # true: approved replies are emailed to the customer (docs/CONNECTORS.md)
+    ticket_actions: false        # true: Athena may propose tags, a status or closing; a person approves each
     poll_seconds: 120            # every changed conversation is a page load on FreeScout
     command: node
     args: [/opt/freescout-mcp/dist/index.js]
@@ -131,6 +136,8 @@ connectors:
       FREESCOUT_COOKIE: ${FREESCOUT_COOKIE}       # and/or FREESCOUT_USER + FREESCOUT_PASSWORD
       FREESCOUT_USER: ${FREESCOUT_USER}
       FREESCOUT_PASSWORD: ${FREESCOUT_PASSWORD}
+      # FREESCOUT_REPLY_ENABLED: "1"              # needed for send_replies
+      # FREESCOUT_REPLY_MAILBOXES: "1"            # the mailbox ids it may reply in
     # Or a shared freescout-mcp-http server instead of command/args/env:
     # url: http://100.64.0.5:8787/mcp
     # headers: {Authorization: "Bearer ${FREESCOUT_MCP_TOKEN}", X-FreeScout-Cookie: "${FREESCOUT_COOKIE}"}

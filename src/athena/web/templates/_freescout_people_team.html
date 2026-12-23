@@ -41,7 +41,7 @@
     <p class="pa-line{% if not t.ok %} warn-text{% endif %}">{{ ui.icon('check-circle' if t.ok else 'alert-triangle', 16) }}<span>{{ t.words }}{% if t.version %} Version {{ t.version }}.{% endif %}</span></p>
     {%- endif %}
     <p class="pa-line">{{ ui.icon('users', 16) }}<span>{% if pa.people %}{{ pa.people }} {{ 'person has' if pa.people == 1 else 'people have' }} connected their FreeScout{% if pa.working != pa.people %}, {{ pa.people - pa.working }} with a sign-in that doesn’t work{% endif %}. Each one’s access is on <a href="/settings/users">People</a>.{% else %}Nobody has connected their FreeScout yet. Each person does it in Your accounts.{% endif %}</span></p>
-    {%- if pa.ready and pa.url_from == 'settings' %}
+    {%- if pa.ready and 'settings' in (pa.url_from, pa.token_from) %}
     <form method="post" action="/settings/connections/freescout/people/remove" data-confirm="Remove the freescout-mcp address and token? People’s FreeScout stops working in Athena until it’s set again."><input type="hidden" name="token" value="{{ csrf }}"><button class="sm danger">Remove</button></form>
     {%- endif %}
   </div>

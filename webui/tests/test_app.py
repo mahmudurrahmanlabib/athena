@@ -224,6 +224,9 @@ async def test_search_finds_titles_and_message_text(settings_for, client_for, fa
     by_text = await (await client.get("/api/search", params={"q": "there"})).json()
     assert by_text[0]["snippet"].startswith("Hello there")
     assert await (await client.get("/api/search", params={"q": "100%"})).json() == []
+    # the palette's way: the words in the body, not in an address a proxy may log
+    assert await (await client.post("/api/search", json={"q": "trip"})).json() == by_title
+    assert await (await client.post("/api/search", json={"q": ["trip"]})).json() == []
 
 
 async def test_retry_replaces_the_last_reply(settings_for, client_for, fake_openai):
