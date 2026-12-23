@@ -90,13 +90,16 @@
       </nav>
       {%- endif %}
       {%- endif %}
-      <form class="ask" role="search" method="get" action="/chat" data-ask>
-        {{ ui.icon('sparkles', 18) }}<label class="sr-only" for="shell-ask">Ask Athena</label>
-        <input id="shell-ask" type="search" name="ask" placeholder="Ask Athena, or search knowledge" autocomplete="off"
-               role="combobox" aria-expanded="false" aria-controls="shell-ask-list" aria-autocomplete="list"
-               value="{{ request.query_params.get('q', '') if path == '/knowledge' else '' }}">
-        <kbd class="ask-kbd" aria-hidden="true">/</kbd>
-        <div class="ask-pop" id="shell-ask-list" role="listbox" aria-label="Ask Athena" hidden></div>
+      <form class="ask" role="search" action="/chat" data-search>{#- the box has no name, so its words never end up in an address #}
+        {{ ui.icon('search', 18) }}<label class="sr-only" for="shell-ask">Search Athena</label>
+        <input id="shell-ask" type="search" placeholder="Search cases, drafts, knowledge…" autocomplete="off" autocapitalize="off" spellcheck="false"
+               maxlength="200" role="combobox" aria-expanded="false" aria-controls="shell-ask-list" aria-autocomplete="list" aria-haspopup="listbox">
+        <kbd class="ask-kbd" aria-hidden="true">Ctrl K</kbd>
+        <div class="ask-pop" hidden>
+          <p class="ask-note" hidden></p>
+          <div id="shell-ask-list" role="listbox" aria-label="Search results"></div>
+        </div>
+        <span class="sr-only" role="status"></span>
       </form>
       <div class="topbar-end">
         {%- set alone = alone_line(request, me) if alone_line is defined else none %}

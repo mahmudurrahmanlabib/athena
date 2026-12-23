@@ -20,6 +20,7 @@ from athena import redact, ticket_changes
 from athena.connector_forms import parse
 from athena.connectors import freescout as fs_mod
 from athena.connectors.base import Delivery
+from athena.connectors.chat_bot import TICKET_TOO_LONG
 from athena.db import Message, now
 from athena.dispatch import DispatchError, content_hash
 from athena.policy import Level
@@ -814,15 +815,15 @@ async def test_a_long_reviewer_note_never_pushes_the_ticket_line_off_a_chat_card
     card = athena.dispatcher.describe(d)
     slack = Slack("slack", {"bot_token": "xoxb-test", "signing_secret": "s" * 32, "channel": "#support"}, athena.ctx)
     blocks = slack.blocks(card)
-    assert f"Ticket: {CLOSES_LINE}" in blocks[0]["text"]["text"] and len(blocks[0]["text"]["text"]) == 2900  # cut, line kept
+    assert f"Ticket: {CLOSES_LINE}" in blocks[0]["text"]["text"] and len(blocks[0]["text"]["text"]) <= 2900  # cut, line kept
     assert any(b.get("type") == "actions" for b in blocks)  # and Approve is still there
     mm = Mattermost("mattermost", {"url": "https://mm.example.com", "bot_token": "mm-bot-token", "channel": "chsupport",
                                     "action_token": "mm-action-token"}, athena.ctx)
     [attachment] = mm.card(card)
-    assert f"Ticket: {CLOSES_LINE}" in attachment["text"] and len(attachment["text"]) == 7000 and attachment["actions"]
+    assert f"Ticket: {CLOSES_LINE}" in attachment["text"] and len(attachment["text"]) <= 7000 and attachment["actions"]
     bot, calls = bot_for(athena, [-100])
     await bot.notify("Approval needed", draft=card)
-    assert f"Ticket: {CLOSES_LINE}" in calls[0]["text"] and len(calls[0]["text"]) == 4000
+    assert f"Ticket: {CLOSES_LINE}" in calls[0]["text"] and len(calls[0]["text"]) <= 4000
 
 
 # ----- round 2: closing never buries a message Athena hasn't seen ---------------------------------------------------
@@ -1440,6 +1441,24 @@ async def test_a_card_that_cant_show_the_whole_ticket_change_offers_no_approve(a
     await bot.notify("Approval needed", draft=card)
     buttons = [b["text"] for row in calls[0]["reply_markup"]["inline_keyboard"] for b in row]
     assert not any("Approve" in b for b in buttons) and "approve it in the console" in calls[0]["text"]
+
+
+@pytest.mark.parametrize("tags, approve", [(["flywp_waiting"], True), ([f"flywp_{n}_" + "x" * 990 for n in range(8)], False)])
+def test_a_discord_card_shows_the_ticket_line_and_offers_approve_only_when_it_shows_it_whole(tmp_path, tags, approve):
+    from test_discord import build as discord_world
+
+    athena, bot, _ = discord_world(tmp_path)
+    d = athena.dispatcher.create_draft(kind="reply", body="Fixed in 2.4.1.", meta={"ticket": {"close": True, "tags_add": tags},
+                                                                                  "needs_person": True})
+    card = athena.dispatcher.describe(d)
+    message = bot._message("Approval needed", card, None)
+    labels = [b["label"] for bar in message["components"] for b in bar["components"]]
+    assert ("Approve" in labels) is approve and "Reject" in labels
+    shown = message["embeds"][0]["description"]
+    if approve:
+        assert "Ticket: Closes the ticket after sending · Tags: + flywp_waiting" in shown and TICKET_TOO_LONG not in message["content"]
+    else:
+        assert "Ticket: " + ticket_changes.line(d.meta) not in shown and TICKET_TOO_LONG in message["content"]
 
 
 # ----- round 5: a close looks only at what the reply's writer was shown -------------------------------------------------

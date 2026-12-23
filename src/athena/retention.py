@@ -3,7 +3,7 @@
 - Keep periods per source, stored in kv `retention/periods` (days, or None to keep). Nothing is deleted until an Admin
   sets a period. The supervisor applies them once a day (`tick`), and an Admin can apply them at once.
   - closed_cases: cases closed (or resolved and never closed) longer ago than the period, with everything attached to
-    them: messages, drafts, approvals, sends, follow-ups, engineering links, flags, survey answers, Athena's runs and
+    them: messages, screenshots, drafts, approvals, sends, follow-ups, engineering links, flags, survey answers, Athena's runs and
     the raw events. A customer with no case left is deleted too.
   - events: raw inbound events (webhook and /api/events payloads). A case keeps its own copy of each message.
     Deduplication only remembers what is still stored, so a sender that resends something older than this is seen
@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import String, cast, delete, func, or_, select, update
 
 from .accounts import AccountError
+from .attachments import delete_files, keys_of
 from .db import AgentRun, AuditEvent, Base, Case, Customer, Draft, Event, Knowledge, now
 
 if TYPE_CHECKING:
@@ -38,7 +39,7 @@ KV_NS = "retention"
 CHOICES: tuple[int | None, ...] = (None, 30, 90, 180, 365, 730)
 SOURCES: dict[str, dict[str, str]] = {
     "closed_cases": {"label": "Closed conversations",
-                     "what": "Cases closed longer ago than this, with their messages, drafts, replies sent, follow-ups and survey answers."},
+                     "what": "Cases closed longer ago than this, with their messages, screenshots, drafts, replies sent, follow-ups and survey answers."},
     "events": {"label": "Raw events and webhooks",
                "what": "What helpdesks, monitors and automations sent in. The case keeps its own copy of each message."},
     "agent_runs": {"label": "Athena's work log",
@@ -47,7 +48,7 @@ SOURCES: dict[str, dict[str, str]] = {
 # Rows about the customer or their conversation: deleted with the case (or the customer).
 DELETE = ("messages", "events", "drafts", "approvals", "outbound", "scheduled_jobs", "dev_issues", "agent_runs", "auto_sends",
           "csat_responses", "review_invites", "case_flags", "webhook_deliveries", "post_queue", "knowledge",
-          "pages", "queued_actions")
+          "pages", "queued_actions", "attachments")
 # Rows that point at a case but aren't about the customer: they lose the link instead of being deleted. Draft edits are
 # scrubbed of personal data when stored and are the team's learning signal. Model calls keep their cost for the team's spend.
 UNLINK_ONLY = ("releases", "vuln_items", "product_proposals", "draft_edits", "eval_cases", "model_calls")
@@ -150,6 +151,7 @@ class Retention:
             if periods["agent_runs"]:
                 removed["agent_runs"] = s.execute(delete(AgentRun).where(
                     AgentRun.started_at <= at - timedelta(days=periods["agent_runs"]))).rowcount or 0
+        self.athena.storage.sweep_soon()  # original files of knowledge that went with its customer
         self.db.kv_set(KV_NS, "last_run", {"at": at.isoformat() + "Z", "by": by, **removed})
         if any(removed.values()):
             self.db.audit(self.org_id, by, "retention.applied", **removed)
@@ -185,6 +187,7 @@ class Retention:
                     return {"cases": 0, "customers": 0, "messages": 0}
             customer_ids = {c for c in s.scalars(select(Case.customer_id).where(Case.id.in_(ids))) if c}
             draft_ids = list(s.scalars(select(Draft.id).where(Draft.case_id.in_(ids))))
+            files = keys_of(s, ids)
             messages = s.scalar(select(func.count()).select_from(tables["messages"]).where(tables["messages"].c.case_id.in_(ids))) or 0
             for table in reversed(Base.metadata.sorted_tables):  # children before parents
                 if table.name not in DELETE and table.name not in UNLINK_ONLY:
@@ -215,6 +218,7 @@ class Retention:
                        if not s.scalar(select(func.count()).select_from(Case).where(Case.customer_id == c))]
             if orphans:
                 self._delete_customer_rows(s, orphans, tables)
+        delete_files(self.athena.config, files)  # once the rows are gone, so a failed delete leaves nothing half there
         return {"cases": len(ids), "customers": len(orphans), "messages": messages}
 
     def _delete_customer_rows(self, s: Any, customer_ids: list[str], tables: dict[str, Any]) -> None:
@@ -274,6 +278,7 @@ class Retention:
                     events = s.execute(delete(Event).where(Event.id.in_(ids))).rowcount or 0
             if s.get(Customer, customer_id) is not None:
                 self._delete_customer_rows(s, [customer_id], tables)
+        self.athena.storage.sweep_soon()  # original files of knowledge kept only about them
         self.db.audit(self.org_id, by, "customer.deleted", customer_ref=email_ref(email or customer_id), cases=got["cases"],
                       messages=got["messages"], events=events)
         return {"cases": got["cases"], "messages": got["messages"], "events": events}

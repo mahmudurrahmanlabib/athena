@@ -17,7 +17,7 @@ from .. import permissions
 from ..accounts import AccountError
 from ..connector_store import row
 from ..connectors.base import REGISTRY
-from ..identity import Principal
+from ..identity import Principal, is_admin
 from ..secretbox import SecretBoxError
 
 if TYPE_CHECKING:
@@ -90,7 +90,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             store.create(type=str(payload.get("type", "")), name=str(payload.get("name", "")), settings=settings, by=p.id,
                          enabled=bool(payload.get("enabled", True)), owner_user_id=payload.get("owner_user_id"),
                          shared_with_team_id=payload.get("shared_with_team_id"), product_id=payload.get("product_id"),
-                         admin=p.role == "admin")
+                         admin=is_admin(athena.identity, p.id))
         except (AccountError, SecretBoxError) as e:
             raise HTTPException(422, str(e)) from None
         await _reload(str(payload["name"]))
@@ -103,7 +103,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         fields = {k: payload[k] for k in ("owner_user_id", "shared_with_team_id", "product_id") if k in payload}
         try:
             store.update(name, by=p.id, settings=payload.get("settings") or {}, enabled=payload.get("enabled"),
-                         remove=[str(k) for k in payload.get("remove") or []], admin=p.role == "admin", **fields)
+                         remove=[str(k) for k in payload.get("remove") or []], admin=is_admin(athena.identity, p.id), **fields)
         except (AccountError, SecretBoxError) as e:
             raise HTTPException(404 if str(e) == "no such connector" else 422, str(e)) from None
         await _reload(name)

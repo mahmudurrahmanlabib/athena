@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from athena.config import FEATURES
 from athena.db import Case
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.web.app import create_app
 
@@ -33,7 +34,7 @@ def _world(tmp_path, monkeypatch, *, everything: bool) -> Athena:
     athena = Athena(cfg, client=FakeClient([]))
     athena.accounts.hasher = FAST
     for role in ROLES:
-        user, temp = athena.accounts.create(email=f"{role}@example.com", role=role, by="test", name=role.replace("_", " ").title())
+        user, temp = athena.accounts.create(email=f"{role}@example.com", role=role, by=CLI, name=role.replace("_", " ").title())
         athena.accounts.change_password(user.id, temp, PW)
     asyncio.run(athena.ingest(message_event("Klasio quiz broke", thread="t1", key="m1", product="Klasio")))
     return athena
@@ -92,7 +93,7 @@ def test_signed_out_pages_open(tmp_path, monkeypatch):
 
 def test_admin_names_for_other_sign_in_pages(tmp_path, monkeypatch):
     athena = _world(tmp_path, monkeypatch, everything=False)
-    athena.accounts.create(email="nameless@example.com", role="admin", by="test")
+    athena.accounts.create(email="nameless@example.com", role="admin", by=CLI)
     with TestClient(create_app(athena, run_loop=False)) as c:
         r = c.get("/api/auth/admins")  # signed out
         assert r.status_code == 200 and r.json() == {"admins": [{"name": "Admin"}]}
@@ -103,8 +104,8 @@ def test_an_inbox_attached_to_a_project_tags_its_new_cases(tmp_path, monkeypatch
     athena = _world(tmp_path, monkeypatch, everything=True)  # the connector store is behind a feature
     klasio = athena.products.resolve("Klasio")
     athena.connector_store.create(type="chat_webhook", name="klasio-desk", settings={"url": "https://hooks.example/T/B/xyz123456"},
-                                  by="test")
-    athena.connector_store.update("klasio-desk", product_id=klasio.id, by="test")
+                                  by=CLI)
+    athena.connector_store.update("klasio-desk", product_id=klasio.id, by=CLI)
     case_id = asyncio.run(athena.ingest(message_event("Where is my invoice?", thread="t9", key="m9", reply_connector="klasio-desk"))).case_id
     untagged = asyncio.run(athena.ingest(message_event("Hello", thread="t10", key="m10"))).case_id
     with athena.db.session() as s:

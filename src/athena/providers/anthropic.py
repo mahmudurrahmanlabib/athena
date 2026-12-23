@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import time
 from typing import Any
@@ -119,6 +120,9 @@ class AnthropicProvider(Provider):
                 for tu in tool_uses:  # sequential: tools touch the same case state
                     outcome = await self.call_tool(req, result, tu.id, tu.name, tu.input if isinstance(tu.input, dict) else {})
                     block: dict[str, Any] = {"type": "tool_result", "tool_use_id": tu.id, "content": outcome.content}
+                    if outcome.image is not None:  # a screenshot, only when the Browser page's setting lets the AI see it
+                        block["content"] = [{"type": "text", "text": outcome.content}, {"type": "image", "source": {
+                            "type": "base64", "media_type": "image/png", "data": base64.b64encode(outcome.image).decode()}}]
                     if outcome.is_error:
                         block["is_error"] = True
                     results.append(block)
@@ -127,6 +131,8 @@ class AnthropicProvider(Provider):
         except anthropic.AuthenticationError as e:
             self.mark_unavailable("Claude credentials were rejected")  # stop retrying every tick
             raise BrainUnavailable(f"Claude credentials were rejected: {e.message}") from e
+        finally:
+            _drop_pictures(messages)
 
     def seal(self, messages: list[Any]) -> list[Any]:
         if messages and messages[-1].get("role") == "assistant":
@@ -136,3 +142,11 @@ class AnthropicProvider(Provider):
                     {"type": "tool_result", "tool_use_id": b.id, "content": "Cancelled by the operator.", "is_error": True}
                     for b in pending]})
         return messages
+
+
+def _drop_pictures(messages: list[Any]) -> None:
+    """A picture is for the run it was taken in. The stored conversation keeps the words around it, not the image."""
+    for m in messages:
+        for block in m["content"] if isinstance(m, dict) and isinstance(m.get("content"), list) else []:
+            if isinstance(block, dict) and block.get("type") == "tool_result" and isinstance(block.get("content"), list):
+                block["content"] = "\n".join(str(b.get("text") or "") for b in block["content"] if b.get("type") == "text")

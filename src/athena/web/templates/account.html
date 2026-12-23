@@ -23,7 +23,7 @@
     <div class="row">{{ ui.avatar(me, 36) }}<span class="row-main"><span class="row-title">{{ me.name or me.email or me.id }}</span><span class="row-meta">{{ me.email or 'No email' }}</span></span><span class="row-end"><a class="btn sm" href="/account/profile">Profile</a></span></div>
     <div class="row">{{ ui.tile('shield') }}<span class="row-main"><span class="row-title">{{ labels.get(me.role, me.role) }}</span><span class="row-meta">{% if me.max_level %}Approves up to L{{ me.max_level }}{% else %}Not a reviewer: approves nothing{% endif %}</span></span><span class="row-end">{{ ui.tag('L' ~ me.max_level if me.max_level else 'No approvals', '' if me.max_level else 'muted') }}</span></div>
     {% if user %}
-    <div class="row">{{ ui.tile('link') }}<span class="row-main"><span class="row-title">Chat accounts</span><span class="row-meta">An Admin links these.</span></span><span class="row-end cluster">{% for k, label in [('slack_user_id','Slack'),('mattermost_user_id','Mattermost'),('telegram_id','Telegram'),('github_login','GitHub')] if user[k] %}<span class="chip">{{ label }}: {{ user[k] }}</span>{% else %}<span class="meta">None yet</span>{% endfor %}</span></div>
+    <div class="row">{{ ui.tile('link') }}<span class="row-main"><span class="row-title">Chat accounts</span><span class="row-meta">An Admin links these.</span></span><span class="row-end cluster">{% for k, label in [('slack_user_id','Slack'),('mattermost_user_id','Mattermost'),('telegram_id','Telegram'),('discord_user_id','Discord'),('github_login','GitHub')] if user[k] %}<span class="chip">{{ label }}: {{ user[k] }}</span>{% else %}<span class="meta">None yet</span>{% endfor %}</span></div>
     {% endif %}
   </div>
 </section>

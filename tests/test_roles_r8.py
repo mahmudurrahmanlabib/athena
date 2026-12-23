@@ -23,7 +23,7 @@ from athena import access as access_mod
 from athena.accounts import ROLE_LABELS, ROLE_MAX_LEVEL, NotAllowed
 from athena.config import ConnectorConfig, Reviewer
 from athena.db import Database
-from athena.identity import ROLES, ConfigIdentityProvider, Principal, normalize_role
+from athena.identity import ATHENA_YAML, CLI, ROLES, ConfigIdentityProvider, Principal, normalize_role
 from athena.runtime import Athena
 from athena.scope import scope_for
 from athena.tooling import ToolContext
@@ -50,7 +50,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
     for email, role, name in (("ada@example.com", "admin", "Ada Lovelace"), ("kim@example.com", "lead", "Kim Park"),
                               ("sam@example.com", "engineer", "Sam Rivera"), ("vic@example.com", "viewer", "Vic Stone"),
                               ("lou@example.com", "lead", "Lou Reed")):
-        user, temp = a.accounts.create(email=email, role=role, name=name, by="test")
+        user, temp = a.accounts.create(email=email, role=role, name=name, by=CLI)
         a.accounts.change_password(user.id, temp, PW)
     access_mod.set_user_projects(a.db, "sam", [_pid(a, "klasio")], by="test")
     return a
@@ -217,7 +217,7 @@ def test_a_lead_opens_settings_but_not_reviewers(athena, kim):
     r = kim.post("/settings/access", data={"token": token, "password_min_length": "14"}, follow_redirects=False)
     assert r.status_code == 303 and athena.accounts.settings().password_min_length == 14
     r = kim.post("/settings/config/item", data={"token": token, "top": "reviewers", "yaml": "id: me\nrole: admin\ntoken: x"})
-    assert r.status_code == 403 and "Only Admins change Reviewers" in r.json()["detail"]
+    assert r.status_code == 403 and "Only Admins change Reviewers" in r.text
     r = kim.post("/settings/config/secret", data={"token": token, "path": "reviewers[cto].token", "value": "mine"})
     assert r.status_code == 403
 
@@ -315,7 +315,7 @@ def test_athena_yaml_reviewers_with_old_role_names_still_load(tmp_path, monkeypa
     assert (a.accounts.get("ops").role, a.accounts.get("se").role) == ("viewer", "engineer")
     assert _role(a, "ops") == ("viewer", 0) and _role(a, "se") == ("engineer", 3)
     # old names through the API and CLI too
-    user, _ = a.accounts.create(email="old@example.com", role="support_engineer", by="cli")
+    user, _ = a.accounts.create(email="old@example.com", role="support_engineer", by=CLI)
     assert user.role == "engineer"
 
 
@@ -347,7 +347,7 @@ def test_check_actor_rules(athena):
     accounts.check_actor("ada", kim, role="engineer")  # an Admin changes anyone
     accounts.check_actor("kim", sam, role="lead")  # a Lead promotes to Lead
     accounts.check_actor("kim", kim, role="engineer")  # and may step down
-    accounts.check_actor("athena.yaml", ada, role="viewer")  # Athena's own actors aren't accounts
+    accounts.check_actor(ATHENA_YAML, ada, role="viewer")  # Athena's own actors aren't accounts
     for by, target, role in (("kim", ada, None), ("kim", sam, "admin"), ("kim", kim, "admin"), ("vic", sam, None),
                              ("sam", vic, None)):
         with pytest.raises(NotAllowed):

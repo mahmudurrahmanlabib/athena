@@ -4,6 +4,7 @@ from . import (  # noqa: F401
     chatops,
     chatwoot,
     crisp,
+    discord,
     elevenlabs,
     email,
     feeds,

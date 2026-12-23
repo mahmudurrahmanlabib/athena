@@ -3,18 +3,22 @@
 // is the only navigation. The page and this app talk through postMessage, checked against the console's origin:
 //   from the page: {type: 'athena:page', path, title}  (where it is now: the address follows it)
 //                  {type: 'athena:open', hash}         (a link to Chat, Inbox, Approvals or Knowledge: open it here)
+//                  {type: 'athena:search'}             (⌘K while the page has the cursor: the palette opens)
 //   to the page:   {type: 'athena:theme', theme}       ('light' or 'dark': this app's theme, whenever it changes and
 //                                                       whenever a page loads; the first page also gets athena_theme=)
 // Athena-specific (this fork).
 import { html, useEffect, useRef, store, useStore, navigate } from './lib.js';
-import { newChat } from './actions.js';
+import { newChat, openPalette } from './actions.js';
 import { frameTheme, pagePath } from './athena-frame.js';
 
-// Which Athena tab section a console page belongs to (the same rules as Athena's web/embed.py section()).
+// Which Athena tab section a console page belongs to (the same rules as Athena's web/embed.py section(),
+// and the views whose single pages search opens).
 export function sectionOf(path) {
   const p = String(path || '').split('?')[0];
   if (p.startsWith('/products') || p.startsWith('/projects')) return 'projects';
   if (p.startsWith('/settings/users')) return 'people';
+  if (p.startsWith('/drafts/') || p === '/approvals') return 'approvals';  // one draft, from search
+  if (p === '/knowledge') return 'knowledge';  // one entry, from search
   if (p === '/goals' || (p.startsWith('/routines/') && p.endsWith('/goals'))) return 'goals';
   if (p.startsWith('/watched-pages')) return 'watched';
   if (p.startsWith('/setup')) return 'setup';
@@ -87,6 +91,7 @@ window.addEventListener('message', (e) => {
     if (ask) { store.set({ pendingAsk: ask.slice(0, 4000), pendingAskSend: true }); newChat(); } else navigate(m.hash);
     return;
   }
+  if (m.type === 'athena:search') { openPalette(); return; }
   if (m.type === 'athena:page' && typeof m.path === 'string' && m.path.startsWith('/')) {
     postTheme(e.source);  // a new page in the frame: in this app's theme, whatever it was drawn in
     const path = pagePath(m.path);  // without ours, which aren't the page's

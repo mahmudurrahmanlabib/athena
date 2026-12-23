@@ -22,13 +22,13 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 
-from .. import model_health, observability, permissions, ticket_changes, verification
+from .. import attachments, model_health, observability, permissions, ticket_changes, verification
 from ..connectors.base import WebhookReply
 from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, Product, now
 from ..dispatch import DispatchError
 from ..events import InboundEvent
+from ..evidence import confidence_line, rows
 from ..identity import Principal, read_only, read_only_words
-from ..investigations import evidence_view
 from ..knowledge import NO_PRODUCT
 from ..reports import metrics
 from ..runtime import Athena
@@ -37,13 +37,16 @@ from ..secretbox import SecretBoxError
 from ..timefmt import iso_z as _iso
 from ..tools import case_snapshot
 from . import agent as agent_web
+from . import attachments as attachments_web
+from . import backups as backups_page
 from . import companions, config_page, connections, embed, ui
 from . import issues as issues_web
 from . import overview as overview_web
 from . import posting as posting_web
 from . import products as products_web
 from . import releases as releases_web
-from .auth import WebAuth
+from . import storage as storage_page
+from .auth import CheckOnArrival, WebAuth
 from .automation_api import automation_router
 from .autosend_api import autosend_router
 from .chat import WebChat
@@ -52,6 +55,7 @@ from .flags_api import flags_router
 from .knowledge import can_assign, is_lead, may_propose, may_read
 from .metrics_api import metrics_router
 from .recheck_api import recheck_router, withdrawn_on_case
+from .search_api import search_router
 from .techwatch_api import techwatch_router
 from .views_api import views_router
 
@@ -80,13 +84,16 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         await athena.stop()
 
     app = FastAPI(title="Athena", lifespan=lifespan, docs_url="/api/docs")
+    app.add_middleware(CheckOnArrival)  # first, so it is the innermost
     if athena.config.web.cors_origins:
         app.add_middleware(CORSMiddleware, allow_origins=athena.config.web.cors_origins, allow_credentials=True,
                            allow_methods=["GET", "POST"], allow_headers=["authorization", "content-type"])
     chat = WebChat(athena)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
-    templates.env.filters["evidence_view"] = evidence_view  # a draft's evidence is plain lines or {claim, source, link, checked}
+    templates.env.filters["evidence_rows"] = rows  # a draft's evidence is plain lines or {claim, source, link, checked}
+    templates.env.filters["confidence_line"] = lambda d: confidence_line(  # the same words as on the chat cards
+        {"confidence": d.confidence, "evidence": d.evidence, "verification": verification.view(d)})
     templates.env.filters["verification_view"] = verification.view  # the claim check of a draft's revision, if one ran
     templates.env.filters["ticket_line"] = ticket_changes.line  # issue 178: what a reply does to its helpdesk ticket
     templates.env.globals["sets_ticket"] = lambda name: bool(getattr(athena.connectors.get(name), "sets_ticket", False))
@@ -188,6 +195,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         from .background import install as install_background
 
         install_background(app, athena, auth=auth, page=page, check_csrf=check_csrf)
+    storage_page.install(app, athena, auth=auth, page=page, check_csrf=check_csrf)  # Settings → Storage (Admins)
+    backups_page.install(app, athena, auth=auth, page=page, check_csrf=check_csrf)  # Settings → Backups (Admins)
     companions.install(app, athena, page=page, require=auth.require, check_csrf=check_csrf)  # Phase 3 §4 (flags inside)
     connections.install(app, athena, page=page, require=auth.require, check_csrf=check_csrf)  # Settings → Connections
     agent_web.install(app, athena, page=page, require=auth.require, check_csrf=check_csrf)  # /welcome, /morning, C1, C2
@@ -295,6 +304,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     app.include_router(autosend_router(athena, reviewer))  # /api/me/auto-sends: features.auto_send
     app.include_router(recheck_router(athena, reviewer))  # /api/approvals/check and /dismiss (recheck.py)
     app.include_router(views_router(athena, reviewer))  # the chat app's Athena views: /api/inbox/stats, /api/me/now, ...
+    app.include_router(search_router(athena, reviewer, page))  # /api/search (search.py) and /incidents/{id}
 
     @app.get("/api/inbox")
     async def api_inbox(r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
@@ -328,6 +338,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         snap["drafts_pending"] = [athena.dispatcher.describe(d) for d in pending]
         snap["drafts_withdrawn"] = withdrawn_on_case(athena, case_id)  # who withdrew or dismissed each, when, why
         snap["suggested_owner"] = suggested_owner(r, case_id)
+        snap["screenshots"] = [attachments.describe(x) for x in attachments.for_case(athena, case_id)]
         return snap
 
     @app.get("/api/cases/{case_id}/trace")
@@ -632,6 +643,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     technical_level_web.install(app, athena, require=reviewer, check_csrf=check_csrf)
 
+    attachments_web.install(app, athena, require=reviewer)  # /attachments/{id}: a case's screenshots, for those who see the case
+
     @app.get("/cases/{case_id}", response_class=HTMLResponse)
     async def case_page(case_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
         try:
@@ -644,7 +657,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             drafts = list(s.scalars(select(Draft).where(Draft.case_id == case_id).order_by(Draft.created_at.desc()).limit(30)))
         from .. import jev_supervisor, ledger, trace
 
-        return page(request, "case.html", r, snap=snap, drafts=drafts, case_links={case_id: snap["case"].get("link")},
+        return page(request, "case.html", r, snap=snap, drafts=drafts, screenshots=attachments.for_case(athena, case_id), case_links={case_id: snap["case"].get("link")},
                     sla=sla_row(r, case_id), tech=technical_level_web.case_view(athena, r, (snap["customer"] or {}).get("id")),
                     trace=trace.build(athena, case_id) if ledger.enabled(athena.config) else None,
                     judgments=jev_supervisor.chips(snap["case"]["meta"]) if jev_supervisor.enabled(athena.config) else [])

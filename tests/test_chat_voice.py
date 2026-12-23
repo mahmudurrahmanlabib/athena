@@ -17,6 +17,7 @@ from sqlalchemy import select
 
 from athena import chat_voice as cv
 from athena.db import AuditEvent
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.web.app import create_app
 
@@ -78,7 +79,7 @@ def build(tmp_path, monkeypatch) -> Athena:
 @contextmanager
 def signed_in(athena: Athena, email: str = "ada@example.com", role: str = "admin") -> Iterator[TestClient]:
     if athena.accounts.by_email(email) is None:
-        user, temp = athena.accounts.create(email=email, role=role, name=email.split("@")[0].title(), by="test")
+        user, temp = athena.accounts.create(email=email, role=role, name=email.split("@")[0].title(), by=CLI)
         athena.accounts.change_password(user.id, temp, GOOD)
     with TestClient(create_app(athena, run_loop=False)) as c:
         r = c.post("/login", data={"email": email, "password": GOOD}, follow_redirects=False)

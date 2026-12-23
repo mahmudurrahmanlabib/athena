@@ -30,6 +30,7 @@ class User(Base):
     slack_user_id: Mapped[str | None] = mapped_column(String(100), index=True)
     mattermost_user_id: Mapped[str | None] = mapped_column(String(100), index=True)
     telegram_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    discord_user_id: Mapped[str | None] = mapped_column(String(100), index=True)
     github_login: Mapped[str | None] = mapped_column(String(100))
     totp_secret: Mapped[str | None] = mapped_column(Text)  # encrypted with the server key (secretbox)
     totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False)

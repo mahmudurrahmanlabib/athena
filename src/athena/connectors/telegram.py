@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
+import re
 from typing import Any
 from urllib.parse import urlsplit
 
+from .. import evidence
 from ..db import Case
 from ..events import InboundEvent
 from .base import Connector, Delivery, register
@@ -14,10 +17,83 @@ from .routing import Routes
 log = logging.getLogger("athena.telegram")
 
 
+MAX_TEXT = 4000  # Telegram's limit is 4096, counted as units() does
+MAX_REPLY = 2500
+_DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]")
+_LOCAL = (".local", ".localhost", ".localdomain", ".internal", ".lan", ".home.arpa", ".test", ".invalid")
+
+
 def web_address(url: str) -> bool:
-    """A link Telegram takes on a button. It refuses the whole message for a local one (http://localhost:8080)."""
-    parts = urlsplit(url or "")
-    return parts.scheme in ("http", "https") and "." in (parts.hostname or "")
+    """A link Telegram takes on a button: http(s) on a public host. It refuses the whole message, and so the approval,
+    for a local one (http://localhost:8080) or a broken one."""
+    try:
+        parts = urlsplit(url or "")
+        host = (parts.hostname or "").removesuffix(".")
+        port = parts.port
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or "@" in parts.netloc or port == 0 or not url.isprintable() or " " in url:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_global and not ip.is_multicast
+    except ValueError:
+        pass
+    try:
+        host = host.encode("idna").decode()
+    except ValueError:
+        return False
+    return _DOMAIN.fullmatch(host) is not None and not host.endswith(_LOCAL)
+
+
+def units(text: str) -> int:
+    """Length as Telegram counts it: UTF-16 units, so most emoji are two."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def cut(text: str, limit: int) -> str:
+    """At most `limit` units, with "…" where text was left out."""
+    if units(text) <= limit:
+        return text
+    return text.encode("utf-16-le", "surrogatepass")[:max(limit - 1, 0) * 2].decode("utf-16-le", "ignore").rstrip() + "…"
+
+
+def ticket_line(draft: dict[str, Any]) -> str:
+    """Issue 178: the card's line for what Approve does to the ticket, or ""."""
+    return f"Ticket: {draft['ticket_line']}" if draft.get("ticket_line") else ""
+
+
+def card_text(text: str, draft: dict[str, Any]) -> str:
+    """An approval card in one message. The headline, confidence, links and reply have their room first, less a line each for
+    the evidence and the reviewer note, which share what is left: neither can push the reply or the links off the card."""
+    from .. import verification
+    from .chat_bot import private
+
+    title = cut(private(str(draft.get("case_title") or draft.get("case_id") or "-")), 300)
+    sure = evidence.confidence_line(draft)
+    top = f"{cut(text, 600)}\n\nCase: {title}" + (f"\n{sure}" if sure else "")
+    # Issue 178: what Approve does to the ticket sits in the top part, never cut; notify drops Approve when the
+    # message's own cut would still hide it.
+    top += f"\n{ticket_line(draft)}" if ticket_line(draft) else ""
+    links = str(draft.get("console_url") or "")
+    if (link := draft.get("case_link")) and str(link.get("url") or "").startswith("http"):  # round 10
+        more = f"\n{link.get('title') or 'Open'} {link.get('label') or ''}: {link['url']}"
+        links += more if units(more) <= 400 else ""  # cut, it would lead somewhere else
+    checked = verification.card_line(draft.get("verification"))  # the claim check (features.draft_verification)
+    about = [private(checked)] if checked else []
+    about += [f"Written by: {draft['model']}"] if draft.get("model") else []  # features.model_routing
+    about += [str(draft["judgments"])] if draft.get("judgments") else []  # features.jev_supervisor
+    extra = cut("".join(f"\n{x}" for x in about), 500)
+    found = evidence.count(draft.get("evidence"))
+    room = MAX_TEXT - units(f"{top}\nReviewer note: {extra}\n\n---\n\n---\n{links}") - (170 if found else 60)
+    body = cut(private(str(draft.get("body") or "")), max(min(MAX_REPLY, room), 0))
+    note = private(str(draft.get("internal_summary") or "-"))
+    frame = f"{top}\nReviewer note: {extra}\n\n---\n{body}\n---\n{links}"
+    left = MAX_TEXT - units(frame)
+    shown = evidence.lines(draft.get("evidence"), hide=private, limit=max(min(900, left - min(units(note), left // 2) - 30), 0), size=units)
+    listed = f"Evidence ({found}):\n" + "\n".join(shown) + "\n\n" if shown else ""
+    note = cut(note, max(left - units(listed), 1))
+    return f"{top}\nReviewer note: {note}{extra}\n\n---\n{body}\n---\n{listed}{links}"
 
 
 @register
@@ -65,31 +141,16 @@ class Telegram(Connector):
         text = private(text)
         markup = None
         if draft:
-            raw = private(draft["body"])
-            body = raw if len(raw) < 2500 else raw[:2500] + "…"
-            title = private(str(draft.get("case_title") or draft.get("case_id") or "-"))
-            note = private(str(draft.get("internal_summary") or "-"))
-            from .. import verification
-
-            checked = verification.card_line(draft.get("verification"))  # the claim check (features.draft_verification)
-            note += f"\n{private(checked)}" if checked else ""
-            note += f"\nWritten by: {draft['model']}" if draft.get("model") else ""  # features.model_routing
-            note += f"\n{draft['judgments']}" if draft.get("judgments") else ""  # features.jev_supervisor
-            # Issue 178: what Approve does to the ticket goes above the reviewer note, which has no length limit, so the
-            # message's cut can't take it while the buttons stay.
-            ticket = f"Ticket: {draft['ticket_line']}\n" if draft.get("ticket_line") else ""
-            text = f"{text}\n\nCase: {title}\n{ticket}Reviewer note: {note}\n\n---\n{body}\n---\n{draft['console_url']}"
-            if (link := draft.get("case_link")) and str(link.get("url") or "").startswith("http"):  # round 10
-                text += f"\n{link.get('title') or 'Open'} {link.get('label') or ''}: {link['url']}"
+            text = card_text(text, draft)
             from .chat_bot import approval_key
 
             key = approval_key(draft)  # a:drf_…:rev:hash16 stays inside Telegram's 64 bytes
             approve = {"text": f"✅ {draft.get('approve_label') or 'Approve'}", "callback_data": f"a:{key}"}
-            if ticket and ticket.rstrip("\n") not in text[:4000]:  # issue 178: no Approve for a ticket change the cut hides
+            if (line := ticket_line(draft)) and line not in cut(text, MAX_TEXT):  # issue 178: no Approve for a change the cut hides
                 approve = None
-                text = f"{TICKET_TOO_LONG} {draft['console_url']}\n\n{text}"
+                text = f"{TICKET_TOO_LONG} {draft.get('console_url') or ''}\n\n{text}"
             markup = {"inline_keyboard": [[b for b in (approve, {"text": "✖️ Reject", "callback_data": f"r:{key}"}) if b]]}
-            if web_address(draft["console_url"]):  # as on Slack's card: editing happens in the console
+            if web_address(str(draft.get("console_url") or "")):  # as on Slack's card: editing happens in the console
                 markup["inline_keyboard"].append([{"text": "✏️ Edit in console", "url": draft["console_url"]}])
         elif case and (link := case.get("link")) and str(link.get("url") or "").startswith("http"):  # round 10
             text += f"\n{link.get('title') or 'Open'} {link.get('label') or ''}: {link['url']}"
@@ -100,7 +161,7 @@ class Telegram(Connector):
         failed: dict[int, str] = {}
         for chat in chats:
             try:
-                await self._call("sendMessage", chat_id=chat, text=text[:4000], reply_markup=markup,
+                await self._call("sendMessage", chat_id=chat, text=cut(text, MAX_TEXT), reply_markup=markup,
                                  link_preview_options={"is_disabled": True})
             except Exception as e:  # noqa: BLE001  (one bad chat id must not keep the notice from the other chats)
                 failed[chat] = str(e)

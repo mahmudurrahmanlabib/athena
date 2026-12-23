@@ -1,0 +1,221 @@
+"""Issue #178 over freescout-mcp: the status, close and tags an approved reply sets, by the same rules as the API module.
+
+A person approves every change; a close is skipped when the reply's writer hadn't read everything; tags are only ones the
+helpdesk has, inside `tag_prefixes`, at most ten; a reply saved as a FreeScout draft changes nothing on the ticket.
+freescout-mcp is the fake in fixtures/fake_freescout_mcp.py.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+
+from athena import ticket_changes
+from athena.connectors import freescout as fs_mod
+from athena.db import Message
+from athena.dispatch import DispatchError
+from test_freescout_mcp_send import World, open_world  # noqa: F401  (open_world is a fixture)
+
+TICKET_TOOLS = "send_reply,add_note,list_tags,add_tag,remove_tag"
+ON = {"allow_close_on_send": True, "allow_tags_on_send": True}
+READ = ["70", "71", "72"]  # every thread conversation 7 starts with
+
+
+async def ticket_world(open_world, tools: str = TICKET_TOOLS, **settings: Any) -> World:
+    return await open_world(tools, **{**ON, **settings})
+
+
+def closing(w: World, seen: list[str] | None = READ, kind: str = "reply", **ticket: Any):
+    meta: dict[str, Any] = {"ticket": {"close": True, **ticket}}
+    if seen is not None:
+        meta[ticket_changes.SEEN] = seen
+    return w.draft(kind=kind, meta=meta)
+
+
+def tagging(w: World, **ticket: Any):
+    return w.draft(meta={"ticket": ticket, ticket_changes.SEEN: READ})
+
+
+async def record(w: World) -> dict[str, Any]:
+    return await w.conn.call("ticket_record", {})
+
+
+def timeline(w: World) -> list[str]:
+    with w.athena.db.session() as s:
+        return [m.body for m in s.scalars(select(Message).where(Message.case_id == w.case_id))]
+
+
+# ----- the status and the close ---------------------------------------------------------------------------------------
+
+
+async def test_an_approved_close_is_sent_with_the_reply_in_one_call(open_world):
+    w = await ticket_world(open_world)
+    d = closing(w)
+    assert (await w.approve(d)).status == "sent"
+    rec = await record(w)
+    assert [s.get("status") for s in rec["sent"]] == ["closed"] and rec["status"]["7"] == "closed"
+    assert await w.calls("send_reply") == 1 and w.audits("dispatch.close_skipped") == []
+    [sent] = w.audits("dispatch.sent")
+    assert sent.detail["ticket_status"] == "closed"
+
+
+async def test_a_close_is_skipped_when_the_customer_wrote_after_the_writer_read_the_ticket(open_world):
+    w = await ticket_world(open_world)
+    d = closing(w)
+    await w.conn.call("customer_writes", {"conversation_id": 7, "body": "One more thing"})
+    assert (await w.approve(d)).status == "sent"
+    rec = await record(w)
+    assert [s.get("status") for s in rec["sent"]] == [None] and rec["status"]["7"] == "active"
+    [skipped] = w.audits("dispatch.close_skipped")
+    assert skipped.detail["reason"] == "the customer wrote after this reply's writer read the ticket"
+
+
+async def test_a_close_is_skipped_when_the_draft_doesnt_say_what_it_was_written_from(open_world):
+    w = await ticket_world(open_world)
+    await w.approve(closing(w, seen=None))
+    assert [s.get("status") for s in (await record(w))["sent"]] == [None]
+    [skipped] = w.audits("dispatch.close_skipped")
+    assert "doesn't know which messages" in skipped.detail["reason"]
+
+
+async def test_a_close_is_skipped_when_the_ticket_cant_be_read_before_it(open_world, monkeypatch):
+    w = await ticket_world(open_world)
+    d = closing(w)
+    real = fs_mod.McpConnection.call
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> Any:
+        if name == "get_conversation" and arguments.get("max_threads") == fs_mod.MCP_MAX_THREADS:
+            raise RuntimeError("Error: fetch failed")
+        return await real(self, name, arguments)
+
+    monkeypatch.setattr(fs_mod.McpConnection, "call", call)
+    await w.approve(d)
+    assert [s.get("status") for s in (await record(w))["sent"]] == [None]
+    [skipped] = w.audits("dispatch.close_skipped")
+    assert "couldn't read the ticket" in skipped.detail["reason"]
+
+
+async def test_closing_turned_off_after_approval_sends_the_reply_and_leaves_the_ticket_open(open_world, monkeypatch):
+    w = await ticket_world(open_world, status_after_reply="pending")
+    d = closing(w)
+    real = w.conn.setting
+    monkeypatch.setattr(w.conn, "setting", lambda name, *a: False if name == "allow_close_on_send" else real(name, *a))
+    await w.approve(d)
+    assert [s.get("status") for s in (await record(w))["sent"]] == ["pending"]
+    [skipped] = w.audits("dispatch.close_skipped")
+    assert "turned off" in skipped.detail["reason"]
+
+
+@pytest.mark.parametrize("setting, kind, status", [(None, "reply", None), ("pending", "reply", "pending"),
+                                                   (None, "info_request", "pending"), ("active", "followup", "active")])
+async def test_the_status_a_send_leaves_the_conversation_in(open_world, setting, kind, status):
+    w = await ticket_world(open_world, **({"status_after_reply": setting} if setting else {}))
+    await w.approve(w.draft(kind=kind))
+    assert [s.get("status") for s in (await record(w))["sent"]] == [status]
+
+
+# ----- a reply saved as a FreeScout draft -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("tools, send_replies, words", [(TICKET_TOOLS, False, "saves replies as FreeScout drafts"),
+                                                         ("add_note,list_tags,add_tag,remove_tag", True, "no send_reply tool")])
+async def test_a_connection_that_saves_drafts_writes_the_draft_without_the_ticket_change(open_world, tools, send_replies, words):
+    w = await ticket_world(open_world, tools, send_replies=send_replies)
+    ticket, notes = await ticket_changes.check(w.conn, "reply", {"close": True, "tags_add": ["billing"]})
+    assert ticket == {} and len(notes) == 1 and words in notes[0]
+    assert await w.calls("list_tags") == 0
+
+
+async def test_an_approved_change_on_a_reply_saved_as_a_draft_is_skipped_in_words(open_world):
+    w = await ticket_world(open_world, send_replies=False)
+    d = closing(w, tags_add=["billing"])
+    assert (await w.approve(d)).status == "sent"
+    assert len(await w.threads("draft")) == 1 and await w.calls("add_tag") == 0 and await w.calls("send_reply") == 0
+    [skipped] = w.audits("dispatch.close_skipped")
+    assert "saved as a FreeScout draft" in skipped.detail["reason"]
+    assert any("saved as a FreeScout draft" in line for line in timeline(w))
+    assert w.audits("dispatch.tags_set") == [] and w.audits("dispatch.tags_failed") == []
+
+
+# ----- tags -----------------------------------------------------------------------------------------------------------
+
+
+async def test_tags_are_added_and_removed_after_the_send_without_creating_any(open_world):
+    w = await ticket_world(open_world)
+    await w.conn.call("add_tag", {"conversation_id": 7, "tags": ["vip"]})
+    ticket, notes = await ticket_changes.check(w.conn, "reply", {"tags_add": ["BILLING", "athena-done"], "tags_remove": ["vip"]})
+    assert ticket == {"tags_add": ["billing", "athena-done"], "tags_remove": ["vip"]} and notes == []
+    await w.approve(tagging(w, **ticket))
+    rec = await record(w)
+    assert rec["tags"]["7"] == ["billing", "athena-done"] and rec["created"] == []
+    [done] = w.audits("dispatch.tags_set")
+    assert done.detail["tags_added"] == ["billing", "athena-done"] and done.detail["tags_removed"] == ["vip"]
+
+
+@pytest.mark.parametrize("asked, words", [(["bilxing"], "isn't a tag in the helpdesk"),
+                                          (["vip"], "is outside tag_prefixes")])
+async def test_an_unknown_tag_or_one_outside_tag_prefixes_is_refused(open_world, asked, words):
+    w = await ticket_world(open_world, tag_prefixes="billing athena-")
+    with pytest.raises(ValueError, match=words):
+        await ticket_changes.check(w.conn, "reply", {"tags_add": asked})
+    assert (await record(w))["created"] == []
+
+
+def test_more_than_ten_tags_is_refused():
+    with pytest.raises(ValueError):
+        ticket_changes.clean(tags_add=[f"t{i}" for i in range(ticket_changes.MAX_TAGS + 1)])
+
+
+@pytest.mark.parametrize("mode, words", [("missing", "Tags module"), ("page", "only see the tags on one page")])
+async def test_a_tag_list_freescout_mcp_cant_search_is_never_taken_as_whole(open_world, mode, words):
+    w = await ticket_world(open_world)
+    await w.behave(tags=mode)
+    ticket, notes = await ticket_changes.check(w.conn, "reply", {"close": True, "tags_add": ["billing-refund"]})
+    assert ticket == {"close": True} and len(notes) == 1 and notes[0].endswith("so the tag change was left out")
+    with pytest.raises(ValueError, match="so the tag change wasn't saved"):
+        await ticket_changes.check(w.conn, "reply", {"tags_add": ["billing-refund"]}, strict=True)
+
+
+async def test_a_server_without_the_tag_tools_keeps_the_close_and_leaves_the_tags_out(open_world):
+    w = await ticket_world(open_world, "send_reply,add_note,list_tags")
+    ticket, notes = await ticket_changes.check(w.conn, "reply", {"close": True, "tags_add": ["billing"]})
+    assert ticket == {"close": True} and "add_tag" in notes[0] and "remove_tag" in notes[0]
+
+
+async def test_tags_are_checked_again_right_before_they_are_set(open_world):
+    w = await ticket_world(open_world, tag_prefixes="billing")
+    d = tagging(w, tags_add=["athena-done"])  # as if checked while the prefixes allowed it
+    await w.approve(d)
+    assert await w.calls("add_tag") == 0 and (await record(w))["created"] == []
+    [failed] = w.audits("dispatch.tags_failed")
+    assert "outside tag_prefixes" in failed.detail["error"] and not failed.detail.get("unsure")
+
+
+@pytest.mark.parametrize("mode, unsure", [("refused", False), ("lost", True)])
+async def test_a_tag_call_that_fails_leaves_the_reply_sent_once_and_says_whether_it_may_have_landed(open_world, mode, unsure):
+    w = await ticket_world(open_world)
+    d = tagging(w, tags_add=["billing"])
+    await w.behave(tag_write=mode)
+    assert (await w.approve(d)).status == "sent" and w.outbound(d).status == "sent"
+    [failed] = w.audits("dispatch.tags_failed")
+    assert bool(failed.detail.get("unsure")) is unsure
+    assert await w.calls("send_reply") == 1 and await w.calls("add_tag") == 1
+
+
+async def test_a_send_that_cannot_be_confirmed_changes_no_tags(open_world):
+    w = await ticket_world(open_world)
+    d = tagging(w, tags_add=["billing"])
+    await w.behave(reply="possibly_sent")
+    with pytest.raises(DispatchError, match="not confirmed"):
+        await w.approve(d)
+    assert await w.calls("add_tag") == 0 and await w.calls("list_tags") == 0
+    assert w.audits("dispatch.tags_set") == [] and w.audits("dispatch.tags_failed") == []
+
+
+async def test_no_call_changes_the_assignee(open_world):
+    w = await ticket_world(open_world)
+    await w.approve(closing(w, tags_add=["billing"]))
+    assert all("assignee_id" not in s and "user_id" not in s for s in (await record(w))["sent"])
+    assert await w.calls("assign_conversation") == 0

@@ -7,10 +7,11 @@ import hashlib
 import hmac
 import html as htmllib
 import json
+import logging
 import re
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import quote
@@ -21,9 +22,12 @@ from sqlalchemy import select
 from ..config import McpServerConfig
 from ..db import Case, Draft, Outbound
 from ..events import InboundEvent
+from ..redact import forget_known, redact
 from ..tooling import Tool, ToolContext, schema
 from .base import Connector, Delivery, DeliveryUnknown, SendRefused, register
 from .mcp import McpConnection
+
+log = logging.getLogger("athena.connectors.freescout")
 
 _TAGS = re.compile(r"<[^>]+>")
 _SCRIPTS = re.compile(r"<(script|style)\b[^>]*>.*?(</\1\s*>|$)", re.I | re.S)
@@ -39,6 +43,22 @@ BACKFILL = 20  # older cases whose mailbox is looked up per poll
 PACE = 0.25  # seconds between two requests to FreeScout (setting pace_seconds)
 NAMES_EVERY = 600  # seconds between two reads of the mailbox list
 USERS_EVERY = 86400  # seconds between two reads of FreeScout's user list (who replied, round 10)
+MCP_MAX_PAGES = 10  # freescout_mcp: list pages per folder per poll, 50 conversations each (setting max_pages)
+MCP_LEAST_PAGES = 4  # two at the top (news, then none), one read before and one further on: less never gets to the end
+MCP_FULL_READ_EVERY = 3600  # seconds between two reads of every page of a folder, unchanged or not
+MCP_MAX_THREADS = 500  # the most threads get_conversation returns: issue 178's close check reads them all
+MCP_TAG_TOOLS = ("list_tags", "add_tag", "remove_tag")  # what a tag change on send needs from freescout-mcp
+MCP_TAG_QUERY = 50  # the longest search list_tags takes
+MCP_TAG_SEARCH = "Tags module autocomplete"  # list_tags' `source` when it searched FreeScout's whole tag list
+MCP_MIN_BODY = 200  # the shortest cut of a message's text freescout-mcp accepts, for reads that need no texts
+MCP_ROWS_KEEP = 20000  # list rows remembered, to see which conversations changed
+MCP_MAX_BODY = 50000  # characters send_reply takes
+NOTE_EVIDENCE, NOTE_MAX = 10, 5000  # evidence lines and characters in the note under a sent reply
+MCP_SEND_TIMEOUT = 120  # seconds to wait for send_reply's answer
+# How freescout-mcp starts an answer that proves nothing was sent, and what one says when the reply may be out anyway
+# (operations.ts sendReply). An answer that starts any other way proves nothing.
+_MCP_REFUSALS = ("AuthError:", "PermissionError:", "FreeScoutError:")
+_MCP_MAYBE_SENT = ("POSSIBLY SENT:", "DANGER:", "do NOT retry", "Do NOT retry")
 STATE_KEEP = 5000  # conversations whose last reported status is remembered (cursor conv_state)
 OPEN_STATUS = "active"
 ALL_STATUSES = "active,pending,closed"  # FreeScout's status filter takes several, comma separated
@@ -91,6 +111,37 @@ def included_mailboxes(settings: Mapping[str, Any]) -> list[str] | None:
         return sorted({str(m).strip() for m in settings["bring_in"] if str(m).strip()}, key=_num)
     mapped = [str(m) for m, ref in (settings.get("mailbox_products") or {}).items() if ref]
     return sorted(mapped, key=_num) if mapped else None
+
+
+UNASSIGNED = -1  # FreeScout's own id for "nobody"
+
+
+def included_assignees(settings: Mapping[str, Any]) -> frozenset[int] | None:
+    """Setting `assignees`: the FreeScout user ids whose conversations a connector works, -1 for the unassigned ones, or
+    None (not set, or empty) for everyone's."""
+    given = settings.get("assignees")
+    if given is None:
+        return None
+    items = given if isinstance(given, list | tuple | set) else str(given).split(",")
+    found = [str(x).strip() for x in items if str(x).strip()]
+    if any(not re.fullmatch(r"-1|[1-9]\d*", x) for x in found):
+        raise ValueError("assignees lists FreeScout user ids, and -1 for unassigned conversations, e.g. [-1, 12]")
+    return frozenset(map(int, found)) or None
+
+
+def owner_id(conv: dict[str, Any]) -> int | None:
+    """The user id a conversation of the API is assigned to, -1 for nobody, None when the answer doesn't say."""
+    if "assignee" not in conv:
+        return None
+    owner = conv["assignee"]
+    owner = owner.get("id") if isinstance(owner, dict) else owner or UNASSIGNED
+    return int(owner) if re.fullmatch(r"-?\d+", str(owner)) else None
+
+
+def known_conversations(db: Any, source: str) -> set[str]:
+    """The FreeScout conversation ids Athena has a case for."""
+    with db.session() as s:
+        return {str(r) for r in s.scalars(select(Case.thread_ref).where(Case.source == source, Case.thread_ref.is_not(None)))}
 
 
 def _text(html: str | None) -> str:
@@ -272,6 +323,26 @@ def waiting_since(turns: list[Turn]) -> str | None:
     return waiting
 
 
+def own_threads(db: Any, source: str, thread_ref: str) -> set[str]:
+    """Every FreeScout thread Athena posted on this conversation (replies, acknowledgments, saved drafts): issue 178's
+    close check counts none of them as something the reply's writer hadn't read."""
+    with db.session() as s:
+        on_case = select(Case.id).where(Case.source == source, Case.thread_ref == str(thread_ref))
+        return {str(x) for x in s.scalars(select(Outbound.provider_ref).join(Draft, Draft.id == Outbound.draft_id)
+                                          .where(Draft.case_id.in_(on_case), Outbound.provider_ref.is_not(None)))}
+
+
+def unread_reason(turns: list[Turn], seen: set[str]) -> str | None:
+    """Issue 178, right before a reply closes its ticket: a customer message or a teammate's reply whose thread isn't
+    among those the draft's writer read (`seen`), in words, or None. One rule for the API module and freescout-mcp."""
+    unread = [t for t in turns if t.who in ("customer", "team") and str(t.id) not in seen]
+    if any(t.who == "customer" for t in unread):
+        return "the customer wrote after this reply's writer read the ticket"
+    if unread:
+        return "someone replied in FreeScout after this reply's writer read the ticket"
+    return None
+
+
 def reply_events(source: str, thread_ref: str, turns: list[Turn], after: int = 0) -> list[InboundEvent]:
     """`case.reply.sent` for each team reply newer than `after`. Never the text (D1)."""
     return [InboundEvent(event_type="case.reply.sent", source=source, idempotency_key=f"reply:{t.id}",
@@ -325,7 +396,7 @@ def status_event(source: str, conv: dict[str, Any], turns: list[Turn], state: di
                         payload=payload)
 
 
-def keep_recent(state: dict[str, str]) -> dict[str, str]:
+def keep_recent(state: dict[str, Any]) -> dict[str, Any]:
     return dict(list(state.items())[-STATE_KEEP:]) if len(state) > STATE_KEEP else state
 
 
@@ -351,6 +422,10 @@ class FreeScout(Connector):
     sets_ticket = True  # issue 178: a reply may close its ticket and change its tags (ticket_changes.py)
     capabilities = frozenset({"intake", "deliver", "webhook", "tools"})
     adds_signature = True  # the mailbox's signature goes below every reply FreeScout sends
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        included_assignees(self.settings)  # a mistake in the setting shows at once, not as tickets that never come
 
     @property
     def base(self) -> str:
@@ -392,14 +467,16 @@ class FreeScout(Connector):
         found: dict[str, tuple[str, str]] = {}  # conversation id -> (mailbox id, name), for record()
         budget = [int(self.setting("max_reads", MAX_READS))]
         known = self.known_conversations()
-        events: list[InboundEvent] = []
+        passed: dict[str, list[Any]] = self.cursor("passed", {}) or {}
+        events = await self._taken_up(wanted, names, seen, budget, known, reported, passed)
         for mailbox in boxes:
-            events += await self._poll_mailbox(mailbox, names, state, seen, found, budget, known, reported)
+            events += await self._poll_mailbox(mailbox, names, state, seen, found, budget, known, reported, passed)
             if budget[0] <= 0:
                 break
         self.save_cursor("mailboxes", state)
         self.save_cursor("last_thread", seen)
         self.save_cursor("conv_state", keep_recent(reported))
+        self.save_cursor("passed", keep_recent(passed))
         from ..freescout_mailboxes import record
 
         record(self.ctx.db, self.name, found, self.setting("mailbox_products") or {})
@@ -407,19 +484,62 @@ class FreeScout(Connector):
         return events
 
     def known_conversations(self) -> set[str]:
-        """The FreeScout conversation ids Athena has a case for."""
-        with self.ctx.db.session() as s:
-            return {str(r) for r in s.scalars(select(Case.thread_ref).where(Case.source == self.name, Case.thread_ref.is_not(None)))}
+        return known_conversations(self.ctx.db, self.name)
+
+    def takes(self, owner: int | None) -> bool:
+        """Whether a conversation with this owner is one to work (setting `assignees`). An owner FreeScout didn't name is:
+        better one ticket too many than one nobody sees."""
+        wanted = included_assignees(self.settings)
+        return wanted is None or owner is None or owner in wanted
+
+    async def _taken_up(self, boxes: list[str] | None, names: dict[str, str], seen: dict[str, int], budget: list[int],
+                        known: set[str], reported: dict[str, str], passed: dict[str, list[Any]]) -> list[InboundEvent]:
+        """Conversations passed over for their owner whose owner is on the list now, because the setting changed: FreeScout
+        doesn't report them as updated, so they are read from what was remembered."""
+        events: list[InboundEvent] = []
+        for cid, (owner, box) in list(passed.items()):
+            if budget[0] <= 0:
+                break
+            if not self.takes(owner) or (boxes is not None and box and box not in boxes):
+                continue
+            budget[0] -= 1
+            await self.pace()
+            conv = await self.read_conversation(cid)
+            if conv is None or (cid not in known and (conv.get("status") or OPEN_STATUS) != OPEN_STATUS):
+                passed.pop(cid)  # gone, or closed before Athena ever worked it
+                continue
+            events += self._events_for(conv, seen, reported, passed, names=names)
+        return events
+
+    def _events_for(self, conv: dict[str, Any], seen: dict[str, int], reported: dict[str, str], passed: dict[str, list[Any]],
+                    *, names: dict[str, str] | None = None) -> list[InboundEvent]:
+        """What one conversation read with its threads brings in. Someone else's (setting `assignees`) brings nothing; when
+        Athena has its case, one status report puts the new owner on it, and then it is left alone. `seen` stays where it
+        is, so everything written meanwhile comes in if the conversation returns to someone on the list."""
+        cid, owner = str(conv["id"]), owner_id(conv)
+        if self.takes(owner):
+            passed.pop(cid, None)
+            return self.conversation_events(conv, seen, reported, names=names)
+        told = passed.get(cid, [None])[0] == owner
+        passed.pop(cid, None)
+        passed[cid] = [owner, str(conv.get("mailboxId") or "")]
+        if told or not self._has_case(cid):
+            return []
+        turns = rest_turns(conv, holding_ids(self.ctx.db, self.name, cid))
+        status = status_event(self.name, conv, turns, reported, self.setting("user_id"))
+        return [status] if status is not None else []
 
     async def _poll_mailbox(self, mailbox: str | None, names: dict[str, str], state: dict[str, Any], seen: dict[str, int],
                             found: dict[str, tuple[str, str]], budget: list[int], known: set[str] | None = None,
-                            reported: dict[str, str] | None = None) -> list[InboundEvent]:
+                            reported: dict[str, str] | None = None,
+                            passed: dict[str, list[Any]] | None = None) -> list[InboundEvent]:
         """One mailbox (None: all of them, when FreeScout won't list mailboxes). Its first poll reads its most recently
         updated active conversations, as before; later polls page through what changed since, oldest first, so a poll
         that stops early (MAX_PAGES, MAX_READS) carries on from there next time. Those later polls include pending and
         closed conversations, read only when Athena has a case for them (round 10)."""
         key = mailbox or "*"
         known = known if known is not None else set()
+        reported, passed = reported if reported is not None else {}, passed if passed is not None else {}
         mark: dict[str, Any] = state.get(key) or {}
         since, at_since = mark.get("since"), set(mark.get("ids") or [])
         params: dict[str, Any] = {"status": OPEN_STATUS, "sortField": "updatedAt"}
@@ -446,14 +566,18 @@ class FreeScout(Connector):
                 if since and updated and (updated < since or (updated == since and cid in at_since)):
                     continue  # read at an earlier poll (updatedSince includes its own second)
                 is_open = (conv.get("status") or OPEN_STATUS) == OPEN_STATUS
-                if is_open or cid in known:
+                others = not self.takes(owner := owner_id(conv))  # someone else's: at most its new owner is news
+                if others and is_open and cid not in known:
+                    passed.pop(cid, None)
+                    passed[cid] = [owner, box]
+                if (is_open or cid in known) and not (others and passed.get(cid, [None])[0] == owner):
                     if budget[0] <= 0:
                         break
                     budget[0] -= 1
                     await self.pace()
                     detail = await self.http.get(f"{self.base}/api/conversations/{cid}", params={"embed": "threads"}, headers=self.headers)
                     detail.raise_for_status()
-                    events += self.conversation_events(detail.json(), seen, reported, names=names, customers=is_open or cid in known)
+                    events += self._events_for(detail.json(), seen, reported, passed, names=names)
                 if updated and (newest is None or updated > newest):
                     newest, newest_ids = updated, {cid}
                 elif updated and updated == newest:
@@ -642,9 +766,11 @@ class FreeScout(Connector):
             return []
         seen: dict[str, int] = self.cursor("last_thread", {}) or {}
         reported: dict[str, str] = self.cursor("conv_state", {}) or {}
-        out = self.conversation_events(conv, seen, reported)
+        passed: dict[str, list[Any]] = self.cursor("passed", {}) or {}
+        out = self._events_for(conv, seen, reported, passed)
         self.save_cursor("last_thread", seen)
         self.save_cursor("conv_state", keep_recent(reported))
+        self.save_cursor("passed", keep_recent(passed))
         return out
 
     async def answered_since(self, thread_ref: str, created: datetime, own: set[str]) -> str | None:
@@ -1084,16 +1210,7 @@ class FreeScout(Connector):
         conv = await self.read_conversation(thread_ref)
         if conv is None:
             return "the conversation is gone from FreeScout"
-        with self.ctx.db.session() as s:
-            on_case = select(Case.id).where(Case.source == self.name, Case.thread_ref == str(thread_ref))
-            own = {str(x) for x in s.scalars(select(Outbound.provider_ref).join(Draft, Draft.id == Outbound.draft_id)
-                                             .where(Draft.case_id.in_(on_case), Outbound.provider_ref.is_not(None)))}
-        unread = [t for t in rest_turns(conv, own) if t.who in ("customer", "team") and str(t.id) not in seen]
-        if any(t.who == "customer" for t in unread):
-            return "the customer wrote after this reply's writer read the ticket"
-        if unread:
-            return "someone replied in FreeScout after this reply's writer read the ticket"
-        return None
+        return unread_reason(rest_turns(conv, own_threads(self.ctx.db, self.name, thread_ref)), seen)
 
     async def save_draft(self, thread_ref: str, body: str, *, user: int | None) -> str | None:
         """Save a reply as a draft in the conversation, written by one FreeScout user (the ticket's owner), and return
@@ -1128,18 +1245,65 @@ class FreeScout(Connector):
                      schema({"conversation_id": {"type": "string"}}, ["conversation_id"]), get_conversation, 0, "read")]
 
 
+def with_owner(conv: dict[str, Any]) -> dict[str, Any]:
+    """freescout-mcp's conversation with its owner as id and name together (`assignee_id`, `assignee`), so the case gets
+    the person and not a name taken for an id. The signed-in agent's own name comes as "Mina Cole (you)"."""
+    owner = conv.get("assignee_id")
+    if not isinstance(owner, int) or owner <= 0:
+        return conv
+    name = re.sub(r"\s*\(you\)$", "", str(conv.get("assignee") or ""))
+    return {**conv, "assignee": {"id": owner, "name": name or None}}
+
+
+def _short(e: BaseException) -> str:
+    return forget_known(str(e) or type(e).__name__)[:300]
+
+
+def assessment_note(assessment: Mapping[str, Any]) -> str:
+    """What Athena thought when it wrote a reply, as an internal note; empty when it left nothing worth a note."""
+    summary, confidence = str(assessment.get("summary") or "").strip(), assessment.get("confidence")
+    evidence = [str(e).strip() for e in assessment.get("evidence") or [] if str(e).strip()][:NOTE_EVIDENCE]
+    if not summary and not evidence:
+        return ""
+    lines = ["Athena's assessment of the reply above", summary]
+    if isinstance(confidence, (int, float)):
+        lines.append(f"Confidence: {confidence:.0%}")
+    if evidence:
+        lines += ["Evidence:", *(f"- {' '.join(e.split())[:300]}" for e in evidence)]
+    return redact("\n".join(line for line in lines if line))[:NOTE_MAX]
+
+
+@dataclass
+class _McpPoll:
+    """What one poll of freescout-mcp has read so far."""
+
+    seen: dict[str, int]  # conversation id -> its newest thread already reported
+    rows: dict[str, dict[str, str]]  # conversation id -> folder -> its list row there when it was last read
+    reported: dict[str, str]  # conversation id -> the status last reported (status_event)
+    left: dict[str, str]  # conversation id -> the owner it went to, outside `assignees`, once that was reported
+    known: set[str]  # conversations Athena has a case for
+    events: list[InboundEvent] = field(default_factory=list)
+    found: dict[str, tuple[str, str]] = field(default_factory=dict)  # conversation id -> (mailbox id, name), for record()
+    listed: dict[str, set[str]] = field(default_factory=dict)  # conversation id -> the folders this poll saw it in
+    # conversation id -> its list row, its owner's name and whether that is the signed-in agent, when this poll read it
+    done: dict[str, tuple[str, str, bool]] = field(default_factory=dict)
+    read: int = 0
+    failed: RuntimeError | None = None
+
+
 @register
 class FreeScoutMcp(Connector):
     """FreeScout through freescout-mcp (https://github.com/ma-04/freescout-mcp), for accounts without the API module.
 
-    freescout-mcp works as a human agent's browser session and has no tool that sends a reply, so approved
-    replies are saved as FreeScout reply drafts for that agent to send. There is no webhook: intake is polling.
+    freescout-mcp works as a human agent's browser session. An approved reply is saved as a FreeScout reply draft for that
+    agent to send, unless the setting `send_replies` is on and the server offers its send_reply tool (it does when it runs
+    with FREESCOUT_REPLY_ENABLED): then Athena emails it to the customer. There is no webhook: intake is polling.
     """
 
     type = "freescout_mcp"
     capabilities = frozenset({"intake", "deliver", "tools"})
-    reaches_customer = False  # save_draft: a person sends it from FreeScout
-    adds_signature = True  # the agent sends the saved draft from FreeScout, which signs it
+    adds_signature = True  # FreeScout signs every reply, sent by Athena or by the agent from the saved draft
+    resends_unknown = False  # send_reply has no duplicate check that a lost answer could be settled with
 
     def __init__(self, *args: Any, **kwargs: Any):
         super().__init__(*args, **kwargs)
@@ -1148,6 +1312,9 @@ class FreeScoutMcp(Connector):
             raise ValueError(f"connector '{self.name}' ({self.type}) needs setting 'command' (stdio) or 'url' (HTTP)")
         self._conn: McpConnection | None = None
         self._lock = asyncio.Lock()
+        included_assignees(self.settings)  # a mistake in the setting shows at once, not as tickets that never come
+        self._people: tuple[float, dict[str, set[int]]] = (0.0, {})  # when list_assignees was read, name -> user ids
+        self._tools_seen: frozenset[str] = frozenset()  # the tools the server offered when last connected (issue 178)
 
     async def start(self) -> None:
         await self._connect()
@@ -1159,6 +1326,194 @@ class FreeScoutMcp(Connector):
 
     def link_label(self, thread_ref: str, number: str | None = None) -> str:
         return f"#{number}" if number else "FreeScout"
+
+    @property
+    def sending_on(self) -> bool:
+        """The operator lets Athena send approved replies (setting `send_replies`, off by default)."""
+        return _on(self.setting("send_replies"))
+
+    def offers(self, tool: str) -> bool:
+        """Whether the freescout-mcp that is connected now has this tool."""
+        return self._conn is not None and any(t.name == tool for t in self._conn.tools)
+
+    @property
+    def reaches_customer(self) -> bool:  # type: ignore[override]
+        return self.sending_on and self.offers("send_reply")
+
+    @property
+    def must_confirm_unanswered(self) -> bool:  # type: ignore[override]
+        return self.sending_on
+
+    def delivery_mode(self) -> str:
+        """What happens to an approved reply right now, in words for the setup page and Test connection."""
+        if not self.sending_on:
+            return "Approved replies are saved as FreeScout drafts."
+        if self.reaches_customer:
+            return "Approved replies are sent to the customer."
+        return ("Sending is on, but this freescout-mcp has no send_reply tool (FREESCOUT_REPLY_ENABLED isn't set there), so approved "
+                "replies are saved as FreeScout drafts.")
+
+    # ----- issue 178: what an emailed reply does to its ticket ---------------------------------------------------------
+
+    @property
+    def sets_ticket(self) -> bool:
+        """A reply may close its ticket and change its tags only while Athena emails it (`send_replies`, and the server
+        offers send_reply). A reply saved as a FreeScout draft goes out, or not, when a person sends it there, so its
+        ticket is theirs to change. Judged on the tools offered when the server was last connected, so a session that
+        dropped for a moment doesn't change what a draft may ask for; the send checks again."""
+        return self.sending_on and "send_reply" in self._tools_seen
+
+    @property
+    def no_ticket_changes(self) -> str | None:
+        """Why a reply here can't change its ticket, for the draft's note; None when it can."""
+        if self.sets_ticket:
+            return None
+        if not self.sending_on:
+            return "this connection saves replies as FreeScout drafts (send_replies is off), so a reply can't close its ticket or change its tags"
+        return "this freescout-mcp has no send_reply tool, so replies are saved as FreeScout drafts and can't close their ticket or change its tags"
+
+    @property
+    def no_tag_changes(self) -> str | None:
+        """Why a reply here can't change tags although it may close its ticket: the server lacks a tag tool. None when
+        it has list_tags (to check a tag exists, since add_tag would create one), add_tag and remove_tag."""
+        missing = [t for t in MCP_TAG_TOOLS if t not in self._tools_seen]
+        return f"this freescout-mcp has no {' or '.join(missing)} tool" if missing else None
+
+    def open_status(self) -> str | None:
+        """The status a reply, follow-up or resolution leaves when it doesn't close: setting `status_after_reply` when it
+        is set, else None (the status stays as it is, as before issue 178)."""
+        chosen = str(self.setting("status_after_reply") or "").strip().lower()
+        return chosen if chosen in ("active", "pending") else None
+
+    async def status_to_send(self, d: Delivery) -> str | None:
+        """The `status` for send_reply, or None to leave the status as it is. An information request: pending. A reply,
+        follow-up or resolution whose approved draft closes the ticket: closed, after the same live look as over the API
+        module (a message its writer hadn't read, a draft that doesn't say what it was written from, or a look that
+        fails, sends it without the close). send_reply sets the status with the reply, in one step: there is no second
+        call to fail or to repeat."""
+        from ..ticket_changes import CLOSE_KINDS, SEEN, close_allowed
+
+        if d.kind == "info_request":
+            return "pending"
+        if d.kind not in CLOSE_KINDS:
+            return None
+        if not (d.meta.get("ticket") or {}).get("close"):
+            return self.open_status()
+        if not close_allowed(self):
+            FreeScout.skip_close(d, "closing on send was turned off for this connection after the draft was approved")
+            return self.open_status()
+        seen = d.meta.get(SEEN)
+        if not isinstance(seen, list):
+            why: str | None = "Athena doesn't know which messages this reply was written from"
+        else:
+            try:
+                conv = await self.call("get_conversation", {"id": int(d.thread_ref or 0), "max_threads": MCP_MAX_THREADS,
+                                                            "max_body_chars": MCP_MIN_BODY})
+                if not isinstance(conv, dict) or not isinstance(conv.get("threads"), list):
+                    why = "the conversation is gone from FreeScout"
+                elif conv.get("threads_truncated"):
+                    why = f"the conversation has more than {MCP_MAX_THREADS} threads, more than Athena reads before closing it"
+                else:
+                    why = unread_reason(mcp_turns(conv, own_threads(self.ctx.db, self.name, str(d.thread_ref))),
+                                        {str(x) for x in seen})
+            except Exception as e:  # noqa: BLE001 - can't tell, so don't close
+                why = f"Athena couldn't read the ticket in FreeScout before closing it ({type(e).__name__})"
+        if why:
+            FreeScout.skip_close(d, why)
+            return self.open_status()
+        return "closed"
+
+    @staticmethod
+    def saved_unchanged(d: Delivery) -> None:
+        """A reply saved as a FreeScout draft carries out none of its ticket change: the draft's close is recorded as
+        skipped, the tags are dropped from this delivery (so no tag step runs), and the timeline says why."""
+        ticket = d.meta.get("ticket") or {}
+        if not (ticket.get("close") or ticket.get("tags_add") or ticket.get("tags_remove")):
+            return
+        why = "the reply was saved as a FreeScout draft, not sent, so the ticket's status and tags were left as they are"
+        if ticket.get("close"):
+            d.meta["ticket_close_skipped"] = why
+        d.meta["ticket_note"] = why
+        d.meta.pop("ticket", None)
+
+    async def tags_named(self, names: list[str]) -> list[str]:
+        """The helpdesk's tags that match these names, from freescout-mcp's tag search (list_tags with q), which reads
+        the Tags module's own list. Raises TagsUnreadable when it can't tell: the module is missing, the search fell
+        back to the tags shown on one page, or it had more results than it reads. Every name has to be checked here,
+        because add_tag would create one FreeScout doesn't have."""
+        from ..ticket_changes import TagsUnreadable
+
+        if "list_tags" not in self._tools_seen:
+            raise TagsUnreadable("this freescout-mcp has no list_tags tool, so Athena can't check that a tag exists")
+        found: list[str] = []
+        for low, name in {str(n).strip().lower(): str(n).strip() for n in names if str(n).strip()}.items():
+            listed = await self.call("list_tags", {"q": name[:MCP_TAG_QUERY]})
+            if not isinstance(listed, dict) or listed.get("available") is not True:
+                why = str((listed or {}).get("reason") or "no answer")[:200] if isinstance(listed, dict) else "no answer"
+                raise TagsUnreadable(f"freescout-mcp can't read FreeScout's tags ({why})")
+            if listed.get("source") != MCP_TAG_SEARCH:
+                raise TagsUnreadable("freescout-mcp could only see the tags on one page, not FreeScout's whole list, so "
+                                     "Athena can't tell whether a tag exists")
+            got = [str(t["name"]) for t in listed.get("tags") or [] if isinstance(t, dict) and t.get("name")]
+            if low not in {g.lower() for g in got} and "Only the first" in str(listed.get("note") or ""):
+                raise TagsUnreadable(f"FreeScout's tag search for '{name}' had more results than freescout-mcp reads")
+            found += got
+        return list(dict.fromkeys(found))
+
+    async def apply_tags(self, d: Delivery) -> None:
+        """After the emailed reply's send is recorded (the dispatcher calls this): add_tag for the tags to add, then
+        remove_tag for those to remove. Each touches only the names it is given and reads the ticket again to confirm,
+        so nothing else on the ticket can be lost. Never raises an Exception: a failure is recorded
+        (`ticket_tags_error`, and `ticket_tags_unsure` when a call may have changed the ticket) and never fails or
+        repeats the send. The ticket's tags before and after go in `ticket_tags_read` / `ticket_tags_written`."""
+        from ..ticket_changes import TAG_KINDS, known, prefixes, tags_allowed
+
+        added: list[str] = []
+        removed: list[str] = []
+        calling = False  # a call that may change the ticket is under way
+        try:
+            ticket = d.meta.get("ticket") or {}
+            add, remove = list(ticket.get("tags_add") or []), list(ticket.get("tags_remove") or [])
+            if (not add and not remove) or d.kind not in TAG_KINDS:
+                return
+            async with asyncio.timeout(TAG_STEP_SECONDS):
+                if not d.meta.get("emailed"):
+                    raise ValueError("the reply wasn't emailed by Athena, so its tags weren't changed")
+                if not tags_allowed(self):
+                    raise ValueError("changing tags on send was turned off for this connection after the draft was approved")
+                if why := self.no_tag_changes:
+                    raise ValueError(why)
+                allowed = prefixes(self)
+                if add:  # checked again right before: add_tag would create a tag deleted in FreeScout since the draft
+                    add = known(add, await self.tags_named(add), allowed)
+                outside = [t for t in remove if allowed and not t.lower().startswith(tuple(p.lower() for p in allowed))]
+                if outside:
+                    raise ValueError(f"outside tag_prefixes: {', '.join(outside)}")
+                cid = int(d.thread_ref or 0)
+                for tool, names in (("add_tag", add), ("remove_tag", remove)):
+                    if not names:
+                        continue
+                    calling = True
+                    out = await self.call(tool, {"conversation_id": cid, "tags": names})
+                    calling = False
+                    done = [str(t) for t in (out.get("added") if tool == "add_tag" else out.get("removed")) or []]
+                    (added if tool == "add_tag" else removed).extend(done)
+                    if out.get("tags_before") is not None and "ticket_tags_read" not in d.meta:
+                        d.meta["ticket_tags_read"] = list(out["tags_before"])
+                    if out.get("tags_after") is not None:
+                        d.meta["ticket_tags_written"] = list(out["tags_after"])
+            d.meta["ticket_tags"] = {"added": added, "removed": removed}
+        except Exception as e:  # noqa: BLE001 - the reply is out; a tag problem is shown, never raised
+            if added or removed:
+                d.meta["ticket_tags"] = {"added": added, "removed": removed}
+            said = (f"TimeoutError: the tag step took longer than {TAG_STEP_SECONDS} s" if isinstance(e, TimeoutError)
+                    else f"{type(e).__name__}: {_short(e)}" if not isinstance(e, (ValueError, RuntimeError)) else _short(e))
+            # freescout-mcp's own refusal ("FreeScoutError: Invalid tag", no Tags module, signed out) changed nothing;
+            # a lost answer, a timeout, or its DANGER / "accepted but" warnings may have.
+            if calling and not (isinstance(e, RuntimeError) and str(e).startswith(_MCP_REFUSALS)
+                                and not any(m in str(e) for m in (*_MCP_MAYBE_SENT, "accepted"))):
+                d.meta["ticket_tags_unsure"] = True
+            d.meta["ticket_tags_error"] = forget_known(said[:400])
 
     async def stop(self) -> None:
         if self._conn is not None:
@@ -1172,6 +1527,7 @@ class FreeScoutMcp(Connector):
                 conn = McpConnection(self.server)
                 await conn.open()
                 self._conn = conn
+                self._tools_seen = frozenset(t.name for t in conn.tools)
             return self._conn
 
     async def call(self, tool: str, arguments: dict[str, Any]) -> Any:
@@ -1187,6 +1543,17 @@ class FreeScoutMcp(Connector):
             raise
         return json.loads(text)
 
+    async def _look(self, thread_ref: str) -> dict[str, Any]:
+        """The conversation as it is now, without its texts. Reading twice is harmless, so a session that had died since
+        the last call gets a second try."""
+        wanted = {"id": int(thread_ref), "max_body_chars": MCP_MIN_BODY}
+        try:
+            return await self.call("get_conversation", wanted)
+        except RuntimeError:
+            raise  # freescout-mcp answered: asking again changes nothing
+        except Exception:  # noqa: BLE001 - call() dropped the dead session, so this one opens a new one
+            return await self.call("get_conversation", wanted)
+
     async def poll(self) -> list[InboundEvent]:
         wanted = included_mailboxes(self.settings)
         names: dict[str, str] = {}
@@ -1194,49 +1561,163 @@ class FreeScoutMcp(Connector):
             listed = (await self.call("list_mailboxes", {"include_folders": False}))["mailboxes"]
             names = {str(m["id"]): str(m.get("name") or f"Mailbox {m['id']}") for m in listed}
         mailboxes = [int(m) for m in (wanted if wanted is not None else sorted(names, key=_num)) if str(m).isdigit()]
-        events: list[InboundEvent] = []
-        seen: dict[str, int] = self.cursor("last_thread", {}) or {}
-        counts: dict[str, int] = self.cursor("thread_count", {}) or {}
-        reported: dict[str, str] = self.cursor("conv_state", {}) or {}
-        found: dict[str, tuple[str, str]] = {}  # conversation id -> (mailbox id, name): recorded on their cases
+        run = _McpPoll(seen=self.cursor("last_thread", {}) or {}, rows=self.cursor("rows", {}) or {},
+                       reported=self.cursor("conv_state", {}) or {}, left=self.cursor("left", {}) or {},
+                       known=known_conversations(self.ctx.db, self.name))
+        folders: dict[str, dict[str, Any]] = self.cursor("folders", {}) or {}
         for mailbox_id in mailboxes:
             box = (str(mailbox_id), names.get(str(mailbox_id)) or f"Mailbox {mailbox_id}")
             for folder in self.setting("folders", ["unassigned", "mine", "assigned"]):
-                listing = await self.call("list_conversations", {"mailbox_id": mailbox_id, "folder": folder})
-                for row in listing.get("conversations", []):
-                    cid, count = str(row["id"]), row.get("thread_count")
-                    found[cid] = box
-                    # each conversation is a page load, so skip the ones whose thread count has not moved
-                    if row.get("status") != "active" or (count is not None and counts.get(cid) == count):
-                        continue
-                    conv = await self.call("get_conversation", {"id": row["id"]})
-                    turns = mcp_turns(conv, holding_ids(self.ctx.db, self.name, cid))
-                    found_events = self._customer_threads(conv, after=seen.get(cid, 0), mailbox=box)
-                    found_events += reply_events(self.name, cid, turns, seen.get(cid, 0))  # round 10, no text
-                    found_events.sort(key=lambda e: int(e.payload["external_message_id"]))
-                    events += found_events
-                    if (status := status_event(self.name, {**conv, "id": cid}, turns, reported)) is not None:
-                        events.append(status)
-                    ids = [t["thread_id"] for t in conv.get("threads", []) if t.get("thread_id")]
-                    if ids:
-                        seen[cid] = max(ids)
-                    if count is not None:
-                        counts[cid] = count
-        self.save_cursor("last_thread", seen)
-        self.save_cursor("thread_count", counts)
-        self.save_cursor("conv_state", keep_recent(reported))
+                key = f"{mailbox_id}:{folder}"
+                folders[key] = await self._poll_folder(run, box, folder, folders.get(key) or {})
+        if run.failed and not run.read:
+            raise run.failed  # nothing could be opened: a poll that failed, not a quiet inbox
+        self.save_cursor("last_thread", run.seen)
+        self.save_cursor("rows", dict(list(run.rows.items())[-MCP_ROWS_KEEP:]))
+        self.save_cursor("conv_state", keep_recent(run.reported))
+        self.save_cursor("left", keep_recent(run.left))
+        self.save_cursor("folders", folders)
         from ..freescout_mailboxes import record
 
-        record(self.ctx.db, self.name, found, self.setting("mailbox_products") or {})
-        return events
+        record(self.ctx.db, self.name, run.found, self.setting("mailbox_products") or {})
+        return run.events
+
+    async def _poll_folder(self, run: _McpPoll, box: tuple[str, str], folder: str, mark: dict[str, Any]) -> dict[str, Any]:
+        """One folder, page by page. FreeScout lists the newest first, so a page with nothing new on it ends the reading.
+        Two things can sit further down: what a poll that ran out of pages (max_pages) left, which the next poll goes on
+        with, and an old conversation moved into the folder, found by reading every page once an hour. Returns the
+        folder's new mark: when every page was last read (`at`), the page to go on from (`next`), and whether something
+        was passed over on the way (`retry`), so that every page is read once more."""
+        cap = max(MCP_LEAST_PAGES, int(self.setting("max_pages", MCP_MAX_PAGES)))
+        behind, retry = int(mark.get("next") or 0), bool(mark.get("retry"))
+        full = bool(behind) or time.time() - float(mark.get("at") or 0) >= MCP_FULL_READ_EVERY
+        page = 1
+        for n in range(1, cap + 1):
+            listing = await self.call("list_conversations", {"mailbox_id": int(box[0]), "folder": folder,
+                                                             **({"page": page} if page > 1 else {})})
+            changed, opened = await self._take_rows(run, box, folder, listing.get("conversations") or [])
+            retry = retry or not opened
+            if not listing.get("has_next_page"):
+                return {"at": 0 if retry else time.time()}
+            page += 1
+            if not changed and not full:
+                return {"at": 0} if retry else mark
+            if behind and (not changed or n >= cap - 2):
+                # On to where the last poll stopped. Two pages are kept for that however much is new at the top, or a busy
+                # folder would never be read to its end; one page back, as conversations that left moved the rest up.
+                if page < behind - 1:
+                    retry, page = retry or changed, behind - 1
+                behind = 0
+        log.warning("%s: stopped after %d pages of folder %s in mailbox %s (max_pages); the next poll goes on from page %d",
+                    self.name, cap, folder, box[0], page)
+        return {"at": 0, "next": page, "retry": retry}
+
+    async def _take_rows(self, run: _McpPoll, box: tuple[str, str], folder: str, rows: list[dict[str, Any]]) -> tuple[bool, bool]:
+        """Opens the active conversations on one list page that changed since they were last read. Returns whether any row
+        was new or changed, and whether every conversation that had to be opened was."""
+        changed, opened = False, True
+        wanted = included_assignees(self.settings)
+        for row in rows:
+            cid, count = str(row["id"]), row.get("thread_count")
+            run.found[cid] = box
+            run.listed.setdefault(cid, set()).add(folder)
+            state = mark = f"{row.get('status')}|{count}"
+            owner = str(row.get("assignee") or "").strip() or ("" if folder == "unassigned" else f"?{folder}")
+            if wanted is not None:  # a new owner, or a changed list of owners, makes the row news again
+                mark += f"|{owner}|{sorted(wanted)}"
+            marks = run.rows[cid] = run.rows.pop(cid, {})  # re-insert at the end: the ones still listed are kept when trimmed
+            if count is not None and marks.get(folder) == mark:
+                continue
+            changed = True
+            # One conversation can be listed in two folders ("mine" and "assigned"), or move down a page while this poll
+            # reads: once is enough, unless it changed or went to someone else in between.
+            read = run.done.get(cid)
+            same_owner = read is not None and (read[2] if folder == "mine" else owner.startswith("?") or owner == read[1])
+            if read is None or read[0] != state or not same_owner:
+                # Each conversation opened is a page load on FreeScout, so only an active one with news is, and someone
+                # else's only to put its new owner on the case Athena has.
+                others = wanted is not None and await self._is_listed(owner, wanted) is False
+                if row.get("status") == OPEN_STATUS and not (others and (cid not in run.known or run.left.get(cid) == owner)):
+                    try:
+                        run.done[cid] = (state, *await self._read_new(run, box, cid, owner, others))
+                    except RuntimeError as e:
+                        if str(e).startswith("AuthError"):
+                            raise  # signed out: every other one would fail too
+                        log.warning("%s: conversation %s could not be read, trying again on the next poll: %s", self.name, cid, e)
+                        run.failed, opened = e, False
+                        continue
+            # What it looked like in a folder it has left is forgotten, so coming back there is news.
+            # An unassigned one has just left the folders of assigned ones, or the other way around.
+            run.rows[cid] = {**{f: m for f, m in marks.items() if f in run.listed[cid] and "unassigned" not in (f, folder)},
+                             folder: mark}
+        return changed, opened
+
+    async def _is_listed(self, owner: str, wanted: frozenset[int]) -> bool | None:
+        """Whether a list row's owner is on the `assignees` list; None when only the conversation itself can say. A row
+        names its owner without an id, so the ids come from list_assignees, read once an hour. That list can leave people
+        out (Admins, users of other mailboxes), and two people can share a name."""
+        if not owner:
+            return UNASSIGNED in wanted
+        if owner.startswith("?"):
+            return None  # FreeScout shows no owner in this folder ("mine")
+        if wanted == {UNASSIGNED}:
+            return False
+        read_at, people = self._people
+        if time.time() - read_at >= NAMES_EVERY * 6:
+            try:
+                listed = (await self.call("list_assignees", {})).get("assignees") or []
+            except RuntimeError as e:
+                log.warning("%s: no list of assignees, so each conversation is opened to see whose it is: %s", self.name, e)
+                listed = []
+            people = {}
+            for person in listed:
+                people.setdefault(str(person.get("name") or "").strip(), set()).add(int(person["id"]))
+            self._people = (time.time(), people)
+        ids = people.get(owner) or set()
+        if ids and ids <= wanted:
+            return True
+        unnamed = wanted - {UNASSIGNED} - set().union(*people.values())  # on the list, but we don't know their names
+        return None if not ids or ids & wanted or unnamed else False
+
+    async def _read_new(self, run: _McpPoll, box: tuple[str, str], cid: str, owner: str = "",
+                        others: bool = False) -> tuple[str, bool]:
+        """Everything new in one conversation: customer messages, the team's replies (without text) and its status. Someone
+        else's (setting `assignees`) brings only one status report, when Athena has its case; `seen` then stays where it
+        is, so what is written meanwhile comes in if the conversation returns to someone on the list. Returns its owner's
+        name, and whether that is the signed-in agent."""
+        conv = await self.call("get_conversation", {"id": int(cid)})
+        mine = re.search(r"(^|\()you\)?$", str(conv.get("assignee") or "")) is not None  # "Mina Cole (you)", or only "you"
+        conv = with_owner(conv)
+        run.read += 1
+        wanted, now_with = included_assignees(self.settings), conv.get("assignee_id")
+        who = conv.get("assignee")
+        whose = str((who.get("name") if isinstance(who, dict) else who) or "").strip() or ("" if owner.startswith("?") else owner)
+        if wanted is not None and (now_with not in wanted if isinstance(now_with, int) else others):
+            if cid in run.known and run.left.get(cid) != whose:
+                turns = mcp_turns(conv, holding_ids(self.ctx.db, self.name, cid))
+                if (status := status_event(self.name, {**conv, "id": cid}, turns, run.reported)) is not None:
+                    run.events.append(status)
+                run.left[cid] = whose
+            return whose, mine
+        run.left.pop(cid, None)
+        after = run.seen.get(cid, 0)
+        turns = mcp_turns(conv, holding_ids(self.ctx.db, self.name, cid))
+        found = self._customer_threads(conv, after=after, mailbox=box) + reply_events(self.name, cid, turns, after)
+        run.events += sorted(found, key=lambda e: int(e.payload["external_message_id"]))  # in the order they happened
+        if (status := status_event(self.name, {**conv, "id": cid}, turns, run.reported)) is not None:
+            run.events.append(status)
+        if ids := [t["thread_id"] for t in conv.get("threads", []) if t.get("thread_id")]:
+            run.seen[cid] = max(ids)
+        return whose, mine
 
     async def read_conversation(self, thread_ref: str) -> dict[str, Any] | None:
         """One conversation with its threads, for `athena sync helpdesk` (helpdesk_sync.py)."""
-        conv = await self.call("get_conversation", {"id": int(thread_ref), "max_body_chars": 1})
+        conv = await self.call("get_conversation", {"id": int(thread_ref), "max_body_chars": MCP_MIN_BODY})
         return {**conv, "id": str(conv.get("id") or thread_ref)} if conv else None
 
     def sync_events(self, conv: dict[str, Any]) -> list[InboundEvent]:
         """For a sync: every team reply and the status, never the customer's messages (those came in already)."""
+        conv = with_owner(conv)
         turns = mcp_turns(conv, holding_ids(self.ctx.db, self.name, str(conv["id"])))
         out = reply_events(self.name, str(conv["id"]), turns)
         if (status := status_event(self.name, conv, turns, None)) is not None:
@@ -1249,9 +1730,9 @@ class FreeScoutMcp(Connector):
         return live_state(conv, mcp_turns(conv, holding_ids(self.ctx.db, self.name, str(thread_ref))) if conv else [])
 
     async def answered_since(self, thread_ref: str, created: datetime, own: set[str]) -> str | None:
-        """Right before Athena saves its reply as a draft (dispatch.py): has a teammate replied after the customer's
-        last message? Returns who, or None."""
-        conv = await self.call("get_conversation", {"id": int(thread_ref), "max_body_chars": 1})
+        """Right before Athena sends its reply or saves it as a draft (dispatch.py): has a teammate replied after the
+        customer's last message? Returns who, or None."""
+        conv = await self._look(thread_ref)
         by = answered_after_customer(mcp_turns(conv or {}), own)
         return None if by is None else str(by.get("name") or "a teammate")
 
@@ -1277,8 +1758,96 @@ class FreeScoutMcp(Connector):
     async def deliver(self, d: Delivery) -> str:
         if not d.thread_ref:
             raise ValueError("no FreeScout conversation to draft a reply on")
+        if self.sending_on:
+            try:  # also finds a session that died or signed out while nothing is on its way yet
+                await self._look(d.thread_ref)
+                conn = await self._connect()
+            except Exception as e:  # noqa: BLE001 - whatever it was, nothing was sent
+                raise SendRefused(f"freescout-mcp couldn't open the conversation, so nothing was sent ({_short(e)})") from e
+            if self.reaches_customer:
+                return await self._send(conn, d)
+        self.saved_unchanged(d)
         out = await self.call("save_draft", {"conversation_id": int(d.thread_ref), "body": d.body})
         return str(out["draft"]["thread_id"])
+
+    async def _send(self, conn: McpConnection, d: Delivery) -> str:
+        """Email the approved reply with send_reply, once. Only an answer that proves nothing was sent puts the draft back
+        in review; anything else that isn't a sent reply (a lost connection, no answer in time, an unreadable one) is
+        "may have been sent", which nobody and nothing sends again."""
+        # The fixed text for a customer who writes while nobody is on shift (stage "held") is part of off_hours, which has
+        # its own switch and its own check right before the send (holding.py).
+        if (d.kind == "ack" and d.meta.get("stage") != "held" and not d.meta.get("approved_by")
+                and not self.ctx.config.policy.auto_acknowledge):
+            raise SendRefused("automatic acknowledgments are off (policy.auto_acknowledge)")
+        body = f"<div>{as_html(d.body)}</div>"  # HTML, so freescout-mcp never reads a customer's quoted markup as ours
+        if len(body) > MCP_MAX_BODY:
+            raise SendRefused(f"the reply is too long for freescout-mcp ({len(body)} characters, {MCP_MAX_BODY} at most)")
+        wanted: dict[str, Any] = {"conversation_id": int(d.thread_ref or 0), "body": body}
+        # An information request: pending, as over the API (the next word is the customer's). A reply that closes its
+        # ticket, or setting status_after_reply (issue 178); otherwise the status stays as it is.
+        if status := await self.status_to_send(d):
+            wanted["status"] = d.meta["ticket_status"] = status
+        try:
+            text = await asyncio.wait_for(conn.call("send_reply", wanted), MCP_SEND_TIMEOUT)
+        except RuntimeError as e:
+            if str(e).startswith(_MCP_REFUSALS) and not any(mark in str(e) for mark in _MCP_MAYBE_SENT):
+                raise SendRefused(f"freescout-mcp didn't send it: {_short(e)}") from e
+            raise DeliveryUnknown(_short(e)) from e
+        except Exception as e:
+            if self._conn is conn:  # no way to know what this session still does: the next call starts a fresh one
+                self._conn = None
+                await conn.close()
+            raise DeliveryUnknown(f"freescout-mcp gave no answer after the reply was handed over ({_short(e)})") from e
+        try:
+            reply = json.loads(text)["reply"]
+            ref = str(int(reply["thread_id"]))
+        except (ValueError, KeyError, TypeError) as e:
+            raise DeliveryUnknown(f"freescout-mcp gave an answer Athena can't read: {text[:200]}") from e
+        d.meta["emailed"] = True
+        if reply.get("warning"):
+            d.meta["send_warning"] = str(reply["warning"])[:500]
+        return ref
+
+    async def after_sent(self, d: Delivery) -> str | None:
+        """Athena's assessment as an internal note under the reply it sent, so the team reads in FreeScout why it said so.
+        A reply saved as a draft gets none: the agent may still change it."""
+        note = assessment_note(d.meta.get("assessment") or {}) if d.meta.get("emailed") and d.kind not in ("ack", "holding") else ""
+        if not note:
+            return None
+        if not self.offers("add_note"):
+            raise RuntimeError("this freescout-mcp has no add_note tool")
+        out = await asyncio.wait_for(self.call("add_note", {"conversation_id": int(d.thread_ref or 0),
+                                                            "body": f"<div>{as_html(note)}</div>"}), MCP_SEND_TIMEOUT)
+        return str(out["note"]["thread_id"])
+
+    def _ticket_tools(self) -> list[Tool]:
+        """Changes to the ticket itself (setting `ticket_actions`): never run without a person's approval (L3)."""
+        def tool(remote: str, description: str, extra: dict[str, Any], say: Any) -> Tool:
+            def check(i: dict[str, Any], ctx: ToolContext) -> str:
+                self.require_held(i.get("conversation_id"), ctx)
+                if self._conn is not None and not self.offers(remote):
+                    raise ValueError(f"this freescout-mcp has no {remote} tool; a person can do it in FreeScout")
+                return say(i)
+
+            async def run(i: dict[str, Any], ctx: ToolContext) -> Any:
+                await self._connect()
+                done = check(i, ctx)
+                await self.call(remote, {**i, "conversation_id": int(i["conversation_id"])})
+                return {"done": done}
+
+            return Tool(f"{self.name}_{remote}", description,
+                        schema({"conversation_id": {"type": "string"}, **extra}, ["conversation_id", *extra]), run, 3, "edit", preview=check)
+
+        return [
+            tool("add_tag", "Add tags to a FreeScout conversation. Tags it already has stay.",
+                 {"tags": {"type": "array", "items": {"type": "string"}, "minItems": 1}},
+                 lambda i: f"Add {', '.join(map(str, i['tags']))} to FreeScout conversation {i['conversation_id']}"),
+            tool("set_status", "Set a FreeScout conversation to active or pending.",
+                 {"status": {"type": "string", "enum": ["active", "pending"]}},
+                 lambda i: f"Set FreeScout conversation {i['conversation_id']} to {i['status']}"),
+            tool("close_conversation", "Close a FreeScout conversation. Nothing is sent to the customer.", {},
+                 lambda i: f"Close FreeScout conversation {i['conversation_id']}"),
+        ]
 
     def tools(self) -> list[Tool]:
         async def get_conversation(i: dict[str, Any], ctx: ToolContext) -> Any:
@@ -1290,5 +1859,6 @@ class FreeScoutMcp(Connector):
                                  "body": _text(_SCRIPTS.sub("", t.get("body") or ""))[:3000]}
                                 for t in c.get("threads", [])]}
 
-        return [Tool(f"{self.name}_get_conversation", "Read a full FreeScout conversation thread.",
-                     schema({"conversation_id": {"type": "string"}}, ["conversation_id"]), get_conversation, 0, "read")]
+        read = Tool(f"{self.name}_get_conversation", "Read a full FreeScout conversation thread.",
+                    schema({"conversation_id": {"type": "string"}}, ["conversation_id"]), get_conversation, 0, "read")
+        return [read, *(self._ticket_tools() if _on(self.setting("ticket_actions")) else [])]

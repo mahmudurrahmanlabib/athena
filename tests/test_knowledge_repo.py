@@ -20,6 +20,7 @@ from sqlalchemy import func, select
 from athena.config import ConnectorConfig
 from athena.db import AuditEvent, Knowledge, now
 from athena.db_sources import ProductSource, SourcePage
+from athena.identity import CLI
 from athena.knowledge_repo import NS, clean_folder, copy_of, parse, render
 from athena.runtime import Athena
 from athena.web.app import create_app
@@ -403,7 +404,7 @@ def console(tmp_path, monkeypatch) -> tuple[Athena, FakeGitHub, ProductSource]:
     athena, gh, src = setup(tmp_path, store=False, flags={"accounts": True})
     athena.accounts.hasher = FAST  # type: ignore[union-attr]
     for email, role in (("ada@example.com", "admin"), ("nadia@example.com", "lead"), ("vic@example.com", "viewer")):
-        user, temp = athena.accounts.create(email=email, role=role, name=email.split("@")[0].capitalize(), by="test")
+        user, temp = athena.accounts.create(email=email, role=role, name=email.split("@")[0].capitalize(), by=CLI)
         athena.accounts.change_password(user.id, temp, GOOD)
 
     async def no_sync(source_id: str, *, actor: str = "athena") -> Any:  # saving settings starts a sync; not here
@@ -497,3 +498,28 @@ def test_a_lead_switches_saving_on_for_an_existing_source_and_only_an_admin_allo
     assert "Also save knowledge" not in lead.get("/knowledge?panel=source").text
     lead.post(f"/knowledge/sources/{src.id}/settings", data={"token": token(lead), "store_folder": "elsewhere"}, follow_redirects=False)
     assert athena.sources.get(src.id).settings["store"] is True and athena.sources.get(src.id).settings["store_folder"] == "kb"
+
+
+@pytest.mark.parametrize("how", ["deleted", "demoted"])
+def test_an_admin_gone_while_their_form_arrives_allows_no_public_repository(console, signed_in, monkeypatch, how):
+    from starlette.requests import Request
+
+    athena, _, src = console
+    accounts = athena.accounts
+    accounts.create(email="second@example.com", name="Second", role="admin", by=CLI, password=GOOD, must_change=False)
+    second = signed_in("second@example.com")
+    data = {"token": token(second), "store": "on", "store_folder": "kb", "store_public": "on"}
+    original = Request.stream
+
+    async def stream(self):
+        who = accounts.by_email("second@example.com")
+        if who is not None and who.role == "admin":
+            accounts.delete(who.id, by=CLI) if how == "deleted" else accounts.update(who.id, by=CLI, role="lead")
+        async for chunk in original(self):
+            yield chunk
+
+    monkeypatch.setattr(Request, "stream", stream)
+    r = second.post(f"/knowledge/sources/{src.id}/settings", data=data, follow_redirects=False)
+    assert r.status_code == 403
+    settings = athena.sources.get(src.id).settings or {}
+    assert "store_public" not in settings and settings.get("store_folder") != "kb"

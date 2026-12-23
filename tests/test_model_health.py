@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from athena.config import ModelChoice, VerificationConfig
 from athena.db import AuditEvent
+from athena.identity import CLI
 from athena.providers import BrainUnavailable
 from athena.runtime import Athena
 from athena.tooling import ToolContext
@@ -46,7 +47,7 @@ def build(tmp_path, monkeypatch, *, owner_mode: bool = False, features: dict[str
     athena = Athena(cfg, client=FakeClient([]))
     athena.accounts.hasher = FAST  # type: ignore[union-attr]
     for email, role, name in (("alex@example.com", "admin", "Alex Admin"), ("sam@example.com", "engineer", "Sam Rivera")):
-        user, temp = athena.accounts.create(email=email, role=role, name=name, by="test")  # type: ignore[union-attr]
+        user, temp = athena.accounts.create(email=email, role=role, name=name, by=CLI)  # type: ignore[union-attr]
         athena.accounts.change_password(user.id, temp, PASSWORD)  # type: ignore[union-attr]
     if owner_mode:
         athena.background.update({"mode": "owner_ai"}, by="alex")  # type: ignore[union-attr]

@@ -37,6 +37,13 @@ class Policy:
     def needs_human(self, level: int) -> bool:
         return level >= self.config.policy.human_approval_from or level > self.config.policy.auto_allowed_up_to
 
+    def floor(self, default: int) -> int:
+        """The lowest level an action of this default level can have for one product (automation/levels.py)."""
+        if default >= Level.PRIVILEGED:
+            return default
+        approval = self.config.policy.human_approval_from
+        return approval if default >= approval else Level.READ
+
     def approvals_required(self, level: int) -> int:
         """Restricted (L5) actions need policy.restricted_reviewers people. Unset, that is 1 with the pager on (the
         person the page reached, connectors/pager.py) and 2 without it: an install that doesn't page keeps two

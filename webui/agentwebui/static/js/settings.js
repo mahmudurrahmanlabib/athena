@@ -9,6 +9,8 @@ import { loadConfig, followChecks, targets, defaultTarget } from './actions.js';
 import { canDictate, canSpeak, voices, speak, useVoiceSupport, CloudVoiceNote, loadVoice } from './voice.js';
 import { useCloudVoice } from './athena-voice.js';
 import { confirm } from './ui.js';
+import { split } from './hidden.js';
+import { ATHENA_AGENT } from './athena-kit.js';
 
 const NAV = [
   ['You', [['chat', 'chat', 'Chat'], ['appearance', 'palette', 'Appearance'], ['voice', 'mic', 'Voice'],
@@ -158,7 +160,7 @@ const AGENT_TYPES = [
   { id: 'codex', name: 'Codex', command: 'npx -y @agentclientprotocol/codex-acp', sub: 'Uses your codex login or OPENAI_API_KEY' },
   { id: 'hermes', name: 'Hermes', command: 'hermes acp', sub: 'Install Hermes with its ACP extra' },
   { id: 'pi', name: 'Pi', command: 'npx -y pi-acp', sub: 'Needs pi on your PATH' },
-  { id: 'gemini', name: 'Gemini CLI', command: 'gemini --experimental-acp', sub: 'Check gemini --help for the ACP flag' },
+  { id: 'antigravity', name: 'Antigravity', command: 'agy acp', sub: 'Install agy, then sign in with agy login' },
   { id: 'opencode', name: 'OpenCode', command: 'opencode acp', sub: 'Uses the models set up in OpenCode' },
 ];
 
@@ -173,18 +175,28 @@ function Providers() {
     catch (e) { toast(e.message); }
     finally { setTesting(false); }
   };
-  const providers = config?.providers || [];
-  const agents = config?.agents || [];
+  const gone = useStore((s) => s.chatPrefs?.hiddenProviders || {});
+  const [providers, hiddenOnes] = split(config?.providers || [], gone, 'provider');
+  const [agents, hiddenAgents] = split(config?.agents || [], gone, 'agent');
+  const away = [...hiddenOnes.map((x) => ['provider', x]), ...hiddenAgents.map((x) => ['agent', x])];
+  const setHidden = (kind, x, hide) => {
+    setChatPrefs({ hiddenProviders: { ...gone, [`${kind}:${x.id}`]: hide } });
+    toast(hide ? `${x.name} is hidden from your lists. Show it again under Hidden, on this page.` : `${x.name} is back in your lists.`);
+    // The button that was pressed is gone: keep the keyboard on this page, at the list the row moved to.
+    requestAnimationFrame(() => document.getElementById(hide ? 'h-hidden' : kind === 'agent' ? 'h-agents' : 'h-conn')?.focus());
+  };
+  const hideButton = (kind, x) => html`<button class="btn btn-g" aria-label=${`Hide ${x.name}`} title="Leaves your lists and pickers. It stays set up."
+    onClick=${() => setHidden(kind, x, true)}>Hide</button>`;
   return html`<${Page} title="Providers and agents" sub="What this server can talk to. Everything here comes from its .env file; change it there and restart."
     action=${html`<button class="btn" style="height: 36px" onClick=${test} disabled=${testing}><${Icon} name="refresh" />${testing ? 'Checking…' : 'Test all'}</button>`}>
     <section aria-labelledby="h-conn" class="ssec" style="gap: 10px">
-      <h2 id="h-conn" class="h3">Model providers</h2>
-      ${providers.length === 0 ? html`<div class="card empty-card">No model providers yet. Add one below.</div>` : html`<div class="card">
+      <h2 id="h-conn" class="h3" tabindex="-1">Model providers</h2>
+      ${providers.length === 0 ? html`<div class="card empty-card">${hiddenOnes.length ? 'Every model provider is hidden. Show one again under Hidden.' : 'No model providers yet. Add one below.'}</div>` : html`<div class="card">
         ${providers.map((p, i) => html`<div key=${p.id}>
           ${i > 0 && html`<div class="hr"></div>`}
           <div class="prov-row">
             <${Logo} name=${providerLogo(p)} tile size=${40} radius=${10} fallback=${providerGradient(p.id, p.local)} />
-            <div style="flex: 1; min-width: 0">
+            <div class="prov-main">
               <div class="prov-name"><span>${p.name}</span>
                 ${p.error ? html`<span class="pill warn"><${Icon} name="unverified" />Not answering</span>`
                   : html`<span class="pill ok"><span style="width: 6px; height: 6px; border-radius: 50%; background: currentColor"></span>Connected</span>`}
@@ -194,6 +206,7 @@ function Providers() {
             </div>
             <button class="btn btn-g" onClick=${test}>Test</button>
             <button class="btn btn-g" onClick=${() => setShowModels(showModels === p.id ? null : p.id)} aria-expanded=${showModels === p.id}>Models</button>
+            ${hideButton('provider', p)}
           </div>
           ${p.error && html`<div class="prov-note">${p.error}. Its models are hidden from the picker until it answers.${p.endpoint === 'machine' || p.endpoint === 'network' ? html` If it runs on this machine, start it (for Ollama: <code class="mono">ollama serve</code>) and test again.` : ''}</div>`}
           ${showModels === p.id && html`<div class="prov-models" role="group" aria-label=${`Models from ${p.name}`}>
@@ -214,8 +227,8 @@ function Providers() {
       </div>
     </section>
     <section aria-labelledby="h-agents" class="ssec" style="gap: 10px">
-      <h2 id="h-agents" class="h3">Agents</h2>
-      ${agents.length === 0 ? html`<div class="card empty-card">No agents connected yet. Add Claude Code, Codex, Hermes or any agent that speaks ACP below.</div>` : html`<div class="card">
+      <h2 id="h-agents" class="h3" tabindex="-1">Agents</h2>
+      ${agents.length === 0 ? html`<div class="card empty-card">${hiddenAgents.length ? 'Every agent is hidden. Show one again under Hidden.' : 'No agents connected yet. Add Claude Code, Codex, Hermes or any agent that speaks ACP below.'}</div>` : html`<div class="card">
         ${agents.map((a, i) => html`<div key=${a.id}>
           ${i > 0 && html`<div class="hr"></div>`}
           <div class="prov-row">
@@ -226,10 +239,22 @@ function Providers() {
               <div class="prov-sub"><span class="mono">${a.command}</span> · works in <span class="mono">${a.cwd}</span>${a.model ? html` · starts on <span class="mono">${a.model}</span>` : ''}</div>
               ${a.options && html`<div class="prov-sub">${a.options.filter((o) => o.category === 'model').flatMap((o) => (o.options || []).flatMap((x) => x.options || [x])).map((c) => c.name).join(' · ') || 'No model choice'}</div>`}
             </div>
+            ${a.id !== ATHENA_AGENT && hideButton('agent', a)}
           </div>
         </div>`)}
       </div>`}
     </section>
+    ${away.length > 0 && html`<section aria-labelledby="h-hidden" class="ssec" style="gap: 10px">
+      <div><h2 id="h-hidden" class="h3" tabindex="-1">Hidden (${away.length})</h2>
+        <p class="sub">Out of your lists and pickers on this browser. They stay set up, and chats that use them keep working. To take one away for everyone, comment out its lines in .env.</p></div>
+      <div class="card">${away.map(([kind, x], i) => html`<div key=${`${kind}:${x.id}`}>
+        ${i > 0 && html`<div class="hr"></div>`}
+        <div class="prov-row">
+          <${Logo} name=${kind === 'agent' ? agentLogo(x) : providerLogo(x)} tile size=${40} radius=${10} fallback=${kind === 'agent' ? AGENT_GRADIENT : providerGradient(x.id, x.local)} />
+          <div style="flex: 1; min-width: 0"><div class="prov-name"><span>${x.name}</span></div><div class="prov-sub">${kind === 'agent' ? 'Agent' : 'Model provider'}</div></div>
+          <button class="btn" aria-label=${`Show ${x.name} again`} onClick=${() => setHidden(kind, x, false)}>Show again</button>
+        </div></div>`)}</div>
+    </section>`}
     <${AddProvider} />
     <${AddAgent} />
   <//>`;
@@ -307,11 +332,14 @@ function Notifications() {
   <//>`;
 }
 
+// The default and everything it can be: hiding one, or a reset, can change either without a new config.
+export const defaultChoice = (s) => [defaultTarget(), ...targets(s.config).map((t) => t.value)];
+
 function DefaultTarget() {
   const config = useStore((s) => s.config);
-  const [value, setValue] = useState(defaultTarget());
+  const [value] = useStore(defaultChoice);
   const all = targets(config);
-  return html`<select class="sel" style="width: 280px" aria-label="Default for new chats" value=${value} onChange=${(e) => { setValue(e.target.value); local.set('defaultTarget', e.target.value); store.set({ draftTarget: e.target.value }); toast('New chats start with it.'); }}>
+  return html`<select class="sel" style="width: 280px" aria-label="Default for new chats" value=${value} onChange=${(e) => { local.set('defaultTarget', e.target.value); store.set({ draftTarget: e.target.value }); toast('New chats start with it.'); }}>
     ${all.map((t) => html`<option value=${t.value}>${t.kind === 'agent' ? `Agent · ${t.name}` : `${t.model.provider_name} · ${t.name}`}</option>`)}</select>`;
 }
 
@@ -417,7 +445,7 @@ function Workspaces() {
 }
 
 function Keyboard() {
-  const rows = [[`${mod}N`, 'New chat'], [`${mod}K`, 'Search chats, actions and settings'], [`${mod}M`, 'Switch model'], [`${mod}\\`, 'Collapse or expand the sidebar'],
+  const rows = [[`${mod}N`, 'New chat'], [`${mod}K`, 'Search'], [`${mod}M`, 'Switch model'], [`${mod}\\`, 'Collapse or expand the sidebar'],
     ['↵', 'Send, or allow the waiting request'], ['⇧↵', 'New line'], ['Esc', 'Stop the reply, or close the top layer'], ['?', 'Show shortcuts']];
   return html`<${Page} title="Keyboard" sub="Every shortcut, everywhere in the app.">
     <section class="card" style="padding: 4px 16px">${rows.map(([k, d], i) => html`<div class="pr" key=${k} style=${i === 0 ? 'border-top: 0' : ''}>

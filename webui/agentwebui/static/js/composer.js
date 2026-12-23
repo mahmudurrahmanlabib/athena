@@ -10,7 +10,7 @@ import { Attachments } from './messages.js';
 import { useDictation, useVoiceSupport, LevelMeter } from './voice.js';
 import { ATHENA_AGENT } from './athena-kit.js';
 import { ProductPicker, chatProjectFor, canAddProduct, addProduct } from './athena-product.js';
-import { ownModelFor, ownAiState } from './athena-pick.js';
+import { ownModelFor, ownAiState, ownAiHidden } from './athena-pick.js';
 
 export function TargetButton({ value, onClick, big }) {
   const info = describeTarget(value);
@@ -306,7 +306,9 @@ function ModelMenu({ anchor, onClose, options, probing, running, onChoose, agent
   // A person's own AI that isn't connected stays listed, marked, with where to connect it.
   const own = (c) => ownAiState(c.value, ai);
   const describe = (c) => { const st = own(c); return st && !st.connected ? st.words : c.description || undefined; };
-  const unconnected = selects.some((o) => optionChoices(o).some((c) => own(c) && !own(c).connected));
+  const gone = (option, c) => ownAiHidden(c.value, ai, option.currentValue);
+  const unconnected = selects.some((o) => optionChoices(o).some((c) => own(c) && !own(c).connected && !gone(o, c)));
+  const someHidden = selects.some((o) => optionChoices(o).some((c) => gone(o, c)));
   return html`<${Menu} anchor=${anchor} onClose=${onClose} label="Model" width=${340} up=${true} class="model-menu">
     ${running && html`<div class="mh">Change the model after this reply</div>`}
     ${selects.map((option, si) => {
@@ -319,7 +321,7 @@ function ModelMenu({ anchor, onClose, options, probing, running, onChoose, agent
           <input id="model-find" class="bare" placeholder="Search models" value=${find} onInput=${(e) => setFind(e.target.value)} onKeyDown=${(e) => e.stopPropagation()} /></div>`}
         ${groups.map((g) => html`<div key=${g.name}>
           ${g.name && html`<div class="mh" style="padding-top: 4px">${g.name}</div>`}
-          ${g.options.filter((c) => !needle || option.category !== 'model' || `${c.name} ${c.value}`.toLowerCase().includes(needle)).map((c) => html`<${MenuItem} key=${c.value}
+          ${g.options.filter((c) => !gone(option, c)).filter((c) => !needle || option.category !== 'model' || `${c.name} ${c.value}`.toLowerCase().includes(needle)).map((c) => html`<${MenuItem} key=${c.value}
             radio checked=${c.value === option.currentValue} desc=${describe(c)} disabled=${running}
             onClick=${() => c.value !== option.currentValue && onChoose(option, c.value)}>${c.name}<//>`)}
         </div>`)}
@@ -330,7 +332,8 @@ function ModelMenu({ anchor, onClose, options, probing, running, onChoose, agent
       <span style="display: flex; flex-direction: column; flex: 1; min-width: 0"><span>${option.name}</span>${option.description && html`<span style="font-size: 12px; color: var(--tx-3)">${option.description}</span>`}</span>
       <span class=${cx('sw', option.currentValue && 'on')} aria-hidden="true"><span></span></span></button>`)}`}
     ${!selects.length && !toggles.length && html`<div class="mh">${agent} offers no choices here.</div>`}
-    ${unconnected && html`<${MenuSep} /><${MenuItem} icon="plug" onClick=${() => navigate(ai.chat_link || '#/athena/settings?p=/account/ai')}>Connect your AI<//>`}
+    ${(unconnected || someHidden) && html`<${MenuSep} /><${MenuItem} icon=${unconnected ? 'plug' : 'eye'} onClick=${() => navigate(ai.chat_link || '#/athena/settings?p=/account/ai')}>${
+      unconnected ? someHidden ? 'Connect your AI, or show hidden AI' : 'Connect your AI' : 'Show hidden AI'}<//>`}
   <//>`;
 }
 

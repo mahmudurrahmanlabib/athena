@@ -82,6 +82,11 @@
 .cx-row-form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; }
 .cx-row-form select, .cx-row-form input[type=text] { min-width: 0; flex: 1 1 180px; min-height: 40px; }
 .list .row .cx-row-form { flex: 0 1 360px; }
+.cx-scroll { max-height: 440px; overflow-y: auto; }
+.row-main.cx-pick { flex-direction: row; align-items: center; gap: 12px; cursor: pointer; }
+.list.cx-short .row .cx-row-form { flex: 0 1 240px; }
+.cx-pick > input { flex: none; width: 18px; height: 18px; }
+.cx-pick > span { min-width: 0; display: flex; flex-direction: column; }
 .cx-off { opacity: .72; }
 .cx-off .row-title { color: var(--tx-4); }
 
@@ -120,4 +125,8 @@
 @media (max-width: 640px) {
   /* The label takes the first line; the box (and its hint) the next, never squeezed to nothing beside the label. */
   #chat .frow input, #chat .frow select { flex: 1 1 40%; }
+}
+@media (max-width: 640px) {
+  .cx-main .frow input { flex: 1 1 40%; } /* a basis of 0 leaves a text field no width beside a full-width label */
+  .list.cx-short .row .cx-row-form { flex-basis: 100%; }
 }

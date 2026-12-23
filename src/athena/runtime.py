@@ -29,6 +29,7 @@ from . import (
     product_voice,
     scope,
     ticket_changes,
+    tool_levels,
 )
 from . import connectors as _connectors  # noqa: F401  (registers connector types)
 from .access import Access
@@ -36,6 +37,7 @@ from .accounts import Accounts, DbIdentityProvider
 from .automation.levels import ActionLevels
 from .automation.n8n import N8nTools
 from .background import Background
+from .backups import BackupService
 from .brain import Brain, BrainUnavailable, Listener, RunResult
 from .callback import Callback
 from .chatsetup import ChatSetup
@@ -57,7 +59,7 @@ from .feedback.service import Feedback
 from .github_links import GitHubLinks
 from .holding import HoldingReplies
 from .hybrid import HybridSearch
-from .identity import ConfigIdentityProvider, IdentityProvider, normalize_role
+from .identity import ConfigIdentityProvider, IdentityProvider, Operator, actor_role
 from .inbound import InboundEndpoints
 from .issues import Issues
 from .jev import Jev
@@ -81,6 +83,7 @@ from .riskflags import RiskFlags
 from .secretbox import SecretBox
 from .setup import Setup
 from .sources import Sources
+from .storage import StorageService
 from .supervisor import Supervisor
 from .team import TeamDesk
 from .techwatch.runner import TechWatch
@@ -123,6 +126,8 @@ class Athena:
         if self.accounts is not None and config.feature("setup_ui"):
             self.setup = Setup(self.db, config, self.secret_box)
             self.setup.apply()
+            self.setup.mcp.role_of = lambda by: actor_role(self.identity, by)
+            self.config_layer.wizard_model = self.setup.wizard_model
         # Per-team access (PRD R18): every scope_for() narrows to the person's teams' products.
         self.access: Access | None = None
         if self.accounts is not None and config.feature("team_scope"):
@@ -131,9 +136,12 @@ class Athena:
             self.access.mailbox_rule = lambda p, product_ids: freescout_mailboxes.scope_part(self, p, product_ids)
         scope.use(self.access.scope if self.access else None)
         # A Lead's (or anyone's but an Admin's) config changes are checked as a whole (config_layer.lead_refusal).
-        self.config_layer.restricted = lambda by: (who := self.identity.get(by)) is not None and normalize_role(who.role) != "admin"
+        self.config_layer.role_of = lambda by: actor_role(self.identity, by)
+        # An Engineer's or a Viewer's with `settings` never lower a destructive tool either (tool_levels.py).
+        self.config_layer.level_refusal = lambda before, after: tool_levels.config_refusal(self, before, after)
         # Roles & permissions (round 9): what Leads, Engineers and Viewers may do, as an Admin set it (permissions.py).
         self.permissions = permissions.PermissionStore(self.db, config.organization_id)
+        self.permissions.role_of = lambda who: actor_role(self.identity, who if isinstance(who, Operator) else getattr(who, "id", None))
         permissions.use(self.permissions if self.accounts is not None else None)
         self.products = ProductStore(self.db)
         self.products.sync(config.products)
@@ -146,6 +154,7 @@ class Athena:
         if config.feature("connector_store"):  # connectors added through the API, with encrypted secrets (PRD R1)
             self.connector_store = ConnectorStore(self.db, config.organization_id, self.secret_box,
                                                   yaml_names={c.name or c.type for c in config.connectors})
+            self.connector_store.role_of = lambda by: actor_role(self.identity, by)
         self.connectors = ConnectorSet(config.connectors + (self.connector_store.configs() if self.connector_store else []), self.ctx)
         self.knowledge = KnowledgeStore(self.db, config.organization_id)
         self.jev = Jev(config, self.db)  # typed judgments; asks nothing until `features: {jev: true}` (jev.py)
@@ -231,6 +240,8 @@ class Athena:
         self.callback = Callback(self)  # a customer writes again while their case is held or queued
         self.dispatcher.on_review.append(self.offhours.on_review)
         self.pager.alone = self.alone.for_pager  # pager.page_l5 "alone" pages only while nobody covers the product
+        self.storage = StorageService(self.db, config, lambda: self.secret_box)  # original uploads: this server or a bucket
+        self.backups = BackupService(self.db, config, lambda: self.secret_box, self.storage)  # Settings → Backups
         self._tasks: dict[str, asyncio.Task[Any]] = {}
         self._sem = asyncio.Semaphore(max(1, config.proactive.max_concurrent_runs))
         self._started = False
@@ -405,6 +416,8 @@ class Athena:
         ok, shift = await self._step("shift_start", self.offhours.tick)  # settle the queue; cards for products covered now
         if ok and shift is not None:
             stats["shift_start"] = shift
+        await self._step("storage", self.storage.tick)  # a bucket's hourly check, on its own thread
+        await self._step("backups", self._backups)  # one that is due starts on its own thread, whatever Background says
         await self._step("daily_briefing", self._maybe_daily_briefing)
         ok, digest = await self._step("weekly_digest", lambda: adoption.tick(self))  # features.weekly_digest, Mondays
         if ok and digest is not None:
@@ -478,6 +491,17 @@ class Athena:
         if wait and self._tasks:
             await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)
         return stats
+
+    async def _backups(self) -> None:
+        await asyncio.to_thread(self.backups.tick)
+        untold = await asyncio.to_thread(self.backups.alerts)
+        try:
+            while untold:
+                await self.dispatcher.notify_team(untold[0][1], kind="backup_failed")
+                untold.pop(0)
+        finally:
+            for backup_id, _ in untold:
+                self.backups.unclaim(backup_id)  # the next check tells them
 
     async def _step(self, name: str, run: Callable[[], Any]) -> tuple[bool, Any]:
         """Run one tick step. A failure is logged and kept in kv("health", "tick_errors") until the step works again."""

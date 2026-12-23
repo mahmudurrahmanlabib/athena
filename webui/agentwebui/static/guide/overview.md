@@ -4,7 +4,7 @@
 
 Athena is your support desk's AI teammate. It reads what customers send, opens a case for each conversation, works out what's wrong and drafts the reply. People on the team check its work and approve what goes out.
 
-- **What goes to a customer waits for a person**, except what your team lets go on its own: templated messages such as the "we got your message" acknowledgment, which goes when a ticket reaches its target and nobody has replied yet, and auto-send for safe, routine replies (off unless your team turns it on).
+- **What goes to a customer waits for a person**, except what your team lets go on its own: templated messages such as the "we got your message" acknowledgment, which goes when a ticket reaches its target and nobody has replied yet (off unless your team turns it on), and auto-send for safe, routine replies (off unless your team turns it on).
 - **Athena works from evidence.** It cites the knowledge entries it relies on (ids like `kb_3f9a…`) and keeps confirmed findings apart from guesses.
 - **It leaves a trail.** Every case keeps a summary, notes and the next step, so anyone can pick it up.
 
@@ -24,7 +24,7 @@ Athena | Follow-ups | After the fix, Athena checks in with the customer, then cl
 - **Risk flags** (when your team has them on): VIP, At risk, Refund, Angry and Legal badges, each with the evidence behind it. A flag sends the case to the product's lead, or to whoever is on call outside hours. It never changes what is sent.
 - **Incidents.** Alerts from your monitors that share one cause become one incident, and customer cases can be linked to it.
 - **A newer message wins.** When the customer writes again, drafts written before their message are replaced, so nobody approves an outdated reply.
-- **Sending.** With FreeScout's API module the reply is posted on the conversation. Through freescout-mcp it's saved as a FreeScout draft for an agent to send.
+- **Sending.** With FreeScout's API module the reply is posted on the conversation. Through freescout-mcp it's saved as a FreeScout draft for an agent to send, unless your Admin has turned on sending.
 - **Follow-ups.** A case is resolved only with evidence, such as the customer confirming or a passing check. Then two follow-ups go out, by default 24 and 72 hours later, and wait for approval unless your team changed that. With no answer, the case closes 48 hours after the last one. A reply reopens it.
 
 ## Products and knowledge

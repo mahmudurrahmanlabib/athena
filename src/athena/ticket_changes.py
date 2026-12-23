@@ -2,8 +2,9 @@
 
 A draft carries the request in `meta["ticket"]` as `{"close": true, "tags_add": [...], "tags_remove": [...]}`, with
 only the keys that are set. It is part of the draft's content hash (dispatch.content_hash), so a reviewer approves the
-ticket change they saw, and changing it makes a new revision. Only a connector with `sets_ticket` (FreeScout's API
-connector) acts on it; the checks here run when the draft is written or edited, against the helpdesk's own tag list.
+ticket change they saw, and changing it makes a new revision. Only a connector with `sets_ticket` acts on it: FreeScout's
+API connector, and freescout_mcp while it emails replies. The checks here run when the draft is written or edited,
+against the helpdesk's own tags.
 """
 
 from __future__ import annotations
@@ -175,7 +176,8 @@ async def check(conn: Any, kind: str, ticket: dict[str, Any], *, strict: bool = 
     if both:
         raise ValueError(f"a tag can't be both added and removed: {', '.join(sorted(both))}")
     if conn is None or not getattr(conn, "sets_ticket", False):
-        return {}, ["this connection can't change the ticket's status or tags, so the draft was written without that change"]
+        why = getattr(conn, "no_ticket_changes", None) or "this connection can't change the ticket's status or tags"
+        return {}, [f"{why}, so the draft was written without that change"]
     notes: list[str] = []
     if ticket.get("close") and not close_allowed(conn):
         ticket.pop("close")
@@ -185,21 +187,38 @@ async def check(conn: Any, kind: str, ticket: dict[str, Any], *, strict: bool = 
         ticket.pop("tags_remove", None)
         notes.append("changing tags on send is off for this connection (allow_tags_on_send), so this reply won't change "
                      "the ticket's tags")
+    if (ticket.get("tags_add") or ticket.get("tags_remove")) and (why := getattr(conn, "no_tag_changes", None)):
+        if strict:
+            raise ValueError(f"{why}, so the tag change wasn't saved")
+        ticket.pop("tags_add", None)
+        ticket.pop("tags_remove", None)
+        notes.append(f"{why}, so the tag change was left out")
     if ticket.get("tags_add") or ticket.get("tags_remove"):
         try:
-            existing = await conn.helpdesk_tags()
+            existing = await existing_tags(conn, [*ticket.get("tags_add", []), *ticket.get("tags_remove", [])])
         except Exception as e:  # noqa: BLE001 - no tag list: no tag change, the reply itself is still worth writing
+            said = str(e) if isinstance(e, TagsUnreadable) else f"Athena couldn't read the helpdesk's tag list ({type(e).__name__})"
             if strict:
-                raise ValueError(f"Athena couldn't read the helpdesk's tag list ({type(e).__name__}), so the tag change "
-                                 "wasn't saved; try again in a minute") from e
+                raise ValueError(f"{said}, so the tag change wasn't saved; try again in a minute") from e
             ticket.pop("tags_add", None)
             ticket.pop("tags_remove", None)
-            notes.append(f"Athena couldn't read the helpdesk's tag list ({type(e).__name__}), so the tag change was left out")
+            notes.append(f"{said}, so the tag change was left out")
         else:
             for key in ("tags_add", "tags_remove"):
                 if key in ticket:
                     ticket[key] = known(ticket[key], existing, prefixes(conn))
     return ticket, notes
+
+
+class TagsUnreadable(ValueError):
+    """The helpdesk can't say whether a tag exists, in words a reviewer can act on (freescout-mcp's tag search)."""
+
+
+async def existing_tags(conn: Any, names: list[str]) -> list[str]:
+    """The helpdesk's tags to check names against: the whole list where the helpdesk gives one (the API module), else
+    a search for each name (freescout-mcp's `tags_named`), which raises when it can't tell."""
+    named = getattr(conn, "tags_named", None)
+    return await named(names) if named is not None else await conn.helpdesk_tags()
 
 
 def known(asked: list[str], existing: list[str], allowed: list[str]) -> list[str]:
