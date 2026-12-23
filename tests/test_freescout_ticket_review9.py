@@ -1,5 +1,5 @@
-"""Issue #178, ninth review: a customer message older than the case record counts as read only when someone replied to
-the customer after it. Notes and run logs push messages out of the newest 30, but they answer nothing."""
+"""Issue #178: a customer message older than the case record keeps the ticket from being closed from that record,
+whether or not someone replied after it. Notes and run logs push messages out of the newest 30."""
 
 from __future__ import annotations
 
@@ -8,8 +8,9 @@ import json
 from datetime import timedelta
 from typing import Any
 
+from athena import tools
 from athena.db import Draft, Message, Outbound, now
-from athena.tools import UNANSWERED_NOTE, case_read
+from athena.tools import case_read
 from test_freescout_mcp_send import open_world  # noqa: F401  (a fixture)
 from test_freescout_mcp_ticket import ticket_world
 from test_freescout_send_guard import approve, posts
@@ -46,7 +47,7 @@ def closed(fake) -> bool:
 # ----- the API module --------------------------------------------------------------------------------------------------
 
 
-def test_thirty_notes_dont_make_an_unanswered_customer_message_read(tmp_path, monkeypatch, fake):
+def test_thirty_notes_dont_make_an_older_customer_message_read(tmp_path, monkeypatch, fake):
     conversation(fake, 11, minutes_ago=90, mailbox=1)
     athena = build(tmp_path, monkeypatch, bring_in=["1", "2"], allow_close_on_send=True)
     poll(athena)
@@ -54,14 +55,14 @@ def test_thirty_notes_dont_make_an_unanswered_customer_message_read(tmp_path, mo
     notes(athena, case_id)
     out = asyncio.run(athena.toolbox.call("get_case", {"case_id": case_id}, ASK))
     got = json.loads(out.content)
-    assert "read_marker" not in got and got["ticket_note"] == UNANSWERED_NOTE
-    assert case_read(athena, case_id)[2:] == (None, UNANSWERED_NOTE)  # work_case and draft_for record nothing either
+    assert "read_marker" not in got and got["ticket_note"] == tools.OLDER_NOTE
+    assert case_read(athena, case_id)[2:] == (None, tools.OLDER_NOTE)  # work_case and draft_for record nothing either
     draft_reply(athena, close_ticket=True)
     approve(athena, last_draft(athena))
     assert not closed(fake)
 
 
-def test_a_long_unanswered_customer_message_pushed_out_by_notes_isnt_read(tmp_path, monkeypatch, fake):
+def test_a_long_customer_message_pushed_out_by_notes_isnt_read(tmp_path, monkeypatch, fake):
     conversation(fake, 11, minutes_ago=90, mailbox=1)
     fake.convs[11]["threads"][0]["body"] = "word " * 1400 + "PLEASE DO NOT CLOSE, still broken"
     athena = build(tmp_path, monkeypatch, bring_in=["1", "2"], allow_close_on_send=True)
@@ -74,22 +75,22 @@ def test_a_long_unanswered_customer_message_pushed_out_by_notes_isnt_read(tmp_pa
     assert not closed(fake)
 
 
-def test_notes_too_long_for_one_answer_dont_make_an_unanswered_customer_message_read(tmp_path, monkeypatch, fake):
+def test_notes_too_long_for_one_answer_dont_make_an_older_customer_message_read(tmp_path, monkeypatch, fake):
     """The answer is cut at MAX_RESULT_CHARS, so only some of the newest 30 are shown whole: the older customer message
-    still has no reply after it, so there is no marker at all."""
+    is still outside the record, so there is no marker at all."""
     conversation(fake, 11, minutes_ago=90, mailbox=1)
     athena = build(tmp_path, monkeypatch, bring_in=["1", "2"], allow_close_on_send=True)
     poll(athena)
     case_id = case_for(athena, "11").id
     notes(athena, case_id, size=1500)
     out = asyncio.run(athena.toolbox.call("get_case", {"case_id": case_id}, ASK))  # cut, so not whole JSON
-    assert '"read_marker"' not in out.content and UNANSWERED_NOTE in out.content
+    assert '"read_marker"' not in out.content and tools.OLDER_NOTE in out.content
     draft_reply(athena, close_ticket=True, read_marker=None)
     approve(athena, last_draft(athena))
     assert not closed(fake)
 
 
-def test_an_older_customer_message_a_teammate_answered_counts_as_read(tmp_path, monkeypatch, fake):
+def test_an_older_customer_message_a_teammate_answered_still_blocks_the_close(tmp_path, monkeypatch, fake):
     conversation(fake, 11, minutes_ago=90, mailbox=1)
     thread(fake, 11, "message", minutes_ago=60)
     athena = build(tmp_path, monkeypatch, bring_in=["1", "2"], allow_close_on_send=True)
@@ -97,8 +98,8 @@ def test_an_older_customer_message_a_teammate_answered_counts_as_read(tmp_path, 
     case_id = case_for(athena, "11").id
     notes(athena, case_id)
     _, older, shown, why = case_read(athena, case_id)
-    assert why is None and shown is not None and str(fake.convs[11]["threads"][0]["id"]) in older
-    assert read_marker(athena, case_id)  # the close itself, over freescout-mcp below
+    assert why == tools.OLDER_NOTE and shown is None and str(fake.convs[11]["threads"][0]["id"]) in older
+    assert read_marker(athena, case_id) is None
 
 
 def test_a_holding_reply_doesnt_answer_an_older_customer_message(tmp_path, monkeypatch, fake):
@@ -125,15 +126,15 @@ async def get_case(w) -> dict[str, Any]:
     return json.loads(out.content)
 
 
-async def test_over_freescout_mcp_thirty_notes_dont_make_an_unanswered_customer_message_read(open_world):
+async def test_over_freescout_mcp_thirty_notes_dont_make_an_older_customer_message_read(open_world):
     w = await ticket_world(open_world)
     rows(w.athena, w.case_id, ("inbound", "70"), ("outbound", "71"), ("inbound", "72"))
     notes(w.athena, w.case_id)
     got = await get_case(w)
-    assert "read_marker" not in got and got["ticket_note"] == UNANSWERED_NOTE
+    assert "read_marker" not in got and got["ticket_note"] == tools.OLDER_NOTE
 
 
-async def test_over_freescout_mcp_an_older_customer_message_a_teammate_answered_counts_as_read(open_world):
+async def test_over_freescout_mcp_an_older_customer_message_a_teammate_answered_still_blocks_the_close(open_world):
     w = await ticket_world(open_world)
     rows(w.athena, w.case_id, ("inbound", "70"), ("outbound", "71"), ("inbound", "72"))
     await w.conn.call("teammate_replies", {"conversation_id": 7, "body": "Restarted the server, it's back."})
@@ -142,5 +143,5 @@ async def test_over_freescout_mcp_an_older_customer_message_a_teammate_answered_
         s.add(Message(case_id=w.case_id, direction="outbound", author="Dana", body="", connector="helpdesk",
                       external_id=str(answer["thread_id"]), created_at=now() - timedelta(minutes=50)))
     notes(w.athena, w.case_id)
-    got = await get_case(w)  # a reply after it is refused ("already answered"); the close is in test_freescout_ticket_review10
-    assert got["read_marker"] and "ticket_note" not in got
+    got = await get_case(w)
+    assert "read_marker" not in got and got["ticket_note"] == tools.OLDER_NOTE

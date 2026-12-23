@@ -151,7 +151,8 @@ With `features: {helpdesk_send_guard: true}`:
 - The conversation is read right before posting, and nothing is posted when it is gone, a draft, deleted, spam,
   closed, or in a mailbox the connection doesn't bring in. The refusal says which.
 - A send whose answer is lost (timeout, connection reset, 5xx) is checked against the conversation: a reply with the
-  same words written since the send started means `sent`; otherwise the Outbound is `unknown`, the team gets a
+  same words written since the send started means `sent`, unless that reply was there before the send or Athena already
+  holds it on any case of the conversation (then it is another reply, never this one); otherwise the Outbound is `unknown`, the team gets a
   `delivery_unknown` notice, and Athena doesn't retry. Any later send on that case first looks for the same words
   in a reply since the first attempt and refuses when it finds them.
 - A reply goes out as the approver's FreeScout user when Athena knows it (their own FreeScout connection, or the
@@ -203,20 +204,10 @@ no change: the reply is sent plain and the audit log has `dispatch.ticket_unread
 - A draft that can close keeps a record of the FreeScout messages its writer was shown (`ticket_seen` on the draft),
   and only what was shown: Athena never fills it in from what the case holds later. Where the record comes from:
   - **A run Athena starts** (working a case, a person's "Draft a reply"): the case record the model is given, plus any
-    `get_case` it calls in that run. The case record shows the newest 30 messages. An older customer message counts
-    as read only when an answer came after it in FreeScout's thread order (by thread id, never by the times Athena
-    stored). An answer is a teammate's reply read from FreeScout, or a reply, information request or resolution Athena
-    emailed to the customer and whose own FreeScout thread it knows. An acknowledgment, a holding reply, a survey, a
-    review invitation or a follow-up isn't an answer, and neither is a reply freescout-mcp only saved as a FreeScout
-    draft. A message or an answer without FreeScout's thread id can't be placed: the message counts as unanswered, the
-    answer counts for nothing. A customer message with the same id as the last answer counts as unanswered.
-    When FreeScout doesn't name the thread a send made (no `Resource-ID`), Athena looks for it in the conversation as it
-    does for a send whose answer was lost, but only where closing or tags are on; elsewhere the reply is stored exactly as
-    before. While the case has any send Athena can't place (also one that ended `unknown` or `failed`, and every send
-    from before this change), no empty reply read from FreeScout counts as an answer either, because it may be that send
-    coming back: such a case can't be closed from a record whose older messages hold a customer message. A survey
-    rating or a review opt-out Athena recorded itself asks nothing and needs no answer. Notes, run logs and Athena's own
-    timeline lines push messages out of the newest 30 but answer nothing.
+    `get_case` it calls in that run. The case record shows the newest 30 messages. When any customer message lies
+    outside them (any message from the customer: with or without FreeScout's id, a survey rating or a review opt-out
+    too), nothing read from that record may close the ticket, whatever came after it. Older notes, run logs, Athena's
+    own timeline lines and replies don't block. A person can still close such a ticket in FreeScout.
   - **A chat turn** (the chat app, Slack, Mattermost, the terminal, a model that runs outside Athena such as Claude
     Code or Codex): every `get_case` the turn makes, for any of its tool calls. A new turn is a new run and starts
     with no record.
@@ -236,9 +227,9 @@ no change: the reply is sent plain and the audit log has `dispatch.ticket_unread
     `get_case` gives no `read_marker` and says "A message was too long to show whole, so this ticket can't be closed
     from here.", and a run Athena starts from such a record records nothing. A close asked for then is dropped with
     "Athena has no record of which messages this reply was written from".
-  - The same holds when a customer message older than the newest 30 has no answer after it: `get_case`
-    gives no `read_marker` and says "A customer message older than the ones shown here has no reply after it, so this
-    ticket can't be closed from here.", and a run Athena starts from that record records nothing. Both connectors.
+  - The same holds when a customer message lies outside the newest 30: `get_case` gives no `read_marker` and says
+    "This ticket has customer messages older than the ones shown here, so it can't be closed from here. A person can
+    close it in FreeScout.", and a run Athena starts from that record records nothing. Both connectors.
   - **A draft that waits for approval before the tool runs** (a product that asks before `draft_reply`): the record
     is taken when it is queued, not when a person approves it.
   - A reviewer's edit, or ticking "close" in the console or the chat app, keeps the first revision's record and never

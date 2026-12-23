@@ -101,7 +101,7 @@ class TaggingFreeScout(SendingFreeScout):
                 return httpx.Response(200, json={**self.head(self.convs[cid]), "_embedded": {"tags": self.conv_tags_raw}})
             return httpx.Response(200, json={**self.head(self.convs[cid]),
                                              "_embedded": {"tags": [{"id": n, "name": t} for n, t in enumerate(self.on.get(cid, []))]}})
-        if request.method == "POST" and path.endswith("/threads") and self.mode in (None, "no_id"):
+        if request.method == "POST" and path.endswith("/threads") and self.mode is None:
             cid, status = int(path.split("/")[3]), json.loads(request.content).get("status")
             if status:
                 self.convs[cid].update(status=status, updatedAt=self.stamp(),
@@ -1723,34 +1723,28 @@ def long_ticket(athena, fake, count: int = 40, *, answered: bool = False) -> Non
     poll(athena)
 
 
+@pytest.mark.parametrize("answered", [False, True])
 @pytest.mark.parametrize("how", ["work_case", "draft_for"])
-def test_a_forty_message_ticket_a_run_works_closes(tmp_path, monkeypatch, fake, how):
+def test_a_forty_message_ticket_a_run_works_never_closes(tmp_path, monkeypatch, fake, how, answered):
+    """The record shows the newest 30; ten older customer messages lie outside it, so the run records nothing to close
+    from, even when a teammate answered them."""
     athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
-    long_ticket(athena, fake, answered=True)
+    long_ticket(athena, fake, answered=answered)
     model_that_drafts(athena, fake, monkeypatch)
-    closes(athena, fake, worked(athena, how))  # the record shows the newest 30; the ten older ones were answered, so read
+    never_closes(athena, fake, worked(athena, how))
 
 
-@pytest.mark.parametrize("how", ["work_case", "draft_for"])
-def test_a_forty_message_ticket_whose_older_messages_nobody_answered_never_closes(tmp_path, monkeypatch, fake, how):
-    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
-    long_ticket(athena, fake)
-    model_that_drafts(athena, fake, monkeypatch)
-    never_closes(athena, fake, worked(athena, how))  # nobody read the ten older ones: the run records nothing
+def test_a_forty_message_ticket_gives_no_read_marker_even_when_its_older_messages_were_answered(tmp_path, monkeypatch, fake):
+    from athena.tools import OLDER_NOTE
 
-
-def test_a_forty_message_ticket_closes_when_the_newest_messages_were_shown(tmp_path, monkeypatch, fake):
     athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
     long_ticket(athena, fake, answered=True)
     case_id = case_for(athena, "11").id
     out = asyncio.run(athena.toolbox.call("get_case", {"case_id": case_id}, ASK))
     shown = json.loads(out.content)
     assert len(shown["messages_newest_first"]) == 30
-    kept = athena.db.kv_get(ticket_changes.MARKERS, shown["read_marker"])
-    with athena.db.session() as s:
-        stored = {m.external_id for m in s.scalars(select(Message).where(Message.case_id == case_id)) if m.external_id}
-    assert len(stored) >= 41 and set(kept["seen"]) == stored  # the ten older ones were answered, so they count as read
-    closes(athena, fake, (draft_reply(athena, close_ticket=True, read_marker=shown["read_marker"]), last_draft(athena))[1])
+    assert "read_marker" not in shown and shown["ticket_note"] == OLDER_NOTE
+    never_closes(athena, fake, (draft_reply(athena, close_ticket=True, read_marker=None), last_draft(athena))[1])
 
 
 def test_messages_the_cut_answer_doesnt_hold_whole_are_not_read(tmp_path, monkeypatch, fake):

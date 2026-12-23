@@ -98,17 +98,6 @@ def tags_allowed(conn: Any) -> bool:
     return _on(conn, "allow_tags_on_send")
 
 
-# What a delivery says about the reply it handed over, kept on the sent draft (dispatch): it reached the customer, and
-# the outbound row holds the reply's own FreeScout thread id. tools._unanswered counts only such a reply as an answer.
-EMAILED, THREAD_KNOWN = "emailed", "thread_known"
-
-
-def thread_id(ref: Any) -> int | None:
-    """A FreeScout thread id as a number, or None when `ref` isn't one (ASCII digits only: "²" is a digit to Python)."""
-    text = "" if ref is None else str(ref)
-    return int(text) if text.isascii() and text.isdigit() else None
-
-
 def _on(conn: Any, name: str) -> bool:
     value = conn.setting(name) if conn is not None else None
     return value is True or str(value).strip().lower() in ("true", "yes", "on", "1")

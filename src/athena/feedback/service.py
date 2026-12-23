@@ -32,16 +32,6 @@ log = logging.getLogger("athena.feedback")
 REVIEW_LOOKBACK = timedelta(days=7)  # closed cases older than this when the flag goes on aren't invited
 
 
-# The customer rows this flow writes itself, on a case it already resolved: a rating, and a reply that only opts out of
-# review requests. Neither comes from the helpdesk (no connector, no thread id), and neither asks anything.
-RATING_AUTHOR, OPT_OUT_AUTHOR = "customer (survey)", "customer"
-
-
-def asks_nothing(m: Any) -> bool:
-    """A customer row that needs no answer: one of this flow's own (issue 178's close counts it as nothing to answer)."""
-    return m.direction == "inbound" and m.connector is None and m.external_id is None and m.author in (RATING_AUTHOR, OPT_OUT_AUTHOR)
-
-
 class Feedback:
     def __init__(self, athena: Athena):
         self.athena = athena
@@ -134,7 +124,7 @@ class Feedback:
                 row.comment = (f"{row.comment}\n{comment.strip()}" if row.comment else comment.strip())[:4000]
             case = s.get(Case, row.case_id)
             if case is not None:
-                s.add(Message(case_id=case.id, direction="inbound", author=RATING_AUTHOR,
+                s.add(Message(case_id=case.id, direction="inbound", author="customer (survey)",
                               body=f"Rated {row.score}/5" + (f": {comment.strip()}" if comment.strip() else "")))
             answer = row
         self.db.audit(self.org_id, f"customer ({via})", "csat.answered" if first else "csat.commented", answer.case_id,
@@ -287,7 +277,7 @@ class Feedback:
                 token = row.token if row else None
             if token and self.opt_out(token):
                 with self.db.session() as s:
-                    s.add(Message(case_id=case.id, direction="inbound", author=OPT_OUT_AUTHOR, body=body[:2000]))
+                    s.add(Message(case_id=case.id, direction="inbound", author="customer", body=body[:2000]))
                     s.add(Message(case_id=case.id, direction="internal", author="feedback",
                                   body="The customer opted out of review requests."))
                 return IngestResult(event_id=ev.event_id, case_id=case.id)

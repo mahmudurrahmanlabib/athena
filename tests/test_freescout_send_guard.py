@@ -27,8 +27,7 @@ from test_helpdesk_truth_r10 import build, case_for, conversation, thread
 
 class SendingFreeScout(FakeFreeScout):
     """FakeFreeScout whose posted replies land in the conversation. `mode`: None (normal), "late" (the reply lands but
-    the answer is lost: a timeout), "lost" (a timeout and nothing lands), "error" (a 503, nothing lands), "redirect",
-    "no_id" (the reply lands, and the 201 doesn't name its thread: no Resource-ID header)."""
+    the answer is lost: a timeout), "lost" (a timeout and nothing lands), "error" (a 503, nothing lands), "redirect"."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -48,7 +47,7 @@ class SendingFreeScout(FakeFreeScout):
                 if self.mode == "lost":
                     self.convs[int(path.split("/")[3])]["threads"].pop()
                 raise httpx.ReadTimeout("timed out", request=request)
-            return httpx.Response(201, headers={} if self.mode == "no_id" else {"Resource-ID": str(tid)})
+            return httpx.Response(201, headers={"Resource-ID": str(tid)})
         return super().__call__(request)
 
     def land(self, cid: int, html: str, *, user: int = 4, state: str = "published") -> int:

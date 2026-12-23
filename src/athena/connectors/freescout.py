@@ -20,7 +20,7 @@ import httpx
 from sqlalchemy import select
 
 from ..config import McpServerConfig
-from ..db import Case, Draft, Outbound
+from ..db import Case, Draft, Message, Outbound
 from ..events import InboundEvent
 from ..redact import forget_known, redact
 from ..tooling import Tool, ToolContext, schema
@@ -335,6 +335,21 @@ def own_threads(db: Any, source: str, thread_ref: str) -> set[str]:
         on_case = select(Case.id).where(Case.source == source, Case.thread_ref == str(thread_ref))
         return {str(x) for x in s.scalars(select(Outbound.provider_ref).join(Draft, Draft.id == Outbound.draft_id)
                                           .where(Draft.case_id.in_(on_case), Outbound.provider_ref.is_not(None)))}
+
+
+def thread_ids(conv: dict[str, Any] | None) -> set[str]:
+    """The ids of every thread in a conversation as the API module returned it."""
+    return {str(t.get("id")) for t in ((conv or {}).get("_embedded") or {}).get("threads", [])}
+
+
+def held_threads(db: Any, source: str, thread_ref: str) -> set[str]:
+    """Every FreeScout thread of this conversation Athena already holds, on any of its cases: a message it recorded, or
+    something it sent (own_threads)."""
+    with db.session() as s:
+        on_case = select(Case.id).where(Case.source == source, Case.thread_ref == str(thread_ref))
+        recorded = {str(x) for x in s.scalars(select(Message.external_id).where(Message.case_id.in_(on_case),
+                                                                              Message.external_id.is_not(None)))}
+    return recorded | own_threads(db, source, thread_ref)
 
 
 def unread_reason(turns: list[Turn], seen: set[str]) -> str | None:
@@ -901,13 +916,14 @@ class FreeScout(Connector):
         return None
 
     @staticmethod
-    def posted_since(conv: dict[str, Any] | None, html: str, since: datetime) -> str | None:
-        """The id of a published reply in the conversation, written at `since` or later, that says the same as `html`."""
+    def posted_since(conv: dict[str, Any] | None, html: str, since: datetime, skip: set[str] | frozenset[str] = frozenset()) -> str | None:
+        """The id of a published reply in the conversation, written at `since` or later, that says the same as `html`,
+        and isn't one of the threads in `skip`."""
         from ..helpdesk import parse_time
 
         words = same_words(html)
         for t in ((conv or {}).get("_embedded") or {}).get("threads", []):
-            if t.get("type") != "message" or (t.get("state") or "published") != "published":
+            if t.get("type") != "message" or (t.get("state") or "published") != "published" or str(t.get("id")) in skip:
                 continue
             at = parse_time(t.get("createdAt"))
             if at is not None and at >= since - CLOCK_SKEW and same_words(t.get("body")) == words:
@@ -999,7 +1015,6 @@ class FreeScout(Connector):
         payload = {"type": "message", "text": html, "user": user, "status": await self.status_to_send(d)}
         d.meta["ticket_status"] = payload["status"]
         from ..db import now
-        from ..ticket_changes import close_allowed, tags_allowed, thread_id
 
         started = now()
         try:
@@ -1012,33 +1027,20 @@ class FreeScout(Connector):
             if not guard:
                 raise
             try:  # did it arrive anyway? A reply with the same words, written since the send started, says yes.
-                found = self.posted_since(await self.live(d.thread_ref), html, started)
+                after = await self.live(d.thread_ref)
+                # Never one that was there before the send (FreeScout's clock may differ, so "since" alone can't tell) or
+                # one Athena already holds: taken for this reply, a send that never landed would count as sent and get
+                # its tags and close recorded after it (issue 178).
+                found = self.posted_since(after, html, started, skip=thread_ids(conv) | held_threads(self.ctx.db, self.name, d.thread_ref))
             except Exception:  # noqa: BLE001 - can't tell
                 found = None
             if found is not None:
-                d.meta["emailed"] = d.meta["thread_known"] = True  # a published reply (FreeScout emails it), and its thread
                 return found
             raise DeliveryUnknown(f"FreeScout didn't confirm the reply ({type(e).__name__}: {str(e)[:200]}) and it "
                                   "isn't in the conversation yet") from e
         # Tags come later (apply_tags), after the dispatcher has recorded this send: until then a poll would take the
         # reply for a teammate's, and a cancel there would leave a reply that went out unrecorded.
-        d.meta["emailed"] = True  # a published reply ("message", not a draft): FreeScout emails it to the customer
-        ref = r.headers.get("Resource-ID")
-        if thread_id(ref) is not None:
-            d.meta["thread_known"] = True
-            return str(ref)
-        # FreeScout didn't name the new thread. With closing or tags on (issue 178), find it as a lost answer is found, so
-        # a poll doesn't take it for a teammate's reply; otherwise, or when it can't be found, the ref stays as before and
-        # the draft doesn't say its thread is known (tools._unanswered then trusts no empty reply on the case).
-        if close_allowed(self) or tags_allowed(self):
-            try:
-                found = self.posted_since(await self.live(d.thread_ref), html, started)
-            except Exception:  # noqa: BLE001 - can't tell
-                found = None
-            if found is not None:
-                d.meta["thread_known"] = True
-                return found
-        return ref or str(r.status_code)
+        return r.headers.get("Resource-ID") or str(r.status_code)
 
     async def assign(self, thread_ref: str, fs_user_id: int | str) -> None:
         """Assign the conversation to one FreeScout user, as that user (round 10: "Take it" on an SLA nudge, allowed by
@@ -1870,7 +1872,6 @@ class FreeScoutMcp(Connector):
                 return await self._send(conn, d)
         self.saved_unchanged(d)
         out = await self.call("save_draft", {"conversation_id": int(d.thread_ref), "body": d.body})
-        d.meta["thread_known"] = True  # the draft's own thread: not emailed, so never an answer (tools._unanswered)
         return str(out["draft"]["thread_id"])
 
     async def _send(self, conn: McpConnection, d: Delivery) -> str:
@@ -1912,7 +1913,7 @@ class FreeScoutMcp(Connector):
             ref = str(int(reply["thread_id"]))
         except (ValueError, KeyError, TypeError) as e:
             raise DeliveryUnknown(f"freescout-mcp gave an answer Athena can't read: {text[:200]}") from e
-        d.meta["emailed"] = d.meta["thread_known"] = True
+        d.meta["emailed"] = True
         if reply.get("warning"):
             d.meta["send_warning"] = str(reply["warning"])[:500]
         return ref
