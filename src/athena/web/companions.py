@@ -1,4 +1,4 @@
-"""Settings → Services (n8n, Uptime Kuma), Watched pages, and Uptime Kuma monitor proposals (Phase 3 §4, PRD R4).
+"""Settings → Services (n8n, Uptime Kuma, the browser), Watched pages, and Uptime Kuma monitor proposals (Phase 3 §4, PRD R4).
 Designs: ConnectN8n (04f), ConnectKuma (04g), ConnectWatch (04h).
 
 Installed from web/app.py. Each part exists only when its flag is on (companion_services, watched_pages):
@@ -17,6 +17,7 @@ Installed from web/app.py. Each part exists only when its flag is on (companion_
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from datetime import timedelta
 from functools import partial
@@ -29,6 +30,7 @@ from sqlalchemy import select
 
 from .. import permissions
 from ..accounts import AccountError
+from ..browser import PRODUCT_DOMAINS, TOKEN_ENV, parse_domains
 from ..companions import SPECS, WATCH_MODES, check_service, last_test, proposed_monitors, service_name, set_watch_mode, watch_mode
 from ..connector_store import masked
 from ..db import Case, Event, Incident, Message, Product, now
@@ -54,7 +56,7 @@ SERVICE_ROLES = RolesWith(SERVICE_PERM, readers=True)
 WATCH_ROLES = RolesWith(WATCH_PERM, readers=True)
 # Where "Save and continue" goes: the setup flow's order (design: n8n → monitoring → watched pages → tools).
 NEXT = {"n8n": "/settings/services/n8n", "kuma": "/settings/services/kuma", "watch": "/watched-pages?flow=setup",
-        "services": "/settings/services"}
+        "services": "/settings/services", "browser": "/settings/services/browser"}
 LEVELS = [(0, "Reads", "Runs on its own"), (1, "Notes and drafts", "Automatic, logged on the case"),
           (2, "Templated, internal", "By your team's policy"), (3, "Reaches a customer", "One reviewer approves the exact input"),
           (4, "Changes customer data", "A reviewer cleared for L4"), (5, "Deletes or rotates credentials", "Two different reviewers")]
@@ -127,10 +129,15 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 watch = {"mode": watch_mode(athena.db), "count": len(pages), "failing": sum(1 for x in pages if x.enabled and x.last_error)}
             return page(request, "settings_services.html", p, services=rows, specs=SPECS, watch=watch, **shared(request))
 
+        def admins_only(p: Principal, name: str) -> None:
+            if name in SPECS and SPECS[name].admin_only and p.role != "admin":
+                raise HTTPException(403, f"only Admins change {SPECS[name].label}'s settings")
+
         @app.post("/settings/services/{name}", include_in_schema=False)
         async def service_form(name: str, request: Request, p: Principal = Depends(service_admin)) -> Response:
             form = await form_of(request, p)
             name = service_name(name)
+            admins_only(p, name)
             values = {k[4:]: v for k, v in form.items() if k.startswith("set_")}
             back = NEXT["kuma" if name == "uptime_kuma" else name] if name in SPECS else "/settings/services"
             if form.get("from") == "services":
@@ -138,7 +145,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             mode = form.get("mode", "off")
             try:
                 services.save(name, by=p.id, mode=mode, url=form.get("url") if mode == "existing" else None, values=values,
-                              admin=p.role == "admin")
+                              clear=[k[6:] for k in form if k.startswith("clear_")], admin=p.role == "admin")
             except (AccountError, SecretBoxError) as e:
                 return go(back, error=str(e))
             nxt = form.get("next", "")
@@ -264,14 +271,45 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 done = "monitors created in Kuma" if draft.status == "sent" else "asked: the request waits for a reviewer"
                 return go(back, done=done, anchor="#monitors")
 
+        @app.get("/settings/services/browser", response_class=HTMLResponse, include_in_schema=False)
+        async def browser_page(request: Request, p: Principal = Depends(service_admin)) -> HTMLResponse:
+            mine = products_for(p)
+            return page(request, "service_browser.html", p, svc=services.row("browser"), test=last_test(athena, "browser"),
+                        may_change=p.role == "admin", tools_on=getattr(athena, "browser", None) is not None,
+                        token_from_env=bool(os.environ.get(TOKEN_ENV, "").strip()),
+                        private_on=athena.config.diagnostics_allow_private_targets is True,
+                        products=[{"id": x.id, "name": x.name or x.slug, "domains": (x.settings or {}).get(PRODUCT_DOMAINS) or []} for x in mine],
+                        **shared(request))
+
+        @app.post("/settings/services/browser/products", include_in_schema=False)
+        async def browser_product(request: Request, p: Principal = Depends(service_admin)) -> Response:
+            """The sites one product's cases may use, inside the install's list."""
+            form = await form_of(request, p)
+            admins_only(p, "browser")
+            try:
+                domains = parse_domains(form.get("domains", ""))
+            except ValueError as e:
+                return go(NEXT["browser"], error=str(e), anchor="#products")
+            with athena.db.session() as s:
+                product = s.get(Product, form.get("product_id", ""))
+                if product is None:
+                    raise HTTPException(404, "no such product")
+                product.settings = {**{k: v for k, v in (product.settings or {}).items() if k != PRODUCT_DOMAINS},
+                                    **({PRODUCT_DOMAINS: domains} if domains else {})}
+                product_id = product.id
+            athena.db.audit(athena.config.organization_id, p.id, "product.settings_changed", product_id=product_id, changed=[PRODUCT_DOMAINS])
+            return go(NEXT["browser"], done="saved", anchor="#products")
+
         @app.get("/api/services", tags=["services"])
         async def api_services(p: Principal = Depends(service_admin)) -> list[dict[str, Any]]:
-            """n8n and Uptime Kuma: off, bundled (a compose profile) or an existing instance. Secrets are masked."""
+            """n8n, Uptime Kuma and the browser: off, bundled (a compose profile) or an existing instance. Secrets are masked."""
             return services.rows()
 
         @app.put("/api/services/{name}", tags=["services"])
         async def api_save_service(name: str, payload: dict[str, Any], p: Principal = Depends(service_admin)) -> dict[str, Any]:
-            """{mode: off|bundled|existing, url?, settings: {...}}. A secret sent back masked, or left out, is kept."""
+            """{mode: off|bundled|existing, url?, settings: {...}}. A secret sent back masked, or left out, is kept.
+            The browser's settings are the Admins'."""
+            admins_only(p, service_name(name))
             values = payload.get("settings") or {}
             if not isinstance(values, dict):
                 raise HTTPException(422, "settings must be an object")
@@ -283,7 +321,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
         @app.post("/api/services/{name}/test", tags=["services"])
         async def api_test_service(name: str, p: Principal = Depends(service_admin)) -> dict[str, Any]:
-            """Read-only checks: it answers; n8n's API key lists workflows (webhook ones kept); Athena can sign in to Kuma."""
+            """Read-only checks: it answers; n8n's API key lists workflows (webhook ones kept); Athena can sign in to Kuma; the browser starts."""
             try:
                 return await check_service(athena, services, service_name(name))
             except AccountError as e:

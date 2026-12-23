@@ -338,6 +338,8 @@ class Dispatcher:
         with self.db.session() as s:
             if self._out_of_scope(s, old, person):
                 raise DispatchError("draft not found")
+        if str((old.action or {}).get("tool") or "").startswith("browser_"):  # the text says what will happen; it doesn't decide it
+            raise DispatchError("a step in the browser can't be edited: the change wouldn't reach the page. Approve or reject it")
         # A claim check (verification.py) is of one revision's words: the edit says it wasn't checked, not the old result.
         meta = {k: v for k, v in (old.meta or {}).items() if k != "verification"}
         checked = isinstance((old.meta or {}).get("verification"), dict)

@@ -392,7 +392,8 @@ PROVIDER_WORDS = "Only an Admin changes the model provider: its key and endpoint
 WORKFLOW_WORDS = "Only Admins declare n8n workflows in the configuration: each sends its secret to its URL"
 REVIEWERS_WORDS = "Only Admins change Reviewers: they are accounts, Admins’ among them"
 SCOPE_WORDS = "Only Admins turn accounts or team scope on or off: who signs in, and who sees which product, rests on them"
-PRIVATE_WORDS = "Only Admins let Athena fetch from private network addresses (diagnostics, watched pages, sources)"
+PRIVATE_WORDS = "Only Admins let Athena fetch from private network addresses (diagnostics, the browser, watched pages, sources)"
+BROWSER_WORDS = "Only Admins turn Athena's browser on or off"
 WEB_WORDS = ("Only Admins change Athena's own address, its chat app's, or who it trusts there (web.*): sign-in links and "
              "sessions rest on them")
 # Single settings only an Admin changes, and what a Lead is told. A new one that says where a key or a sign-in goes, or
@@ -400,6 +401,7 @@ WEB_WORDS = ("Only Admins change Athena's own address, its chat app's, or who it
 HELD = {
     "database_url": DB_WORDS, "data_dir": DB_WORDS, "reviewers": REVIEWERS_WORDS,
     "features.accounts": SCOPE_WORDS, "features.team_scope": SCOPE_WORDS,
+    "features.browser_tools": BROWSER_WORDS,
     **{f"web.{name}": WEB_WORDS for name in ("public_url", "host", "port", "chat_url", "cors_origins", "trusted_proxies")},
     "diagnostics_allow_private_targets": PRIVATE_WORDS,
     "automation.n8n.workflows": WORKFLOW_WORDS,  # each sends its secret to its URL, saved at start as the operator's own

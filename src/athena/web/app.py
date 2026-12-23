@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 
-from .. import model_health, observability, permissions, verification
+from .. import attachments, model_health, observability, permissions, verification
 from ..connectors.base import WebhookReply
 from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, Product, now
 from ..dispatch import DispatchError
@@ -37,6 +37,7 @@ from ..secretbox import SecretBoxError
 from ..timefmt import iso_z as _iso
 from ..tools import case_snapshot
 from . import agent as agent_web
+from . import attachments as attachments_web
 from . import backups as backups_page
 from . import companions, config_page, connections, embed, ui
 from . import issues as issues_web
@@ -334,6 +335,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         snap["drafts_pending"] = [athena.dispatcher.describe(d) for d in pending]
         snap["drafts_withdrawn"] = withdrawn_on_case(athena, case_id)  # who withdrew or dismissed each, when, why
         snap["suggested_owner"] = suggested_owner(r, case_id)
+        snap["screenshots"] = [attachments.describe(x) for x in attachments.for_case(athena, case_id)]
         return snap
 
     @app.get("/api/cases/{case_id}/trace")
@@ -628,6 +630,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     technical_level_web.install(app, athena, require=reviewer, check_csrf=check_csrf)
 
+    attachments_web.install(app, athena, require=reviewer)  # /attachments/{id}: a case's screenshots, for those who see the case
+
     @app.get("/cases/{case_id}", response_class=HTMLResponse)
     async def case_page(case_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
         try:
@@ -640,7 +644,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             drafts = list(s.scalars(select(Draft).where(Draft.case_id == case_id).order_by(Draft.created_at.desc()).limit(30)))
         from .. import jev_supervisor, ledger, trace
 
-        return page(request, "case.html", r, snap=snap, drafts=drafts, case_links={case_id: snap["case"].get("link")},
+        return page(request, "case.html", r, snap=snap, drafts=drafts, screenshots=attachments.for_case(athena, case_id), case_links={case_id: snap["case"].get("link")},
                     sla=sla_row(r, case_id), tech=technical_level_web.case_view(athena, r, (snap["customer"] or {}).get("id")),
                     trace=trace.build(athena, case_id) if ledger.enabled(athena.config) else None,
                     judgments=jev_supervisor.chips(snap["case"]["meta"]) if jev_supervisor.enabled(athena.config) else [])

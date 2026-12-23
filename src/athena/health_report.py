@@ -230,7 +230,8 @@ def report(athena: Athena, collected: dict[str, Any]) -> dict[str, Any]:
         for name, href, extra in (("n8n", "/settings/services/n8n",
                                    f"{n8n_tools} workflow{'s' if n8n_tools != 1 else ''} offered as tools" if n8n_tools is not None else "workflow tools off"),
                                   ("uptime_kuma", "/settings/services/kuma",
-                                   f"{len(athena.db.kv_get('kuma_monitors', 'by_url', {}) or {})} monitors created by Athena")):
+                                   f"{len(athena.db.kv_get('kuma_monitors', 'by_url', {}) or {})} monitors created by Athena"),
+                                  ("browser", "/settings/services/browser", "browser tools on" if cfg.feature("browser_tools") else "browser tools off")):
             row = services.row(name)
             test = last_test(athena, name) or {}
             if row["mode"] == "off":
@@ -431,7 +432,7 @@ async def run_all(athena: Athena, *, by: str) -> dict[str, Any]:
     count += 1
     services = getattr(athena, "services", None)
     if services is not None:
-        for name in ("n8n", "uptime_kuma"):
+        for name in ("n8n", "uptime_kuma", "browser"):
             if services.row(name)["mode"] != "off":
                 await check_service(athena, services, name)
                 count += 1

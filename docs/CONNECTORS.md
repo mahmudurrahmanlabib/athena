@@ -746,6 +746,42 @@ Either way the endpoint keeps Crisp's own conversation id, so replies to that ca
 3. **Chatwoot 4.13 or later signs webhooks**, with a secret Chatwoot makes and shows on the webhook: choose "signed requests: chatwoot" in Athena, leave the URL plain and paste that secret as the signing secret. Athena checks `X-Chatwoot-Signature` (`sha256=` over `timestamp.body`) and `X-Chatwoot-Timestamp`.
 4. **Older Chatwoot sends no signature.** Keep the default (the secret in the URL) and paste the URL Athena showed once, ending in `?key=<secret>`.
 
+## Browser
+
+Athena can open a web page in a real browser: to see the error a customer sees, check that a fix is live, or show a
+colleague what a page looks like. It is off until an Admin turns on `features: {browser_tools: true}` and sets it up in
+Settings → Services → Browser. Installing it: [DEPLOYMENT.md](DEPLOYMENT.md#the-browser-the-browser-profile).
+
+| Tool | Level | What it does |
+|---|---|---|
+| `browser_navigate` | L1 | opens an address |
+| `browser_snapshot` | L1 | reads the page: its text, and its buttons, links and fields |
+| `browser_screenshot` | L1 | keeps a picture with the case |
+| `browser_wait_for` | L1 | waits until a text shows or is gone, or for up to 10 seconds |
+| `browser_console` | L1 | the page's own messages and errors |
+| `browser_network` | L1 | the requests the page made, without cookies and sign-in headers |
+| `browser_close` | L1 | closes the page |
+| `browser_click`, `browser_type`, `browser_select` | L4 | click, type or choose, **after a person approves** |
+
+**What she may open.** Only `http` and `https`, and never an address inside your network unless
+`diagnostics_allow_private_targets` is on. An Admin can list the allowed sites (`example.com`, `*.example.com`), and a
+shorter list for one product: a case of that product needs a site to be on both. When a run touches cases of two products,
+a site must be on both products' lists. The lists also cover what a page loads,
+so add the sites its styles, scripts and pictures come from, or the page may look broken.
+
+**Approving a click.** The card shows a picture of the page, the element in the page's own words and where it leads. The
+page stays open for up to 30 minutes and the approval works on that page only. If it changed, closed or timed out, nothing
+is clicked and Athena has to ask again. The card's text can't be edited: approve it, or reject it and say what to do instead.
+
+**Screenshots** appear on the case page under *Screenshots* and open at full size. Athena can cite one as evidence
+(`att_…`) in `draft_resolution` and `resolve_case`. Only people who may see the case can open it. It is never sent to a
+customer or a tracker, and the AI doesn't get the picture unless an Admin chooses "The team's AI sees them too" (Claude
+through the API only). They are deleted with the case's other data by your retention settings.
+
+**Limits.** Each run has its own empty browser, closed when the run ends. At most 4 are open at once, 3 of them waiting
+for an approval; one page may load 25 MB. She can't sign in to a site, and she refuses to type a secret she knows. Each
+click or text is its own approval, on a page as it was then, so a form with several steps isn't practical yet.
+
 ## MCP servers
 
 ```yaml

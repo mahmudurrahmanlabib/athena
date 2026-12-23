@@ -24,6 +24,7 @@
   {% if handed and handed.unconfirmed %}<p class="note"><b>Could not confirm:</b></p><ul class="note">{% for x in handed.unconfirmed %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
   {% if handed and handed.suggested_tags %}<p class="note"><b>Suggested tags:</b> {% for x in handed.suggested_tags %}<span class="chip">{{ x }}</span> {% endfor %}</p>{% endif %}
   {% if handed and handed.suggested_actions %}<p class="note"><b>Suggested next steps</b> (nothing runs them):</p><ul class="note">{% for x in handed.suggested_actions %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
+  {% if d.kind == 'action' %}{% for e in d.evidence|evidence_rows %}{% if e.link and e.link[0].startswith('/attachments/') %}<a class="shot shot-review" href="{{ e.link[0] }}" target="_blank" rel="noopener" title="Open full size"><img src="{{ e.link[0] }}" alt="The page this action is for" loading="lazy"></a>{% endif %}{% endfor %}{% endif %}
   {% set v = d|verification_view %}
   {% if v %}<div class="fx-verification">{% if v.status == 'running' %}<p class="note"><span class="chip">Checking claims…</span></p>
   {% elif v.status == 'not_verified' %}<p class="note"><span class="chip warn">Not verified</span>{% if v.reason %} {{ v.reason }}.{% endif %}{% if v.fallback and v.reason != v.fallback %} ({{ v.fallback }}){% endif %} Check the claims against the evidence yourself.</p>
@@ -35,7 +36,7 @@
   {% endif %}</div>{% endif %}
   {% if d.subject %}<p><b>Subject:</b> {{ d.subject }}</p>{% endif %}
   {% if d.status == 'pending' %}
-  {% if no_reply %}{# nothing is sent, so there is no text to edit: the card says what approving does #}
+  {% if no_reply or ((d.action or {}).get('tool') or '').startswith('browser_') %}{# no text to edit: the card says what approving does #}
   <pre class="body">{{ d.body }}</pre>
   {% else %}
   <form method="post" action="/ui/drafts/{{ d.id }}/edit">

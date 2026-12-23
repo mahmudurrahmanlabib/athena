@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, unquote, unquote_plus, urlsplit
 
-from .investigations import evidence_view, is_web_link
+from .investigations import evidence_view, is_web_link, screenshot_link
 
 ON_CARDS = 5  # items a card shows before "and N more"
 MAX_CLAIM = 220  # characters of one claim on a chat card
@@ -154,13 +154,14 @@ def count(evidence: Any) -> int:
 
 def _row(item: Any, hide: Hide, *, console: bool = False) -> Shown | None:
     view = evidence_view(item)
-    link = web_link(view["url"], hide)
+    shot = None if is_web_link(view["url"]) else screenshot_link(view["url"])  # Athena's own page for a screenshot kept with the case
+    link = ((shot, "screenshot") if console else None) if shot else web_link(view["url"], hide)
     given = view["url"] or (item.get("link") if isinstance(item, dict) and "claim" in item else None)
     text, source = view["text"], view["source"]
-    if view["url"] == view["text"] and (link or not console):
+    if view["url"] == view["text"] and (link or not console) and not shot:
         text = ""  # the line is only an address: shown as the link, or as "link left out"
     claim, source = (clean(text), clean(source)) if console else (_outside(text, hide, MAX_CLAIM), _outside(source, hide, MAX_SOURCE))
-    left_out = bool(clean(given)) and link is None
+    left_out = bool(clean(given)) and link is None and not shot
     return Shown(claim, source, link, view["checked"], left_out) if claim or source or link or left_out else None
 
 

@@ -25,7 +25,7 @@ from .policy import NOT_REVIEWERS, Level
 from .redact import redact
 from .scope import Scope, scope_for
 from .timefmt import iso_minutes as _iso
-from .tooling import Tool, ToolContext, schema
+from .tooling import Prepared, Tool, ToolContext, ToolResult, schema
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -76,6 +76,7 @@ class ToolOutcome:
     content: str
     is_error: bool = False
     queued_draft: str | None = None
+    image: bytes | None = None  # a PNG for a model that is allowed to see it (ToolResult)
 
 
 class Toolbox:
@@ -134,27 +135,44 @@ class Toolbox:
         if ctx.origin in DRAFT_ORIGINS and not draft_run_may(tool):
             return ToolOutcome(f"{name} isn't available in a draft run, which only investigates and writes a draft with "
                                "draft_reply. Say in your summary what a person should do.", is_error=True)
+        given, prepared = tool_input, None
+        if tool.prepare is not None:
+            try:
+                prepared = await tool.prepare(tool_input, ctx)
+            except Exception as e:  # nothing was asked and nothing ran
+                return ToolOutcome(redact(str(e) or type(e).__name__), is_error=True)
+            tool_input, summary = prepared.tool_input, prepared.summary
         if tool.confirm or athena.policy.needs_human(level):
             operator = driver(athena, ctx)
             case = _case_row(athena, case_id) if case_id and operator is not None else None
             if permission is not None and operator is not None \
                     and athena.policy.can_approve(operator, level, case.product_id if case is not None else None) \
                     and athena.policy.approvals_required(level) == 1:
-                decision = await (permission(tool, tool_input, summary) if summary else permission(tool, tool_input))
+                try:
+                    decision = await (permission(tool, given, summary) if summary else permission(tool, given))
+                except BaseException:  # the chat ended with the card still open
+                    await _let_go(prepared)
+                    raise
                 athena.db.audit(athena.config.organization_id, operator.id, f"permission.{decision}", ctx.case_id,
                                 tool=name, level=level, via=ctx.origin)
                 if decision != "allow":
+                    await _let_go(prepared)
                     return ToolOutcome(f"The operator declined {name}. Do not retry it without new information.")
             elif tool.confirm:  # a person's own change: only they confirm it, here; nobody approves it for them later
                 return ToolOutcome(_no_card(operator, level, interactive=permission is not None), is_error=True)
             else:
-                draft = athena.dispatcher.create_draft(
-                    kind="action", body=_describe_action(tool, tool_input, level, summary), case_id=case_id,
-                    incident_id=ctx.incident_id, required_level=level, action={"tool": name, "input": tool_input},
-                    internal_summary=f"Athena wants to run {name} (L{level}).", created_by=ctx.actor,
-                    thread_key=f"{case_id or ctx.incident_id or 'org'}:action:{name}",
-                    meta=investigations.carried(athena, ctx) or None,  # marked before anyone is told of it
-                )
+                try:
+                    draft = athena.dispatcher.create_draft(
+                        kind="action", body=_describe_action(tool, given, level, summary), case_id=case_id,
+                        incident_id=ctx.incident_id, required_level=level, action={"tool": name, "input": tool_input},
+                        internal_summary=f"Athena wants to run {name} (L{level}).", created_by=ctx.actor,
+                        evidence=prepared.evidence if prepared is not None else None,
+                        thread_key=f"{case_id or ctx.incident_id or 'org'}:action:{name}",
+                        meta=investigations.carried(athena, ctx) or None,  # marked before anyone is told of it
+                    )
+                except BaseException:  # nobody will ever be asked about what was set aside
+                    await _let_go(prepared)
+                    raise
                 await athena.dispatcher.submit(draft)
                 return ToolOutcome(f"{name} is L{level} and needs human approval. Queued as draft {draft.id}; "
                                    f"it has NOT run. Continue with what you can do now.", queued_draft=draft.id)
@@ -168,11 +186,14 @@ class Toolbox:
             result = await tool.handler(tool_input, ctx)
         except Exception as e:  # tool failures go back to the model, not up the stack
             return ToolOutcome(f"{type(e).__name__}: {e}", is_error=True)
+        image = None
+        if isinstance(result, ToolResult):
+            result, image = result.text, result.image
         text = result if isinstance(result, str) else json.dumps(result, default=str, indent=1)
         text = redact(text)
         if len(text) > MAX_RESULT_CHARS:
             text = text[:MAX_RESULT_CHARS] + f"\n[truncated {len(text) - MAX_RESULT_CHARS} chars]"
-        return ToolOutcome(text)
+        return ToolOutcome(text, image=image)
 
     async def execute_approved(self, action: dict[str, Any], draft: Draft) -> str:
         """Runs an action whose approval the dispatcher has already verified."""
@@ -284,6 +305,11 @@ def _validate(sch: dict[str, Any], data: Any) -> str | None:
         if enum and value not in enum:
             return f"'{key}' must be one of {enum}"
     return None
+
+
+async def _let_go(prepared: Prepared | None) -> None:
+    if prepared is not None:
+        await prepared.release()
 
 
 def _describe_action(tool: Tool, tool_input: dict[str, Any], level: int | None = None, summary: str | None = None) -> str:
@@ -781,7 +807,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         return [{"id": d.id, "case_id": d.case_id, "kind": d.kind, "revision": d.revision, "level": d.required_level,
                  "created_at": _iso(d.created_at), "body": d.body[:400]} for d in athena.dispatcher.pending(scope=tool_scope(athena, ctx))]
 
-    evidence = {"type": "array", "items": S, "description": "Concrete, checkable evidence (check output, log line, deploy id, customer confirmation)."}
+    evidence = {"type": "array", "items": S, "description": "Concrete, checkable evidence (check output, log line, deploy id, customer confirmation, a screenshot's att_… id)."}
     return [
         Tool("list_cases", "List support cases (open ones by default).",
              schema({"status": {"type": "string", "enum": [*CASE_STATUSES, "resolved", "closed"]},
