@@ -103,6 +103,10 @@ def brought_in_wait(case: Any) -> bool:
 
 
 WROTE_AFTER = "wrote_after"  # in the brought-in mark: when the customer first wrote after the bring-in (events.py)
+# In the brought-in mark: the helpdesk's time of the newest customer message the bring-in read in. A customer message
+# the helpdesk dates later is a new word, whichever route stores it; helpdesk times are compared with helpdesk times,
+# never with Athena's clock, which the helpdesk's may run ahead of.
+NEWEST_READ = "newest"
 
 
 def brought_in_quiet(case: Any) -> bool:
@@ -118,13 +122,21 @@ def brought_in_quiet(case: Any) -> bool:
     return at is None or waiting <= at
 
 
-def note_wrote_after(case: Any, written: datetime) -> None:
-    """The customer wrote on a brought-in case after the bring-in: from now on it alerts the team as any other case."""
+def note_wrote_after(case: Any, said: datetime | None, written: datetime, *, bring_in: bool) -> None:
+    """A customer message was stored on a brought-in case: when it is newer than anything the bring-in read in, the
+    customer wrote after the bring-in, and from now on the case alerts the team as any other. `said` is the helpdesk's
+    own time for the message (None when it gives none), `written` the stored one (never later than now), `bring_in`
+    whether the bring-in itself read it (its first pass, an intake retry, or the pass that finishes a half-built case)."""
     mark = (case.meta or {}).get(BROUGHT_IN)
     if not isinstance(mark, dict) or mark.get(WROTE_AFTER):
         return
-    at = parse_time(mark.get("at"))
-    if at is not None and written > at:
+    newest = parse_time(mark.get(NEWEST_READ))
+    if newest is not None and said is not None:
+        after = said > newest
+    else:  # a mark from before NEWEST_READ, or a message with no time: only a message the bring-in didn't read counts
+        at = parse_time(mark.get("at"))
+        after = not bring_in and at is not None and written > at
+    if after:
         case.meta = {**(case.meta or {}), BROUGHT_IN: {**mark, WROTE_AFTER: written.isoformat()}}
 
 

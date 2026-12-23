@@ -9,7 +9,8 @@ coverage.py knows when a product is alone and queue.py keeps what waits. This mo
 - **L3 and L4 stall.** A draft or action that waits for a reviewer is put on the queue (`stalled`), and the customer gets
   one holding reply (holding.py). L5 is queued too; the pager reaches a person.
 - **At shift start** (`tick`), each queued case is one card in its thread, L5 first, then L4, then L3 by waiting time.
-  A row is marked shown before its card goes out, so a second tick never posts it twice.
+  A row is marked shown before its card goes out, so a second tick never posts it twice. A draft whose card was held for
+  a brought-in ticket (issue #180, Dispatcher.card_held) gets none while the customer hasn't written again.
 
 With the flag off, every function here answers "nothing to do".
 """
@@ -251,6 +252,8 @@ class OffHours:
         await self._hold_again()
         waiting: dict[str | None, list[QueuedAction]] = {}
         for row in queue.pending(self.athena, states=("pending",)):
+            if self._held(row):
+                continue  # issue #180: the day's one notice counts it; it gets its card once the customer writes again
             waiting.setdefault(row.product_id, []).append(row)
         for product_id, rows in waiting.items():
             if coverage.alone(self.athena, product_id):
@@ -264,6 +267,12 @@ class OffHours:
                 await self._card(case_rows)
                 shown += 1
         return {"settled": settled, "cards": shown}
+
+    def _held(self, row: QueuedAction) -> bool:
+        """A queued draft whose card was held for a brought-in ticket and still is (Dispatcher.card_held): no shift card
+        and no shift-start message for it, or 30 tickets drafted overnight would be 60 messages in the morning."""
+        draft = self.athena.dispatcher.get(row.draft_id) if row.draft_id else None
+        return draft is not None and draft.status == "pending" and self.athena.dispatcher.card_held(draft)
 
     async def _hold_again(self) -> None:
         """A restart cut a holding reply off while it was being written: write it now, while nobody is on shift still."""

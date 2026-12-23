@@ -21,7 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from .db import AuditEvent, Case, Customer, Message, now
 from .db_flags import CaseFlag
 from .events import OPEN_STATUSES
-from .helpdesk import brought_in_at
+from .helpdesk import brought_in_at, brought_in_quiet
 from .owner_sla import send_private
 from .ownership import owner_now
 from .policy import Level
@@ -221,15 +221,16 @@ class RiskFlags:
         raised = 0
         for m, case in rows:
             brought = brought_in_at(case)
-            # A message from before Athena brought the ticket in (issue #180) is old news: no refund or legal flag for it.
-            for signal, snippets in ({} if brought is not None and m.created_at <= brought else detect(m.body)).items():
+            # A message from before Athena brought the ticket in (issue #180) is old news: no refund, legal or VIP flag for it.
+            old = brought is not None and m.created_at <= brought
+            for signal, snippets in ({} if old else detect(m.body)).items():
                 type = SIGNAL_FLAGS[signal]
                 reason = {"refund": "The customer mentions a refund, chargeback or cancellation.",
                           "at_risk": "The customer mentions switching away or taking it public.",
                           "legal": "The customer mentions legal action."}[type]
                 _, created = await self.raise_flag(case.id, type, reason=reason, evidence=snippets, source="rule", actor="riskflags")
                 raised += created
-            if self.config.risk_flags.vip_emails or self.config.risk_flags.vip_domains or case.customer_id:
+            if not old and (self.config.risk_flags.vip_emails or self.config.risk_flags.vip_domains or case.customer_id):
                 raised += await self._vip(case)
         if rows:
             last_msg = rows[-1][0]
@@ -267,7 +268,8 @@ class RiskFlags:
             _, created = await self.raise_flag(c.id, "at_risk", reason=f"{LONG_WAIT} {hours:.0f}h for our reply.",
                                                evidence=[f"waiting since {c.waiting_since:%Y-%m-%d %H:%M} UTC, no reply since"],
                                                source="rule", actor="riskflags")
-            raised += created
+            # The flag goes up either way; a brought-in wait (issue #180) isn't counted in the team's notice of new ones.
+            raised += int(bool(created) and not brought_in_quiet(c))
         return raised
 
     def _clear_finished_waits(self) -> int:

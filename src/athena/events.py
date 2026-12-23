@@ -232,6 +232,7 @@ class Intake:
         # The message's own id at the source, or this event's: a second run of the same event finds it recorded.
         message_key = str(p.get("external_message_id") or "").strip() or ev.event_id
         reopened = False
+        kept_closed: str | None = None  # issue #180: the status a closed case keeps when the bring-in reads a message in
         held: tuple[str, str] | None = None  # (the address it came from, the one replies still go to)
         with self.db.session() as s:
             case = s.get(Case, ev.case_id) if ev.case_id else None
@@ -282,7 +283,12 @@ class Intake:
                 s.add(case)
                 s.flush()
             else:
-                if case.status in ("resolved", "closed"):
+                if case.status in ("resolved", "closed") and p.get("bring_in"):
+                    # Issue #180: the bring-in reads old messages (its first pass, an intake retry of one, or the pass
+                    # that finishes the case); none of them is the customer writing again. A case a person closed or
+                    # resolved meanwhile keeps its status: the message is kept, and nothing else changes.
+                    kept_closed = case.status
+                elif case.status in ("resolved", "closed"):
                     case.status, case.resolved_at, case.closed_at = "investigating", None, None
                     reopened = True
                 elif case.status == "awaiting_customer":
@@ -305,42 +311,47 @@ class Intake:
                             body=body, connector=ev.source, external_id=message_key, created_at=written)
             s.add(wrote)
             s.flush()
-            if not created and self.config.feature("off_hours") and self.config.off_hours.enabled:
-                note_unjudged(case, wrote.id)  # callback.py judges every message since the last judgment, never only the newest
-            if held is not None:
-                s.add(Message(case_id=case.id, direction="internal", author="athena",
-                              body=f"The customer wrote from a different address: {held[0]}. Replies still go to {held[1]}. "
-                                   "Change it on the case if this is really them."))
-            if not created and not p.get("bring_in"):  # the bring-in's own reading of old messages is no new word (issue #180)
-                note_wrote_after(case, written)
-            case.last_inbound_at = case.last_activity_at = now()
-            case.needs_attention = True
-            for kind in closing.MARKS:  # the customer wrote again: nothing marked before this still stands
-                closing.unmark(case, kind)
-            jev_supervisor.clear(case)  # and no judgment about the conversation before it is current
-            # An autoresponder, a mailing list or a no-reply sender gets no follow-up once resolved (followups.py, #86).
-            # A message from an address not yet confirmed as the customer's (held) can't vouch that a person writes.
-            note_inbound(case, p.get("headers") if isinstance(p.get("headers"), dict) else None,
-                         str((p.get("customer") or {}).get("email") or "") or None, person_counts=held is None)
-            # The customer waits from their first message after the team's last reply (helpdesk.py).
-            if case.kind == "customer" and case.waiting_since is None and (
-                    case.last_outbound_at is None or written > case.last_outbound_at):
-                case.waiting_since = written
-            if p.get("number") not in (None, ""):
-                case.external_number = str(p["number"])[:40]
+            if not created:  # issue #180: a message newer than anything the bring-in read in is the customer writing again
+                note_wrote_after(case, parse_time(p.get("at")), written, bring_in=bool(p.get("bring_in")))
             case_id, product_id = case.id, case.product_id
-            if not created and held is None:
-                # The customer spoke; anything scheduled or drafted before now may no longer fit.
-                for job in s.scalars(select(ScheduledJob).where(ScheduledJob.case_id == case_id, ScheduledJob.status == "pending")):
-                    if job.kind in ("followup_1", "followup_2", "auto_close", "mark_ready"):
-                        job.status = "cancelled"
-                for d in s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status == "pending", Draft.kind.in_(CUSTOMER_FACING_KINDS))):
-                    d.status = "superseded"
-                    d.meta = {**(d.meta or {}), SET_ASIDE: wrote.id}  # by the customer, not by a teammate's answer (callback.py)
-                if reopened and case.kind == "customer" and jev_supervisor.enabled(self.config):
-                    # The next tick asks Jev whether this says the fix worked (supervisor.py), so intake never waits for it.
-                    s.add(ScheduledJob(kind=jev_supervisor.JUDGE_REPLY, case_id=case_id, due_at=now(), payload={},
-                                       dedupe_key=f"{case_id}:{jev_supervisor.JUDGE_REPLY}:{ev.event_id}"))
+            if kept_closed is None:
+                if not created and self.config.feature("off_hours") and self.config.off_hours.enabled:
+                    note_unjudged(case, wrote.id)  # callback.py judges every message since the last judgment, never only the newest
+                if held is not None:
+                    s.add(Message(case_id=case.id, direction="internal", author="athena",
+                                  body=f"The customer wrote from a different address: {held[0]}. Replies still go to {held[1]}. "
+                                       "Change it on the case if this is really them."))
+                case.last_inbound_at = case.last_activity_at = now()
+                case.needs_attention = True
+                for kind in closing.MARKS:  # the customer wrote again: nothing marked before this still stands
+                    closing.unmark(case, kind)
+                jev_supervisor.clear(case)  # and no judgment about the conversation before it is current
+                # An autoresponder, a mailing list or a no-reply sender gets no follow-up once resolved (followups.py, #86).
+                # A message from an address not yet confirmed as the customer's (held) can't vouch that a person writes.
+                note_inbound(case, p.get("headers") if isinstance(p.get("headers"), dict) else None,
+                             str((p.get("customer") or {}).get("email") or "") or None, person_counts=held is None)
+                # The customer waits from their first message after the team's last reply (helpdesk.py).
+                if case.kind == "customer" and case.waiting_since is None and (
+                        case.last_outbound_at is None or written > case.last_outbound_at):
+                    case.waiting_since = written
+                if p.get("number") not in (None, ""):
+                    case.external_number = str(p["number"])[:40]
+                if not created and held is None:
+                    # The customer spoke; anything scheduled or drafted before now may no longer fit.
+                    for job in s.scalars(select(ScheduledJob).where(ScheduledJob.case_id == case_id, ScheduledJob.status == "pending")):
+                        if job.kind in ("followup_1", "followup_2", "auto_close", "mark_ready"):
+                            job.status = "cancelled"
+                    for d in s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status == "pending", Draft.kind.in_(CUSTOMER_FACING_KINDS))):
+                        d.status = "superseded"
+                        d.meta = {**(d.meta or {}), SET_ASIDE: wrote.id}  # by the customer, not by a teammate's answer (callback.py)
+                    if reopened and case.kind == "customer" and jev_supervisor.enabled(self.config):
+                        # The next tick asks Jev whether this says the fix worked (supervisor.py), so intake never waits for it.
+                        s.add(ScheduledJob(kind=jev_supervisor.JUDGE_REPLY, case_id=case_id, due_at=now(), payload={},
+                                           dedupe_key=f"{case_id}:{jev_supervisor.JUDGE_REPLY}:{ev.event_id}"))
+        if kept_closed is not None:
+            self.db.audit(self.org_id, ev.source, "case.message_kept_closed", case_id, event_id=ev.event_id, status=kept_closed,
+                          why="read in by the bring-in, not the customer writing again")
+            return IngestResult(event_id=ev.event_id, case_id=case_id)
         self.db.audit(self.org_id, ev.source, "case.reopened" if reopened else ("case.created" if created else "case.message"), case_id, event_id=ev.event_id)
         if held is not None:
             self.db.audit(self.org_id, ev.source, "case.reply_address_held", case_id, event_id=ev.event_id, requested=held[0], kept=held[1])

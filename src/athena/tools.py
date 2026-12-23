@@ -313,6 +313,13 @@ def written_by(ctx: ToolContext) -> dict[str, Any]:
     return {"model": dict(model)} if isinstance(model, dict) and model.get("label") else {}
 
 
+def background_run(ctx: ToolContext) -> bool:
+    """Whether the run making this call is one nobody asked for (the attention loop, a background draft on an owner's
+    AI). Read from the calling run's own context: a CLI model's tool calls share one bridge socket, which another run
+    may have opened (run_bridge.py), so nothing process- or socket-wide can say which run called (issue #180)."""
+    return bool(ctx.extra.get("background")) and ctx.origin in ("proactive", "draft")
+
+
 def is_web_link(url: Any) -> bool:
     """Whether a link the model or a person supplied is an http(s) address, the only kind the console links to."""
     return isinstance(url, str) and url.lower().startswith(("http://", "https://"))
@@ -601,7 +608,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
             confidence=i.get("confidence"), required_level=Level.CUSTOMER, created_by=ctx.actor,
             meta={**asked, **investigations.carried(athena, ctx), **written_by(ctx)},  # an external agent's hand-over keeps its mark
         )
-        await athena.dispatcher.submit(draft)
+        await athena.dispatcher.submit(draft, background=background_run(ctx))
         return (f"Draft {draft.id} r{draft.revision} is waiting for human approval. It has NOT been sent. "
                 f"Don't tell anyone it was sent.")
 
@@ -614,7 +621,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
             evidence=i["evidence"], confidence=i.get("confidence"), required_level=Level.CUSTOMER, created_by=ctx.actor,
             meta={"root_cause": i["root_cause"], "evidence": i["evidence"], **written_by(ctx)},
         )
-        await athena.dispatcher.submit(draft)
+        await athena.dispatcher.submit(draft, background=background_run(ctx))
         return (f"Resolution draft {draft.id} is waiting for approval. When it is sent, the case is marked resolved "
                 f"and follow-ups are scheduled automatically.")
 

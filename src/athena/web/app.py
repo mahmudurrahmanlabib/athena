@@ -700,9 +700,13 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             return {c.id: athena.connectors.case_link(c) for c in s.scalars(select(Case).where(Case.id.in_(ids)))}
 
     @app.get("/approvals", response_class=HTMLResponse)
-    async def approvals(request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
-        drafts = athena.dispatcher.pending(scope=scope_for(r))
-        return page(request, "approvals.html", r, drafts=drafts, case_links=draft_case_links(drafts))
+    async def approvals(request: Request, all: int = 0, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
+        # The oldest 50; `?all=1` shows every one. The page says how many more wait, so a count in a notice (issue #180:
+        # brought-in tickets' drafts, which get no card of their own) is one a person can reach from here.
+        scope = scope_for(r)
+        drafts = athena.dispatcher.pending(None if all else 50, scope=scope)
+        more = 0 if all else max(athena.dispatcher.pending_count(scope=scope) - len(drafts), 0)
+        return page(request, "approvals.html", r, drafts=drafts, more=more, case_links=draft_case_links(drafts))
 
     @app.get("/drafts/{draft_id}", response_class=HTMLResponse)
     async def draft_page(draft_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:

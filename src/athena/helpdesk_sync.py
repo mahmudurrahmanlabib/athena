@@ -45,7 +45,7 @@ from . import closing
 from .db import KV, Case, Draft, Event, Message, ScheduledJob, now
 from .db_inbound import WEBHOOK_REF
 from .events import CUSTOMER_FACING_KINDS, OPEN_STATUSES
-from .helpdesk import BROUGHT_IN, CLOSED_BY_CHECK, closed_by_check, parse_time, status_after
+from .helpdesk import BROUGHT_IN, CLOSED_BY_CHECK, NEWEST_READ, closed_by_check, parse_time, status_after
 from .timefmt import iso_minutes as _iso
 
 if TYPE_CHECKING:
@@ -939,6 +939,13 @@ async def _bring_in_one(athena: Athena, conn: Any, cid: str, names: dict[str, st
     if not any(e.event_type == "case.message.received" for e in events):
         result.skipped += 1  # the team wrote first and the customer never answered: no message to open a case with
         return PASS
+    # The helpdesk's time of the newest customer message read in now: one it dates later, however it arrives, is the
+    # customer writing after the bring-in (helpdesk.note_wrote_after). A pass that finishes a case leaves the mark its
+    # first pass made as it is; only if that case isn't there yet does this mark make it, from what was there by then.
+    said = [t for e in events if e.event_type == "case.message.received" and (t := parse_time(e.payload.get("at")))
+            and (mark_at is None or t <= at)]
+    if said:
+        mark[NEWEST_READ] = max(said).isoformat()
     if mark_at is not None and (closed := _closed_meanwhile(athena, conn, cid, mark_at)) is not None:
         athena.db.audit(athena.config.organization_id, conn.name, "case.bring_in_dropped", closed[0], ticket=cid,
                         status=closed[1], why="the case was closed before the bring-in finished it")
@@ -987,9 +994,12 @@ async def _bring_in_one(athena: Athena, conn: Any, cid: str, names: dict[str, st
                     case.status = "new" if reopened is None else "investigating"
                 case.needs_attention = True
         # The wait that was there when Athena brought the ticket in is the person's to answer, even when the helpdesk's
-        # clock runs ahead of Athena's (its times aren't clamped to now): the mark is never earlier than that wait.
-        if case.waiting_since is not None and case.waiting_since > at:
-            case.meta = {**(case.meta or {}), BROUGHT_IN: {"at": case.waiting_since.isoformat()}}
+        # clock runs ahead of Athena's (its times aren't clamped to now): the mark is never earlier than that wait. Only
+        # on the first pass: when a later pass finishes the case, a later wait is a new one (the customer wrote again),
+        # and what the mark already says (wrote_after) stays.
+        if mark_at is None and case.waiting_since is not None and case.waiting_since > at:
+            had = (case.meta or {}).get(BROUGHT_IN)
+            case.meta = {**(case.meta or {}), BROUGHT_IN: {**(had if isinstance(had, dict) else {}), "at": case.waiting_since.isoformat()}}
         case_id, status, waiting = case.id, case.status, case.waiting_since is not None
     if reopened is not None:
         result.reopened += 1

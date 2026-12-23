@@ -48,7 +48,7 @@ from .connectors.mcp import McpHub
 from .connectors.pager import Pager
 from .coverage import AloneMode
 from .db import Case, Database, DevIssue, Draft, Incident, Message, Outbound, now
-from .dispatch import BACKGROUND_RUN, Dispatcher
+from .dispatch import Dispatcher
 from .docsgap import DocsGaps
 from .evals import EvalCapture
 from .events import InboundEvent, IngestResult, Intake
@@ -772,14 +772,9 @@ class Athena:
     async def work_case(self, case_id: str, *, listener: Listener | None = None, ctx: ToolContext | None = None,
                         background: bool = False) -> RunResult | None:
         """Athena's own work on a case; with `ctx`, a person's (/work), whose tools see only what they may.
-        `background`: nobody asked for this run (the attention loop), which dispatch.BACKGROUND_RUN tells the dispatcher."""
-        token = BACKGROUND_RUN.set(background)
-        try:
-            return await self._work_case(case_id, listener=listener, ctx=ctx)
-        finally:
-            BACKGROUND_RUN.reset(token)
-
-    async def _work_case(self, case_id: str, *, listener: Listener | None, ctx: ToolContext | None) -> RunResult | None:
+        `background`: nobody asked for this run (the attention loop). Its run's own ToolContext says so
+        (extra["background"]), so a tool call from a CLI model, which runs on a socket another run may have opened, still
+        tells the dispatcher which run drafted (issue #180)."""
         if not await self._model_ready(listener):
             return None  # the case stays flagged: it is worked once the model is back
         with self.db.session() as s:
@@ -801,14 +796,14 @@ class Athena:
             if self.triage.follow(case_id, route):
                 return None  # marked spam or no reply needed: no Brain run, a person closes it
             if route.kind == "kb" and route.knowledge_id:
-                adapted = await self.kb_answers.draft(case_id, route.knowledge_id)
+                adapted = await self.kb_answers.draft(case_id, route.knowledge_id, background=background)
                 if adapted is not None:
                     with self.db.session() as s:
                         s.add(Message(case_id=case_id, direction="internal", author="athena", body=adapted.text))
                     return adapted  # the answer waits for a person like any draft
                 reason += f" A verified knowledge entry ({route.knowledge_id}) may answer this: check it, and draft from it if it does."
         task = self._case_task(case_id, reason, snapshot=snapshot)
-        run_ctx = ctx or ToolContext(origin="proactive", case_id=case_id)
+        run_ctx = ctx or ToolContext(origin="proactive", case_id=case_id, extra={"background": True} if background else {})
         routed = self._route(run_ctx, "draft", case_id, deep_triage=route is not None and route.model == "deep")
         result = await self._guarded_run(f"case:{case_id}", task, run_ctx, listener=listener, case_id=case_id, model_id=routed)
         self.triage.after_run(case_id, started)
@@ -851,13 +846,6 @@ class Athena:
 
         Start it through queue_case (or _spawn with the key "case:<id>"), so one run per case and the hourly budget hold.
         The run sees what the person may see (their products), and its draft waits for approval like any other."""
-        token = BACKGROUND_RUN.set(background)
-        try:
-            return await self._draft_for(case_id, person, listener=listener, background=background)
-        finally:
-            BACKGROUND_RUN.reset(token)
-
-    async def _draft_for(self, case_id: str, person: str, *, listener: Listener | None, background: bool) -> RunResult | None:
         provider: str | None = None
         try:
             if background:

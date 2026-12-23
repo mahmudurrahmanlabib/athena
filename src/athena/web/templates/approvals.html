@@ -7,4 +7,5 @@
 <div class="fx-drafts">
 {% for d in drafts %}{% include "_draft.html" %}{% else %}{{ ui.empty("Nothing waiting", "Athena will ask when it needs you.", "check-circle") }}{% endfor %}
 </div>
+{% if more %}<p class="muted">{{ more }} more waiting. <a href="/approvals?all=1">Show all</a></p>{% endif %}
 {% endblock %}

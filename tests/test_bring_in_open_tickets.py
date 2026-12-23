@@ -20,6 +20,7 @@ from datetime import timedelta
 from typing import Any
 
 import httpx
+import pytest
 from sqlalchemy import func, select
 
 from athena import cli, health, helpdesk_sync
@@ -1445,7 +1446,7 @@ def test_thirty_brought_in_drafts_post_no_card_each_and_one_notice_a_day(tmp_pat
     settled(athena)
     assert asyncio.run(athena.dispatcher.notify_brought_in_drafts()) == 30
     summary = [text for text, draft in ch.notices if draft is None]
-    assert summary == [f"30 brought-in tickets have drafts waiting for approval: {athena.config.web.public_url.rstrip('/')}/approvals"]
+    assert summary == [f"30 brought-in tickets have drafts waiting for approval: {athena.config.web.public_url.rstrip('/')}/approvals?all=1"]
 
     conversation(fake, 131, minutes_ago=600)  # more come in the same day: held, and told about tomorrow
     bring(athena)
@@ -1583,3 +1584,324 @@ def test_with_the_flag_off_the_daily_summary_reads_as_before(tmp_path, monkeypat
     athena.config.features.update(ON)
     athena.db.kv_set(helpdesk_sync.NS, "daily", None)
     assert {"closed", "held", "not_found"} <= set(asyncio.run(helpdesk_sync.daily(athena)))
+
+
+# ----- fourth review ----------------------------------------------------------------------------------------------------
+
+
+def cli_runs(monkeypatch, athena, calls: dict[str, tuple[str, dict[str, Any]]], first: str, extra: list[Any] | None = None) -> None:
+    """Each case's run is a CLI model's (providers/cli.py): it registers on the one bridge socket every run in the
+    process shares (run_bridge.py) and makes its tool call through it. With two runs, the one on `first` opens first and
+    calls last, so the two overlap."""
+    from athena.run_bridge import bridge
+    from test_run_bridge import ask_bridge
+
+    opened, called = asyncio.Event(), asyncio.Event()
+
+    async def run(key: str, task: str, ctx: ToolContext, **kw: Any) -> None:
+        leads, both = ctx.case_id == first, len(calls) > 1
+        if both and not leads:
+            await opened.wait()
+        b = bridge()
+        host, port, token = await b.open(athena.toolbox, ctx, extra, None)
+        try:
+            if both and leads:
+                opened.set()
+                await called.wait()
+            name, arguments = calls[ctx.case_id]
+            [answer] = await ask_bridge(host, port, {"token": token, "op": "call", "name": name, "arguments": arguments})
+            assert not answer["is_error"], answer
+        finally:
+            if not leads:
+                called.set()
+            await b.close(token)
+        return None
+
+    monkeypatch.setattr(athena, "_guarded_run", run)
+
+
+@pytest.mark.parametrize("opens_first", ["background", "other"])
+def test_through_the_shared_bridge_only_the_background_runs_reply_is_held_whichever_run_opened_it(tmp_path, monkeypatch, fake,
+                                                                                                  opens_first):
+    for cid in (11, 12):
+        conversation(fake, cid, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    bring(athena)
+    ch = team_channel(athena)
+    got = cases_by_ref(athena)
+    background, other = got["11"].id, got["12"].id  # both brought in, both customers still waiting
+    cli_runs(monkeypatch, athena, {
+        background: ("draft_reply", {"case_id": background, "body": "Thanks for waiting, here is the fix."}),
+        other: ("draft_resolution", {"case_id": other, "body": "Fixed in 2.4.", "root_cause": "A cache key.",
+                                     "evidence": ["The changelog for 2.4"]}),
+    }, first=background if opens_first == "background" else other)
+
+    async def overlapping() -> None:  # the attention loop's run, and a run nobody marked as background
+        await asyncio.gather(athena.work_case(background, background=True), athena.work_case(other))
+
+    asyncio.run(overlapping())
+    assert [a.case_id for a in audits(athena, "draft.notice_held")] == [background]
+    assert [other in text for text in cards(ch)] == [True]
+    with athena.db.session() as s:
+        assert {d.case_id: d.kind for d in s.scalars(select(Draft).where(Draft.status == "pending"))} \
+            == {background: "reply", other: "resolution"}  # both wait for a person, as always
+    assert ch.sent == [] and posted(fake) == []
+
+
+def test_a_person_asking_through_the_bridge_a_background_run_opened_gets_a_card(tmp_path, monkeypatch, fake):
+    for cid in (11, 12):
+        conversation(fake, cid, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    bring(athena)
+    ch = team_channel(athena)
+    got = cases_by_ref(athena)
+    background, asked = got["11"].id, got["12"].id
+    cli_runs(monkeypatch, athena, {background: ("draft_reply", {"case_id": background, "body": "Here is the fix."}),
+                                   asked: ("draft_reply", {"case_id": asked, "body": "Here is the fix."})}, first=background)
+    person = ToolContext(origin="web", operator="alex", actor="alex", case_id=asked)
+
+    async def overlapping() -> None:
+        await asyncio.gather(athena.work_case(background, background=True), athena.work_case(asked, ctx=person))
+
+    asyncio.run(overlapping())
+    assert [a.case_id for a in audits(athena, "draft.notice_held")] == [background]
+    assert [asked in text for text in cards(ch)] == [True]
+
+
+@pytest.mark.parametrize("kind", ["dev_issue", "action", "team_message"])
+def test_a_background_run_on_a_brought_in_ticket_still_tells_the_team_of_anything_but_a_customer_reply(tmp_path, monkeypatch, fake, kind):
+    from athena.connectors.github import GitHub
+    from athena.policy import Level
+    from athena.tooling import Tool, schema
+
+    conversation(fake, 11, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    bring(athena)
+    ch = team_channel(athena)
+    athena.connectors.add(GitHub("github", {"repo": "acme/support", "token": "fake-token"}, athena.connectors.get("freescout").ctx))
+    case_id = cases_by_ref(athena)["11"].id
+
+    async def restart(i: dict[str, Any], ctx: ToolContext) -> str:
+        return "restarted"
+
+    restart_site = Tool("restart_site", "Restart the customer's site (test).", schema({"site": {"type": "string"}}), restart,
+                        level=Level.PRIVILEGED, source="test")
+    call = {"dev_issue": ("escalate_to_engineering", {"case_id": case_id, "title": "Export fails", "body": "Since 2.4."}),
+            "action": ("restart_site", {"site": "shop.example.com"}),
+            "team_message": ("notify_team", {"message": f"Case {case_id} needs a person who knows exports."})}[kind]
+    cli_runs(monkeypatch, athena, {case_id: call}, first=case_id, extra=[restart_site])
+    asyncio.run(athena.work_case(case_id, background=True))
+    assert audits(athena, "draft.notice_held") == []
+    told = [text for text, _ in ch.notices if case_id in text or "exports" in text]
+    assert len(told) == 1 and len(cards(ch)) == (0 if kind == "team_message" else 1)
+    assert ch.sent == [] and posted(fake) == []
+
+
+def test_off_hours_shift_start_posts_nothing_for_each_brought_in_draft_but_a_polled_tickets_draft_keeps_its_card(
+        tmp_path, monkeypatch, fake):
+    from athena import coverage
+
+    for cid in range(101, 131):
+        conversation(fake, cid, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    athena.config.features["off_hours"] = True
+    athena.config.off_hours.holding_reply = False
+    alone = [True]
+    monkeypatch.setattr(coverage, "alone", lambda athena_, product=None, at=None: coverage.active(athena_) and alone[0])
+    assert len(bring(athena).brought) == 30
+    conversation(fake, 200, minutes_ago=20)
+    poll(athena)
+    ch = team_channel(athena)
+    got = cases_by_ref(athena)
+    brought = [got[str(cid)].id for cid in range(101, 131)]
+    polled = got["200"].id
+    drafting(athena, [*brought, polled])
+
+    async def overnight() -> None:
+        for case_id in [*brought, polled]:
+            await athena.work_case(case_id, background=True)
+
+    asyncio.run(overnight())
+    night = len(ch.notices)
+    assert [polled in text for text in cards(ch)] == [True]
+
+    alone[0] = False  # the shift starts
+    for _ in range(4):  # more than enough ticks for 31 cases at MAX_CARDS a product a tick
+        asyncio.run(athena.offhours.tick())
+    morning = ch.notices[night:]
+    assert len(morning) == 2  # one shift-start message and one approval card, both for the polled ticket
+    assert morning[1][1] is not None and polled in morning[1][0]
+    settled(athena)
+    assert asyncio.run(athena.dispatcher.notify_brought_in_drafts()) == 30
+    assert len(ch.notices) == night + 3 and "30 brought-in tickets" in ch.notices[-1][0]
+    asyncio.run(athena.offhours.tick())
+    assert len(ch.notices) == night + 3
+
+    thread(fake, 101, "customer", minutes_ago=-1)  # a customer writes again: that case's draft is the team's to see
+    poll(athena)
+    drafting(athena, [brought[0]])
+    alone[0] = True
+    asyncio.run(athena.work_case(brought[0], background=True))
+    alone[0] = False
+    asyncio.run(athena.offhours.tick())
+    assert any(brought[0] in text for text, draft in ch.notices[night + 3:] if draft is not None)
+
+
+def two_messages_one_failing(tmp_path, monkeypatch, fake):
+    """Ticket 11 with two customer messages: the bring-in's first lands, its second fails and waits for intake's retry."""
+    conversation(fake, 11, minutes_ago=300)
+    thread(fake, 11, "customer", minutes_ago=250)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    seen = [0]
+
+    async def second_fails(ev):
+        if ev.event_type == "case.message.received":
+            seen[0] += 1
+            if seen[0] == 2:
+                raise RuntimeError("the database is locked")
+        return None
+
+    athena.intake.interceptors.append(second_fails)
+    bring(athena)
+    case = cases_by_ref(athena)["11"]
+    assert inbound(athena, case.id) == 1
+    return athena, case.id
+
+
+def retried(athena) -> None:
+    with athena.db.session() as s:
+        for e in s.scalars(select(Event).where(Event.processed_at.is_(None))):
+            e.created_at = now() - timedelta(minutes=2)
+    asyncio.run(athena.retry_unprocessed())
+
+
+def test_intakes_retry_of_a_message_the_bring_in_read_never_reopens_a_case_a_person_closed(tmp_path, monkeypatch, fake):
+    from athena import closing
+
+    athena, case_id = two_messages_one_failing(tmp_path, monkeypatch, fake)
+    with athena.db.session() as s:
+        closing.close(s.get(Case, case_id), actor="helpdesk:test", identity=None)
+    retried(athena)
+    with athena.db.session() as s:
+        case = s.get(Case, case_id)
+        assert case.status == "closed"
+    assert inbound(athena, case_id) == 2  # the message is kept
+    [kept] = audits(athena, "case.message_kept_closed")
+    assert kept.case_id == case_id and kept.detail["status"] == "closed"
+    assert audits(athena, "case.reopened") == []
+
+    thread(fake, 11, "customer", minutes_ago=-1)  # the customer really writes again: that reopens it, as always
+    poll(athena)
+    assert cases_by_ref(athena)["11"].status not in ("closed", "resolved") and inbound(athena, case_id) == 3
+
+
+def test_the_pass_that_finishes_a_case_leaves_its_mark_and_the_customers_new_word_alone(tmp_path, monkeypatch, fake):
+    athena, case_id = half_built(tmp_path, monkeypatch, fake)
+    mark = dict(cases_by_ref(athena)["11"].meta[BROUGHT_IN])
+    thread(fake, 11, "message", minutes_ago=-0.5)  # after the bring-in, the team answers and the customer writes again
+    thread(fake, 11, "customer", minutes_ago=-1)
+    poll(athena)
+    case = cases_by_ref(athena)["11"]
+    assert case.meta[BROUGHT_IN].get("wrote_after") and not brought_in_quiet(case)
+    waited_out(athena)
+    assert bring(athena).brought == ["11"]
+    case = cases_by_ref(athena)["11"]
+    assert case.meta[BROUGHT_IN]["at"] == mark["at"] and case.meta[BROUGHT_IN].get("wrote_after")
+    assert not brought_in_quiet(case)
+
+
+def test_a_new_message_the_finishing_pass_reads_first_is_the_customer_writing_again(tmp_path, monkeypatch, fake):
+    athena, case_id = half_built(tmp_path, monkeypatch, fake)
+    assert brought_in_quiet(cases_by_ref(athena)["11"])
+    thread(fake, 11, "customer", minutes_ago=-1)  # written after the bring-in; no poll takes it in first
+    waited_out(athena)
+    assert bring(athena).brought == ["11"]
+    case = cases_by_ref(athena)["11"]
+    assert inbound(athena, case_id) == 3 and case.meta[BROUGHT_IN].get("wrote_after") and not brought_in_quiet(case)
+
+
+def test_with_the_helpdesks_clock_ahead_a_new_customer_message_still_ends_the_quiet(tmp_path, monkeypatch, fake):
+    from athena.connectors.freescout import CLOCK_SKEW
+
+    ahead = CLOCK_SKEW.total_seconds() / 60
+    conversation(fake, 11, minutes_ago=-ahead)  # FreeScout's clock runs two minutes ahead of Athena's
+    athena = build(tmp_path, monkeypatch, ack=False)
+    bring(athena)
+    case = cases_by_ref(athena)["11"]
+    assert brought_in_quiet(case) and not case.meta[BROUGHT_IN].get("wrote_after")
+    thread(fake, 11, "customer", minutes_ago=-ahead - 1)  # a minute later by FreeScout's clock, the customer writes again
+    poll(athena)
+    case = cases_by_ref(athena)["11"]
+    assert inbound(athena, case.id) == 2 and case.meta[BROUGHT_IN].get("wrote_after") and not brought_in_quiet(case)
+
+
+def test_the_approvals_page_reaches_every_draft_the_notice_counts(tmp_path, monkeypatch, fake):
+    from test_approvals_e2e_r9 import signed_in
+
+    conversation(fake, 11, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    bring(athena)
+    case_id = cases_by_ref(athena)["11"].id
+    ids = [athena.dispatcher.create_draft(kind="reply", body=f"Answer {n}", case_id=case_id, required_level=3,
+                                          thread_key=f"{case_id}:reply:{n}").id for n in range(60)]
+    c = signed_in(athena, "alex@example.com")
+    page = c.get("/approvals").text
+    assert sum(f"/ui/drafts/{i}/approve" in page for i in ids) == 50
+    assert "10 more waiting" in page and 'href="/approvals?all=1"' in page
+    everything = c.get("/approvals?all=1").text
+    assert sum(f"/ui/drafts/{i}/approve" in everything for i in ids) == 60 and "more waiting" not in everything
+
+
+def held_one(tmp_path, monkeypatch, fake):
+    conversation(fake, 11, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    bring(athena)
+    ch = team_channel(athena)
+    case_id = cases_by_ref(athena)["11"].id
+    drafting(athena, [case_id])
+    asyncio.run(athena.work_case(case_id, background=True))
+    assert len(audits(athena, "draft.notice_held")) == 1
+    settled(athena)
+    return athena, ch, case_id
+
+
+def test_the_notices_day_is_the_teams_own(tmp_path, monkeypatch, fake):
+    from datetime import datetime
+
+    from athena import dispatch
+
+    athena, ch, _ = held_one(tmp_path, monkeypatch, fake)
+    athena.config.timezone = "Asia/Dhaka"  # UTC+6
+    athena.db.kv_set(BROUGHT_IN_NS, "sent", "2026-12-23")  # the notice went at 18:00 in Dhaka on the 23rd
+    monkeypatch.setattr(dispatch, "now", lambda: datetime(2026, 12, 23, 19, 0))  # 01:00 on the 24th in Dhaka
+    assert asyncio.run(athena.dispatcher.notify_brought_in_drafts()) == 1
+    assert athena.db.kv_get(BROUGHT_IN_NS, "sent") == "2026-12-24"
+
+    athena.db.kv_set(BROUGHT_IN_NS, "held", {"cases": [cases_by_ref(athena)["11"].id], "first": 0, "last": 0})
+    athena.config.timezone = "America/Los_Angeles"  # UTC-8: 03:00 UTC on the 24th is still the 23rd there
+    athena.db.kv_set(BROUGHT_IN_NS, "sent", "2026-12-23")
+    monkeypatch.setattr(dispatch, "now", lambda: datetime(2026, 12, 24, 3, 0))
+    assert asyncio.run(athena.dispatcher.notify_brought_in_drafts()) is None
+
+
+def test_a_held_draft_a_person_edits_is_still_counted(tmp_path, monkeypatch, fake):
+    athena, ch, case_id = held_one(tmp_path, monkeypatch, fake)
+    [draft] = [d for d in athena.dispatcher.pending(None) if d.case_id == case_id]
+    athena.dispatcher.edit(draft.id, body="Thanks for waiting. The fix is in 2.4.", editor="alex")
+    assert asyncio.run(athena.dispatcher.notify_brought_in_drafts()) == 1
+    assert "1 brought-in ticket has a draft" in ch.notices[-1][0]
+
+
+def test_the_held_list_is_kept_when_the_notice_fails(tmp_path, monkeypatch, fake):
+    athena, ch, _ = held_one(tmp_path, monkeypatch, fake)
+    real = athena.dispatcher.notify_team
+
+    async def down(*a: Any, **kw: Any) -> None:
+        raise RuntimeError("the process stopped")
+
+    monkeypatch.setattr(athena.dispatcher, "notify_team", down)
+    with pytest.raises(RuntimeError):
+        asyncio.run(athena.dispatcher.notify_brought_in_drafts())
+    monkeypatch.setattr(athena.dispatcher, "notify_team", real)
+    assert asyncio.run(athena.dispatcher.notify_brought_in_drafts()) == 1
+    assert "1 brought-in ticket has a draft" in ch.notices[-1][0]
