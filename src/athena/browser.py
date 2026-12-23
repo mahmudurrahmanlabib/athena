@@ -120,11 +120,15 @@ def _hidden(value: Any) -> Any:
 
 _PLAIN = str.maketrans({"[": "(", "]": ")", "<": "‹", ">": "›", "*": "∗", "`": "'", "~": "∼", "|": "¦", "\\": "/"})
 
+_MARK = re.compile(r"(\[(?:hidden|REDACTED[A-Z ]*)\])")
+
 
 def _address(url: Any) -> str:
     """An address inside such a sentence, still the same address: what Markdown would read is percent-encoded."""
-    text = "".join(f"%{ord(c):02X}" if c in "[]()<>*`~|\\" else c for c in str(url or ""))
-    words = " ".join("".join(c if c.isprintable() else " " for c in hide_secrets(text)).split())
+    # Secrets first: encoded, they'd no longer be recognised. The marks that replace them stay readable.
+    parts = _MARK.split(hide_secrets(str(url or "")))
+    text = "".join(p if i % 2 else "".join(f"%{ord(c):02X}" if c in "[]()<>*`~|\\" else c for c in p) for i, p in enumerate(parts))
+    words = " ".join("".join(c if c.isprintable() else " " for c in text).split())
     return words[:300] + "…" if len(words) > 300 else words
 
 
@@ -241,7 +245,7 @@ class Browser:
         except BrowserError as e:
             if e.code == "held":
                 hold = str(e)
-                if hold in self.asking and not self._waits(hold):
+                if hold in self.asking and not self._drafts_on(hold):  # a draft nobody can approve any more doesn't hold the run up
                     raise BrowserError("The page is waiting for the person's answer about the last action. Wait for that first.", "held") from None
                 await self._let_go(hold)
             elif e.code != "busy" or not await self._free_up():

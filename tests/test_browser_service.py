@@ -573,6 +573,66 @@ async def test_where_a_form_goes_is_read_past_a_field_named_action(site: Site, m
     assert held["goes_to"] == site.url("a.example.test", "/save")
 
 
+async def test_the_reviewers_picture_shows_an_element_from_further_down(site: Site, make: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    site.html("/", f"<h1>Top</h1><div style='height:3000px'></div>{FORM}")
+    s = make()
+    shown = (await s.navigate(RUN, site.url("a.example.test"), OPEN))["snapshot"]
+    real, seen = s._image, []
+
+    async def picture(session: Any, full_page: bool = False) -> bytes:
+        seen.append(await session.page.evaluate("(() => { const b = [...document.querySelectorAll('button')].find(x => x.textContent === 'Save')"
+                                                ".getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight })()"))
+        return await real(session, full_page)
+
+    monkeypatch.setattr(s, "_image", picture)
+    held, _ = await s.prepare(RUN, ref_of(shown, 'button "Save"'), "click")
+    assert seen == [True]
+    assert "/save" in (await s.act(held["hold"], held["fingerprint"], "click", "", False, []))[0]["url"]
+
+
+async def test_a_page_that_fails_while_it_is_being_set_aside_is_not_held(site: Site, make: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from playwright.async_api import Error as PlaywrightError
+
+    site.html("/", FORM)
+    s = make()
+    shown = (await s.navigate(RUN, site.url("a.example.test"), OPEN))["snapshot"]
+
+    async def fails(*_: Any, **__: Any) -> dict[str, Any]:
+        raise PlaywrightError("Execution context was destroyed")
+
+    with monkeypatch.context() as m:
+        m.setattr(s, "_state", fails)
+        await refused(s.prepare(RUN, ref_of(shown, 'button "Save"'), "click"))
+    assert not s.holds and "Save" in (await s.snapshot(RUN))["snapshot"]
+
+
+async def test_a_page_that_wont_close_never_takes_the_browser_from_one_being_opened(site: Site, make: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from playwright.async_api import Error as PlaywrightError
+
+    site.html("/", FORM)
+    s = make()
+    await s.navigate(RUN, site.url("a.example.test"), OPEN)
+    old, real, opening = s.runs[RUN], s._browser.new_context, asyncio.Event()
+
+    async def wont_close() -> None:
+        await opening.wait()
+        raise PlaywrightError("it hangs")
+
+    async def slow(**kw: Any) -> Any:
+        opening.set()
+        await asyncio.sleep(0.3)  # the old page gives up right now
+        return await real(**kw)
+
+    monkeypatch.setattr(old.context, "close", wont_close)
+    monkeypatch.setattr(s._browser, "new_context", slow)
+    closing = asyncio.create_task(s.close(RUN))
+    await asyncio.sleep(0.05)
+    assert "Save" in (await s.navigate("run_0000000002", site.url("a.example.test"), OPEN))["snapshot"]
+    await closing
+    await asyncio.sleep(0.1)
+    assert s._browser is not None and s._browser.is_connected()
+
+
 async def test_steps_that_arrive_together_share_one_browser_and_one_page(site: Site, make: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     site.html("/", FORM)
     s = make()

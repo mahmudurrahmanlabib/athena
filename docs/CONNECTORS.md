@@ -643,7 +643,7 @@ so add the sites its styles, scripts and pictures come from, or the page may loo
 
 **Approving a click.** The card shows a picture of the page, the element in the page's own words and where it leads. The
 page stays open for up to 30 minutes and the approval works on that page only. If it changed, closed or timed out, nothing
-is clicked and Athena has to ask again.
+is clicked and Athena has to ask again. The card's text can't be edited: approve it, or reject it and say what to do instead.
 
 **Screenshots** appear on the case page under *Screenshots* and open at full size. Athena can cite one as evidence
 (`att_…`) in `draft_resolution` and `resolve_case`. Only people who may see the case can open it. It is never sent to a

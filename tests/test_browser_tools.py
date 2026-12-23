@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from athena import attachments
-from athena.browser import BrowserError, hide_secrets, parse_domains
+from athena.browser import BrowserError, _address, hide_secrets, parse_domains
 from athena.companions import check_service
 from athena.config_layer import lead_refusal
 from athena.db import AuditEvent, Case, Draft, Product
@@ -516,6 +516,32 @@ async def test_when_all_pages_are_taken_only_the_ones_nobody_can_approve_are_fre
     assert set(service.waiting) == {"hold_000000000002", "hold_someones_chat"}
 
 
+@pytest.mark.parametrize("gone", ["superseded", "rejected"])
+async def test_a_run_goes_on_when_the_draft_it_asked_for_is_gone(athena: Athena, service: Service, gone: str) -> None:
+    ctx = await ready(athena, new_case(athena))
+    draft = (await ask(athena, "browser_click", ctx, ref="e3")).queued_draft
+    with athena.db.session() as s:
+        s.get(Draft, draft).status = gone  # dismissed or replaced, while the run is still going
+    out = await ask(athena, "browser_navigate", ctx, url="https://shop.example.com/other")
+    assert not out.is_error, out.content
+    assert not service.waiting
+
+
+async def test_the_words_on_a_browser_approval_cannot_be_edited(athena: Athena) -> None:
+    ctx = await ready(athena, new_case(athena))
+    out = await ask(athena, "browser_type", ctx, ref="e3", text="delete everything")
+    with pytest.raises(DispatchError, match="can't be edited"):
+        athena.dispatcher.edit(out.queued_draft, body="Text to type: hello", editor="cto")
+    assert draft_of(athena, out.queued_draft).status == "pending"
+    page = TestClient(create_app(athena, run_loop=False)).get(f"/drafts/{out.queued_draft}", auth=("cto", "cto-token")).text
+    assert "delete everything" in page and "Save as new revision" not in page
+
+
+def test_a_secret_with_odd_characters_is_hidden_in_a_cards_address() -> None:
+    remember("my*fake(secret)1234")
+    assert _address("https://shop.example.com/?q=my*fake(secret)1234&x=[a](b)") == "https://shop.example.com/?q=[REDACTED SECRET]&x=%5Ba%5D%28b%29"
+
+
 async def test_naming_another_case_never_adds_that_products_sites(athena: Athena, service: Service) -> None:
     mine, other = new_case(athena, "Klasio"), new_case(athena, "FlyWP")
     with athena.db.session() as s:
@@ -588,6 +614,12 @@ def test_a_lead_cannot_let_the_browser_into_the_network(athena: Athena) -> None:
     off, on = {}, {"diagnostics_allow_private_targets": True}
     assert "Only Admins let Athena fetch from private" in str(lead_refusal(off, on, off))
     assert lead_refusal(off, {"diagnostics_allow_private_targets": False}, off) is None and lead_refusal(on, on, off) is None
+
+
+def test_a_lead_cannot_turn_the_browser_on_or_off() -> None:
+    off, on = {}, {"features": {"browser_tools": True}}
+    assert "Only Admins turn Athena's browser" in str(lead_refusal(off, on, off)) and lead_refusal(on, off, off)
+    assert lead_refusal(on, {"features": {"browser_tools": True, "goals": True}}, off) is None
 
 
 def test_the_chat_apps_proxy_and_network_reach_the_browsers_parts() -> None:

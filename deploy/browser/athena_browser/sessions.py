@@ -189,6 +189,10 @@ class Sessions:
                 at - s.used > self.limits.idle or at - s.opened > self.limits.lifetime)
             if old:
                 await self._close(s)
+        await self._stop_if_empty()
+
+    async def _stop_if_empty(self) -> None:
+        """Stop Chromium when nothing is open, and never while a page is being opened."""
         async with self._opening:
             if not self.runs and not self.holds:
                 await self._stop_browser()
@@ -210,8 +214,7 @@ class Sessions:
         except Exception:  # noqa: BLE001 - a context that won't close takes the browser with it
             if self._browser is not None and self._browser.is_connected():
                 log.warning("a browser context didn't close")
-                if not self.runs and not self.holds:
-                    await self._stop_browser()
+                self._later(self._stop_if_empty())  # on its own: `stop` waits for this close while it holds the lock
 
     async def _open(self, run: str, policy: Policy) -> Session:
         async with self._opening:
@@ -494,6 +497,11 @@ class Sessions:
                 element = await s.page.get_by_ref(ref).element_handle(timeout=2000)
             except PlaywrightError as e:
                 raise Problem(f"there is no element {ref} on the page now. Take a new snapshot.", "invalid") from e
+            try:  # the picture shows what is on the screen, and the reviewer has to see the element and what is around it
+                await element.scroll_into_view_if_needed(timeout=2000)
+            except PlaywrightError as e:
+                raise Problem(f"{ref} can't be brought into view, so nobody could check it. It may be hidden or still moving.", "invalid") from e
+            await self._settle(s)
             about = await element.evaluate(DESCRIBE)
             self._fits(action, about)
             before, _ = await self._fingerprint(s, about)
@@ -504,10 +512,10 @@ class Sessions:
                 raise Problem("the page was still changing while its picture was taken, so nobody was asked. Wait a moment, take a "
                               "new snapshot and try again.", "changed")
             self._room_to_hold()
+            state = await self._state(s, snapshot=False)  # before the page is set aside: a step that fails here holds nothing
             line = next((x.strip(" -:") for x in snapshot.split("\n") if f"[ref={ref}]" in x), "")
             s.hold, s.fingerprint, s.element, s.held_at = "hold_" + secrets.token_urlsafe(16), fingerprint, element, self.clock()
             self.holds[s.hold] = s
-            state = await self._state(s, snapshot=False)
             return {**state, "hold": s.hold, "fingerprint": fingerprint, "goes_to": about["link"] or about["form"],
                     "element": re.sub(r"\s*\[(ref|cursor|active)[^\]]*\]", "", line)[:200] or f"{about['tag']} \"{about['name'][:100]}\""}, image
 

@@ -32,7 +32,7 @@
   {% endif %}</div>{% endif %}
   {% if d.subject %}<p><b>Subject:</b> {{ d.subject }}</p>{% endif %}
   {% if d.status == 'pending' %}
-  {% if no_reply %}{# nothing is sent, so there is no text to edit: the card says what approving does #}
+  {% if no_reply or ((d.action or {}).get('tool') or '').startswith('browser_') %}{# no text to edit: the card says what approving does #}
   <pre class="body">{{ d.body }}</pre>
   {% else %}
   <form method="post" action="/ui/drafts/{{ d.id }}/edit">

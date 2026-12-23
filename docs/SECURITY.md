@@ -16,9 +16,9 @@
 - **Diagnostics** are read-only and refuse private, loopback, and link-local targets (SSRF guard) unless `diagnostics_allow_private_targets` is set.
 - **The browser** (`features.browser_tools`, off by default) runs in its own container behind a secret, with no published port.
   - Every connection a page makes (redirects, frames, pop-ups, WebSockets, workers, downloads) goes through a filtering proxy in that container. It looks a name up once, checks the address with the same rules as diagnostics, and connects to the address it checked, so a name can't point somewhere else in between. The list of allowed sites is checked in the same place.
-  - Reading is L1. Clicking, typing and choosing are L4: the approval holds one page, and nothing happens if that page, or what its form would send, changed or is gone.
+  - Reading is L1. Clicking, typing and choosing are L4: the approval holds one page, and nothing happens if that page, or what its form would send, changed or is gone. The picture shows the element, and the card's text can't be edited.
   - Each run has its own browser context with no cookies from any other run.
-  - Only Admins change where the browser runs and which sites it may open. Turning on `diagnostics_allow_private_targets` in Settings is for Admins too, for the browser and for diagnostics.
+  - Only Admins turn `browser_tools` on or off, and change where the browser runs and which sites it may open. Turning on `diagnostics_allow_private_targets` in Settings is for Admins too, for the browser and for diagnostics.
 - **CLI model providers** (`claude-code`, `codex`) get only Athena's MCP server, which applies the same gate.
   - Claude Code runs with every built-in tool disabled.
   - Codex runs in a read-only sandbox, in an empty directory, with no inherited environment. Its shell can still read what the OS user can, so run it under a dedicated user or in a container.
