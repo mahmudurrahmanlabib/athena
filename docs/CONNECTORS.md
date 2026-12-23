@@ -429,6 +429,9 @@ In Crisp, create a plugin token (**Marketplace → Plugins → your plugin → T
 With `features: {crisp_history: true}`:
 
 - **Catch-up.** Every `poll_seconds` (default 300), Athena lists the conversations with visitor messages no operator has read. It ingests any visitor message from the last `catchup_hours` (default 24) that the webhook missed. The webhook and the poll use the same key, `<session>:<fingerprint>`, so a message is never taken twice.
+- **Following the chat.** The same poll reads the chats that changed: a teammate's reply in Crisp is recorded (who and
+  when, never the text) and ends the customer's wait, a chat resolved there closes here, and a chat somebody opened but
+  never answered is still taken. Open cases from before are read a few per poll until all are caught up.
 - **Tools:**
   - `<name>_get_conversation` (L0): a conversation's recent messages, including private notes. Visitor messages are marked untrusted.
   - `<name>_add_note` (L1): a private note only operators see.
@@ -446,7 +449,7 @@ doesn't race it for the same chat:
 - Hugo's side of the chat is kept on the case (`case.meta.hugo`): the handoff note, what Hugo said, and the last 20 messages. The drafter sees it through `get_case` and doesn't repeat what Hugo already said or asked.
 - Hugo is any operator message Crisp marks `automated`, or one from an operator id in `hugo_user_ids`. Set `hugo_user_ids` to the operator id Hugo writes as in your workspace, so a chat routed to Hugo itself doesn't count as escalated.
 
-Athena reaches Crisp through its REST API (`CrispRest` in `connectors/crisp.py`). To use an MCP server instead, replace that class with one offering the same three calls: unread conversations, messages, and send.
+Athena reaches Crisp through its REST API (`CrispRest` in `connectors/crisp.py`). To use an MCP server instead, replace that class with one offering the same calls: unread and recent conversations, one conversation, messages, and send.
 
 **Athena's own notes through Crisp's official MCP server.** Crisp runs an MCP server at `https://api.crisp.chat/mcp/`. It signs in with one workspace token, which only the workspace owner can create (**Crisp → Settings → Workspace Settings → Advanced configuration**). Everything it writes is the workspace's, not a person's. To let Athena read conversations and add its own private notes with it:
 

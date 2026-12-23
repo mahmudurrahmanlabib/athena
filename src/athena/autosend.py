@@ -123,6 +123,7 @@ REASONS = {
     "unverified_citation": "Routine replies may cite only verified, public knowledge for this product.",
     "uncited_evidence": "Routine replies rest only on cited knowledge, and this one has other evidence.",
     "too_long": f"Routine replies are at most {ROUTINE_MAX_CHARS} characters.",
+    "not_first": "Only the first reply to a customer goes out on its own; this customer already had one.",
     "cap": "This person's daily auto-send limit is reached.",
     "team_cap": "The team's daily auto-send limit is reached.",
     "last_send_unsure": UNSURE[0].upper() + UNSURE[1:] + ".",
@@ -299,6 +300,10 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
         problem = _routine(db, draft, case, config)
         if problem is not None:
             return held(*problem)
+    if config.auto_send.first_reply_only:
+        with db.session() as s:
+            if already_written_to(s, case.id):
+                return held("not_first")
     cap = int(profile.daily_send_cap or 0)
     with db.session() as s:
         used = _used_today(s, person.id, profile, at, reserved)
@@ -312,6 +317,11 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
     plan = AutoSendPlan(draft_id=draft.id, revision=draft.revision, content_hash=draft.content_hash, case_id=case.id,
                         product_id=case.product_id, user_id=person.id, mode=mode, due_at=at + DELAY)
     return Verdict(mode=mode, user_id=person.id, plan=plan)
+
+
+def already_written_to(s: Any, case_id: str) -> bool:
+    """The customer has had a message on this case, from Athena (an acknowledgment too) or a teammate."""
+    return s.scalar(select(Message.id).where(Message.case_id == case_id, Message.direction == "outbound").limit(1)) is not None
 
 
 def plan_auto_send(db: Database, draft: Draft | None, case: Case | None, *, config: Config, identity: IdentityProvider,

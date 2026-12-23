@@ -14,6 +14,8 @@
 - "Teach Athena" (features.slack_teach): a button under an answer proposes it as knowledge; a person verifies it.
 - Limits: ask_limit_per_hour per person and, with features.slack_ask_budget, ask_cost_per_day_usd from the ledger.
 - /athena inbox | approvals | case <id> | briefing | status | monitor | help, through commands.py, as the mapped reviewer.
+- `threads: false` posts every notice as a message of its own instead of in its case's thread: for a DM, where Slack
+  doesn't notify about a reply in a thread the person never wrote in.
 - `routes_only: true` makes a bot post only what its `routes:` send it, plus later notices on cases it already
   threaded (a watch channel for community posts and incidents, not every case).
 - Project channels (Slack): a product's `settings.slack_channel` takes its cases' notices to that channel. With
@@ -55,7 +57,7 @@ MAX_BODY = 2500  # draft text shown on a card; the console has the rest
 PROJECT_CHANNEL_KEYS = {"slack": "slack_channel"}
 # What a counts-only post says, by notice kind (dispatch.NOTICE_KINDS). Words only: no title, no customer text.
 COUNT_WORDS = {
-    "approval": "1 approval waiting", "sla_risk": "1 first reply running late", "stalled": "1 case gone quiet",
+    "approval": "1 approval waiting", "new_message": "1 customer wrote", "sla_risk": "1 first reply running late", "stalled": "1 case gone quiet",
     "delivery_failed": "1 send failed", "delivery_unknown": "1 send not confirmed", "dev_overdue": "1 engineering update overdue",
     "reminder": "1 reminder due", "agent_failed": "1 case Athena couldn't finish", "handoff": "1 handoff note",
     "ready_to_close": "1 case ready to close", "backup_failed": "1 backup failed",
@@ -340,6 +342,12 @@ class ChatBot(Connector):
         threaded), so a watch channel gets e.g. community posts and incidents, not every case's notices."""
         return bool(self.setting("routes_only", False))
 
+    @property
+    def flat(self) -> bool:
+        """`threads: false`: every notice is a message of its own. For a DM, where Slack doesn't notify about a reply in
+        a thread the person never wrote in."""
+        return self.setting("threads", True) is False
+
     def _threaded_here(self, case: dict[str, Any] | None) -> tuple[str, str] | None:
         """(channel, root id) of the case's thread when this bot already started one."""
         if not case or not case.get("id"):
@@ -365,13 +373,15 @@ class ChatBot(Connector):
         if case is not None and shared and self.shared_counts:
             await self.post(channel, self.markup(self.escape(self.count_line(case, kind))) + self._link(case.get("console_url")))
             return
-        thread = None
-        if case is not None:
+        thread, links = None, ""
+        if case is not None and self.flat:
+            links = self._link(case.get("console_url")) + self._ext(case.get("link"))
+        elif case is not None:
             channel, thread = await self.case_thread(case, channel)
         rows = [Row("", [Button("Close", CLOSE_ACTION, case["id"], style="primary")])] if kind in CLOSE_KINDS and case else None
         if draft is None and case and case.get("judgments"):  # features.jev_supervisor; an approval card has its own line
             text += f"\n{case['judgments']}"
-        await self.post(channel, self.markup(self.escape(private(text))), thread=thread, draft=draft, rows=rows)
+        await self.post(channel, self.markup(self.escape(private(text))) + links, thread=thread, draft=draft, rows=rows)
 
     async def case_thread(self, case: dict[str, Any], channel: str) -> tuple[str, str]:
         """The (channel, root id) of a case's thread in `channel`, posting its parent message the first time."""
