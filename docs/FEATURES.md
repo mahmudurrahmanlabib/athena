@@ -88,7 +88,7 @@ Athena is a single agent that plays every support role. It puts on whichever rol
 | L5 | deletion, credential rotation, destructive restores | With `features.pager`, Athena calls a person, who approves; without it, two different reviewers. Never the author. `policy.restricted_reviewers` overrides. Only Admins and Leads reduce the number |
 
 - **Enforced in code.** Levels are checked when a tool is called and again at delivery. No prompt can bypass them.
-- **Drafts with revisions.** Each draft carries a revision number, a content hash, a summary for the reviewer, evidence, and confidence. Editing creates a new revision.
+- **Drafts with revisions.** Each draft carries a revision number, a content hash, a summary for the reviewer, evidence, and confidence. The console, Slack, Mattermost and Telegram cards all show the confidence and the evidence. Editing creates a new revision.
 - **Approval binds to the exact bytes.** An approval names the revision and content hash. Stale or changed drafts can't be approved, and approvals expire after `approval_ttl_hours`.
 - **Reviewers.** Each reviewer has a `max_level`. A reviewer can approve each draft only once.
 - **Rejection sends work back.** The reviewer's note is added to the case and Athena reworks the draft on the next cycle.
@@ -426,7 +426,7 @@ Connectors add their own tools: FreeScout conversation reader, GitHub issue sear
 
 - *Inbox:* 7-day stats, open incidents, and cases. A dot marks cases Athena will work next.
 - *Case page:* summary, root cause, drafts with edit/approve/reject, engineering issues, full conversation, activity log, and "Ask Athena to look again".
-- *Approvals:* every pending draft with its reviewer summary and evidence.
+- *Approvals:* every pending draft with its confidence, reviewer summary, text and evidence (the first five, then the rest folded).
 - *Knowledge:* search, plus verify or reject proposals.
 - *Chat:* talk to Athena in the browser at `/chat` (see below).
 - Light and dark themes. Works on phones.

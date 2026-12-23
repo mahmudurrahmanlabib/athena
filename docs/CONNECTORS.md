@@ -320,7 +320,9 @@ The connector's name is the URL path: a connector named `slack` listens at `/web
 **What it does**
 
 - **A thread per case.** The first notice about a case posts a parent message (case id, severity, product, title, console link) in the channel. Approval requests, SLA and stall alerts, delivery failures and Athena's own notes for that case then go in its thread. The thread is stored in `case.meta["slack"]`.
-- **Approval cards** show the headline, case, reviewer note and the draft (truncated), with **Approve**, **Reject** and **Edit in console**.
+- **Approval cards** show the headline, case, confidence, reviewer note, the draft (truncated) and its evidence, with **Approve**, **Reject** and **Edit in console**.
+  - **Confidence** is the writer's own estimate; the card says so when the claim check lowered it.
+  - **Evidence** lists up to five items, checked ones first, then "and N more in the console". Email addresses, phone numbers and keys are hidden, mentions can't ping anyone, and a link always shows the site it opens. Mattermost and Telegram cards show the same. Telegram's **Edit in console** button needs a public `web.public_url`.
   - A button is only a request. The dispatcher checks the reviewer, their level, the revision and the content hash, as it does for the console.
   - **Reject** asks for a reason, and Athena reworks the draft from it.
   - After a decision, the card shows who decided and what happened. Errors such as a stale revision, a level that's too low, or a second click come back as a message only the clicker sees.

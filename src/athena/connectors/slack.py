@@ -111,12 +111,24 @@ class Slack(ChatBot):
     def markup(self, markdown: str) -> str:
         return mrkdwn(markdown)
 
+    def plain(self, text: str) -> str:
+        """Slack has no escape for its bold, strike and code marks, so they become look-alikes. An underscore inside a word
+        (kb_12ab, WP_DEBUG) means nothing to Slack and stays."""
+        text = text.replace("*", "∗").replace("~", "∼").replace("`", "'")
+        return self.escape(re.sub(r"(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])", "ˍ", text))
+
+    def web_link(self, url: str, words: str) -> str:
+        return f"<{self.escape(url)}|{self.plain(words)}>"
+
     def blocks(self, draft: dict[str, Any], outcome: str | None = None) -> list[dict[str, Any]]:
         summary, body = self.card_text(draft)
         blocks: list[dict[str, Any]] = [
             {"type": "section", "text": {"type": "mrkdwn", "text": summary[:2900]}},
             {"type": "section", "text": {"type": "mrkdwn", "text": body[:2900]}},
         ]
+        if found := self.evidence_block(draft, 2400):  # its own block, so long evidence can't cut the reply or the buttons
+            title, shown = found
+            blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"*{title}*\n{shown}", "verbatim": True}})
         if outcome:
             blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": outcome[:2900]}]})
             return blocks
