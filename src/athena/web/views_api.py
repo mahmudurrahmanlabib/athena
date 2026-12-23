@@ -372,10 +372,8 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
                                          ((checked or {}).get("warning") or "", bool((checked or {}).get("warning")))) if on],
             "verification": checked,
             "scheduled": scheduled,
-            # issue 178: closing the ticket and its tags, what the reviewer approves with the words
-            "ticket": (d.meta or {}).get("ticket") or {}, "ticket_line": ticket_changes.line(d.meta),
-            "ticket_editable": d.kind in ticket_changes.TAG_KINDS
-            and bool(getattr(athena.connectors.get(d.connector), "sets_ticket", False)),
+            # issue 178: closing the ticket and its tags, what the reviewer approves with the words; nothing when it's off
+            **ticket_changes.view(athena.connectors.get(d.connector), d.kind, d.meta),
         }
 
     # ----- knowledge -----------------------------------------------------------------------------------------------

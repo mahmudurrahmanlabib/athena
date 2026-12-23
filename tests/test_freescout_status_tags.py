@@ -628,10 +628,15 @@ def test_the_quick_add_form_checks_the_ticket_settings():
 
 
 def test_a_stored_ticket_change_athena_cant_read_never_fails_a_sent_reply(tmp_path, monkeypatch, fake):
-    athena = world(tmp_path, monkeypatch, fake, allow_tags_on_send=True)
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True, allow_tags_on_send=True)
     d = Delivery(draft_id="drf_x", kind="reply", body="x", idempotency_key="k", thread_ref="11", meta={"ticket": "garbage"})
-    asyncio.run(connector(athena).apply_tags(d))  # no raise
-    assert d.meta["ticket_tags_error"].startswith("AttributeError")
+    asyncio.run(connector(athena).apply_tags(d))  # no raise, and no change: there is nothing Athena can act on
+    assert "ticket_tags_error" not in d.meta and "ticket_tags" not in d.meta
+    # The whole send, through the dispatcher: sent once as a plain reply, and the unreadable change audited
+    draft = athena.dispatcher.create_draft(kind="reply", body="x", case_id=case_for(athena, "11").id, meta={"ticket": "garbage"})
+    approve(athena, draft)
+    assert athena.dispatcher.get(draft.id).status == "sent" and len(posts(fake)) == 1 and posts(fake)[-1]["status"] == "active"
+    assert [a.detail["draft_id"] for a in audits(athena, "dispatch.ticket_unreadable")] == [draft.id]
 
 
 def test_a_tag_error_is_stored_without_a_known_secret(tmp_path, monkeypatch, fake):
@@ -716,8 +721,10 @@ async def test_the_slack_telegram_and_approvals_cards_show_the_ticket_change(tmp
     from athena.connectors.slack import Slack
 
     athena = await asyncio.to_thread(world, tmp_path, monkeypatch, fake, allow_close_on_send=True, allow_tags_on_send=True)
-    out = await athena.toolbox.call("draft_reply", {"case_id": case_for(athena, "11").id, "body": "Fixed.", "close_ticket": True,
-                                                    "tags_add": ["flywp_waiting"]}, ASK)
+    case_id = case_for(athena, "11").id
+    marker = await asyncio.to_thread(read_marker, athena, case_id)  # a close is stored only with a record of what was read
+    out = await athena.toolbox.call("draft_reply", {"case_id": case_id, "body": "Fixed.", "close_ticket": True,
+                                                    "tags_add": ["flywp_waiting"], "read_marker": marker}, ASK)
     assert not out.is_error
     card = athena.dispatcher.describe(last_draft(athena))
     said = "Closes the ticket after sending · Tags: + flywp_waiting"
@@ -1496,6 +1503,16 @@ def stays_open(athena, fake, d, reason: str) -> None:
     assert [a.detail["reason"] for a in audits(athena, "dispatch.close_skipped")] == [reason]
 
 
+def never_closes(athena, fake, d) -> None:
+    """A close asked for without a record of what was read is never stored: the draft says why, the send leaves the
+    ticket open and has no close to skip."""
+    assert not (d.meta.get("ticket") or {}).get("close") and ticket_changes.SEEN not in d.meta
+    assert any(n.startswith("Will not close the ticket: ") for n in d.meta.get("ticket_notes") or []), d.meta
+    approve(athena, d)
+    assert posts(fake)[-1]["status"] == "active" and fake.convs[11]["status"] != "closed"
+    assert audits(athena, "dispatch.close_skipped") == []
+
+
 def marker_in(content: str) -> str | None:
     return json.loads(content).get("read_marker")
 
@@ -1573,8 +1590,7 @@ def test_a_chat_over_two_turns_closes_only_with_the_first_turns_read_marker(tmp_
     chat_turns(athena, monkeypatch, [second])
     d = last_draft(athena)
     if marker == "left out":  # a new turn is a new run: nothing says what it was shown
-        assert ticket_changes.SEEN not in d.meta
-        stays_open(athena, fake, d, NO_RECORD)
+        never_closes(athena, fake, d)
     elif meanwhile:
         stays_open(athena, fake, d, UNSEEN)
     else:
@@ -1612,8 +1628,8 @@ def test_an_mcp_client_closes_only_with_the_read_marker_of_its_get_case(tmp_path
     text = call("draft_reply", {"case_id": case_id, **CLOSING, **({"read_marker": given} if marker == "passed back" and given else {})})
     d = last_draft(athena)
     if marker == "left out":
-        assert "won't close the ticket" in text and ticket_changes.SEEN not in d.meta
-        stays_open(athena, fake, d, NO_RECORD)
+        assert "Will not close the ticket" in text
+        never_closes(athena, fake, d)
     elif meanwhile:
         stays_open(athena, fake, d, UNSEEN)
     else:
@@ -1658,18 +1674,17 @@ def test_a_read_marker_that_isnt_this_cases_gives_no_record(tmp_path, monkeypatc
     athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
     case_for(athena, "11")
     with athena.db.session() as s:
-        other = Case(org_id=athena.config.organization_id, title="Another one", kind="customer", status="new")
+        other = Case(org_id=athena.config.organization_id, title="Another one", kind="customer", status="new",
+                         connector=case_for(athena, "11").connector)
         s.add(other)
         s.commit()
         other_id = other.id
     marker = {"another case": read_marker(athena, other_id), "unknown": "rm_" + "a" * 24, "malformed": "rm_bad marker!"}[bad]
     assert marker
     out = draft_reply(athena, close_ticket=True, read_marker=marker)
-    assert not out.is_error and "won't close the ticket" in out.content
+    assert not out.is_error and "Will not close the ticket" in out.content
     assert ("another case" in out.content) == (bad == "another case")
-    d = last_draft(athena)
-    assert ticket_changes.SEEN not in d.meta
-    stays_open(athena, fake, d, NO_RECORD)
+    never_closes(athena, fake, last_draft(athena))
 
 
 def long_ticket(athena, fake, count: int = 40) -> None:
@@ -1734,7 +1749,7 @@ def test_an_answer_cut_before_its_newest_message_gives_no_marker(tmp_path, monke
     out = asyncio.run(athena.toolbox.call("get_case", {"case_id": case_id}, run))
     assert "[truncated" in out.content
     assert not asyncio.run(athena.toolbox.call("draft_reply", {"case_id": case_id, **CLOSING}, run)).is_error
-    stays_open(athena, fake, last_draft(athena), NO_RECORD)  # nor anything in the run's own record
+    never_closes(athena, fake, last_draft(athena))  # nor anything in the run's own record
     assert '"read_marker"' not in out.content
 
 

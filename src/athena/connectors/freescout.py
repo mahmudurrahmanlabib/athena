@@ -91,6 +91,10 @@ def may_have_landed(e: BaseException) -> bool:
     return not isinstance(e, NEVER_LEFT)
 
 
+class NotTheConversation(ValueError):
+    """FreeScout answered a read for a close with something other than the conversation, in words for the record."""
+
+
 def failure(e: BaseException) -> str:
     """An error in a word or two for a record: the HTTP status, or the error's type."""
     return f"HTTP {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else type(e).__name__
@@ -794,6 +798,25 @@ class FreeScout(Connector):
         r.raise_for_status()
         return r.json()
 
+    async def close_read(self, thread_ref: str) -> dict[str, Any] | None:
+        """The conversation with its threads, read right before a reply closes it; None if FreeScout no longer has it.
+        Anything but this very conversation with a list of its threads raises (a redirect, another id, no threads), so
+        the close is skipped: an empty answer would otherwise read as "nobody wrote since"."""
+        r = await self.http.get(f"{self.base}/api/conversations/{quote(str(thread_ref), safe='')}", params={"embed": "threads"},
+                                headers=self.headers, follow_redirects=False, timeout=10)
+        if r.status_code in (404, 410):
+            return None
+        if r.is_redirect:
+            raise NotTheConversation(f"FreeScout answered with a redirect, HTTP {r.status_code}")
+        r.raise_for_status()
+        conv = r.json()
+        if not isinstance(conv, dict) or str(conv.get("id")) != str(thread_ref):
+            raise NotTheConversation("FreeScout's answer wasn't this conversation")
+        embedded = conv.get("_embedded")
+        if not isinstance(embedded, dict) or not isinstance(embedded.get("threads"), list):
+            raise NotTheConversation("FreeScout's answer had no list of the conversation's messages")
+        return conv
+
     async def live_state(self, thread_ref: str) -> dict[str, Any]:
         """Read only, for a check of a waiting draft (recheck.py). An error is raised, never taken as "gone"."""
         conv = await self.live(thread_ref)
@@ -1009,13 +1032,13 @@ class FreeScout(Connector):
         An acknowledgment or holding reply: active, the team still owes an answer. A reply, follow-up or resolution:
         closed when its draft asks to close the ticket and `allow_close_on_send` is on, else setting
         `status_after_reply` (`active`, the default, or `pending`). Anything else: active, as before."""
-        from ..ticket_changes import CLOSE_KINDS, close_allowed
+        from ..ticket_changes import CLOSE_KINDS, close_allowed, stored
 
         if d.kind == "info_request":
             return "pending"
         if d.kind not in CLOSE_KINDS:
             return "active"
-        if (d.meta.get("ticket") or {}).get("close"):
+        if stored(d.meta).get("close"):
             if close_allowed(self):
                 return "closed"
             self.skip_close(d, "closing on send was turned off for this connection after the draft was approved")
@@ -1049,7 +1072,8 @@ class FreeScout(Connector):
             try:
                 why = await self.unread_before_close(str(d.thread_ref), {str(x) for x in seen})
             except Exception as e:  # noqa: BLE001 - can't tell, so don't close
-                why = f"Athena couldn't read the ticket in FreeScout before closing it ({type(e).__name__})"
+                said = str(e) if isinstance(e, NotTheConversation) else failure(e)
+                why = f"Athena couldn't read the ticket in FreeScout before closing it ({said})"
         if why:
             self.skip_close(d, why)
             return self.open_status()
@@ -1120,13 +1144,13 @@ class FreeScout(Connector):
         (`ticket_tags_error`) and never fails or repeats the send. What changed goes in `ticket_tags`, and the lists read
         and written in `ticket_tags_read` / `ticket_tags_written`. The whole step has TAG_STEP_SECONDS."""
         from ..redact import forget_known
-        from ..ticket_changes import TAG_KINDS, known, prefixes, tags_allowed
+        from ..ticket_changes import TAG_KINDS, known, prefixes, stored, tags_allowed
 
         before: list[str] | None = None
         added: list[str] = []
         removed: list[str] = []
         try:  # inside: a stored change Athena can't read must not be taken for a failed send
-            ticket = d.meta.get("ticket") or {}
+            ticket = stored(d.meta)
             add, remove = list(ticket.get("tags_add") or []), list(ticket.get("tags_remove") or [])
             if (not add and not remove) or d.kind not in TAG_KINDS:
                 return
@@ -1159,7 +1183,7 @@ class FreeScout(Connector):
             elif isinstance(e, TimeoutError):  # the step's own limit, before anything was written
                 d.meta["ticket_tags_error"] = f"TimeoutError: the tag step took longer than {TAG_STEP_SECONDS} s"
             else:
-                d.meta["ticket_tags_error"] = forget_known(f"{failure(e)}: {str(e)[:300]}")
+                d.meta["ticket_tags_error"] = f"{failure(e)}: {forget_known(str(e))[:300]}"  # redacted whole, then cut
 
     async def tags_after_put_error(self, d: Delivery, before: list[str], added: list[str], removed: list[str],
                                    e: BaseException) -> None:
@@ -1169,7 +1193,7 @@ class FreeScout(Connector):
         from ..redact import forget_known
 
         what = failure(e)
-        said = what if isinstance(e, httpx.HTTPStatusError) or not str(e) else f"{what}: {str(e)[:300]}"
+        said = what if isinstance(e, httpx.HTTPStatusError) or not str(e) else f"{what}: {forget_known(str(e))[:300]}"
         try:
             now_on = {t.lower() for t in await self.conversation_tags(str(d.thread_ref), timeout=10)}
         except Exception as again:  # noqa: BLE001
@@ -1207,7 +1231,7 @@ class FreeScout(Connector):
         whose thread isn't among those the draft's writer had read (`seen`)? Says which, or None. Read live, because the
         poll can be minutes behind; a failed read raises. Athena's own replies on the conversation are neither. No clock
         is compared: a thread is read or it isn't."""
-        conv = await self.read_conversation(thread_ref)
+        conv = await self.close_read(thread_ref)
         if conv is None:
             return "the conversation is gone from FreeScout"
         return unread_reason(rest_turns(conv, own_threads(self.ctx.db, self.name, thread_ref)), seen)
@@ -1391,13 +1415,13 @@ class FreeScoutMcp(Connector):
         module (a message its writer hadn't read, a draft that doesn't say what it was written from, or a look that
         fails, sends it without the close). send_reply sets the status with the reply, in one step: there is no second
         call to fail or to repeat."""
-        from ..ticket_changes import CLOSE_KINDS, SEEN, close_allowed
+        from ..ticket_changes import CLOSE_KINDS, SEEN, close_allowed, stored
 
         if d.kind == "info_request":
             return "pending"
         if d.kind not in CLOSE_KINDS:
             return None
-        if not (d.meta.get("ticket") or {}).get("close"):
+        if not stored(d.meta).get("close"):
             return self.open_status()
         if not close_allowed(self):
             FreeScout.skip_close(d, "closing on send was turned off for this connection after the draft was approved")
@@ -1427,7 +1451,9 @@ class FreeScoutMcp(Connector):
     def saved_unchanged(d: Delivery) -> None:
         """A reply saved as a FreeScout draft carries out none of its ticket change: the draft's close is recorded as
         skipped, the tags are dropped from this delivery (so no tag step runs), and the timeline says why."""
-        ticket = d.meta.get("ticket") or {}
+        from ..ticket_changes import stored
+
+        ticket = stored(d.meta)
         if not (ticket.get("close") or ticket.get("tags_add") or ticket.get("tags_remove")):
             return
         why = "the reply was saved as a FreeScout draft, not sent, so the ticket's status and tags were left as they are"
@@ -1466,13 +1492,13 @@ class FreeScoutMcp(Connector):
         so nothing else on the ticket can be lost. Never raises an Exception: a failure is recorded
         (`ticket_tags_error`, and `ticket_tags_unsure` when a call may have changed the ticket) and never fails or
         repeats the send. The ticket's tags before and after go in `ticket_tags_read` / `ticket_tags_written`."""
-        from ..ticket_changes import TAG_KINDS, known, prefixes, tags_allowed
+        from ..ticket_changes import TAG_KINDS, known, prefixes, stored, tags_allowed
 
         added: list[str] = []
         removed: list[str] = []
         calling = False  # a call that may change the ticket is under way
         try:
-            ticket = d.meta.get("ticket") or {}
+            ticket = stored(d.meta)
             add, remove = list(ticket.get("tags_add") or []), list(ticket.get("tags_remove") or [])
             if (not add and not remove) or d.kind not in TAG_KINDS:
                 return

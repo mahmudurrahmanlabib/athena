@@ -495,9 +495,10 @@ class TeamDesk:
                                .order_by(Draft.created_at).limit(MAX_QUESTS)):
                 out.append(Quest(f"approval:{d.id}", "approval", f"Approve or reject {d.kind} {d.id} r{d.revision}"
                                  + (f" on {d.case_id}" if d.case_id else "")
-                                 # issue 178: the quest's Approve button sends the ticket change too
                                  + (f". Ticket: {said}" if (said := ticket_changes.line(d.meta)) else ""), d.id, f"{base}/drafts/{d.id}",
-                                 f"{d.revision}:{d.content_hash[:16]}"))
+                                 # issue 178: a ticket change is approved where it is shown in full, never from a briefing
+                                 # line a chat may cut, so such a quest has no Approve
+                                 None if ticket_changes.change_line(d.meta) else f"{d.revision}:{d.content_hash[:16]}"))
             mine = self._mine(who)
             near = at - timedelta(minutes=policy.first_response_minutes / 2)
             for c in s.scalars(scope.filter_cases(select(Case).where(Case.org_id == org, Case.kind == "customer", Case.status.in_(OPEN_STATUSES),
@@ -562,6 +563,13 @@ class TeamDesk:
             await self._say(bot, channel, "That quest isn't yours.")
             return
         if verb == "approve" and q.kind == "approval":
+            with self.db.session() as s:
+                d = s.get(Draft, q.ref)
+                changes = ticket_changes.change_line(d.meta) if d is not None else None
+            if changes:  # an Approve from an older briefing, or one typed by hand: the change is read on the draft itself
+                await self._say(bot, channel, "This draft changes the ticket, so it is approved where the change is shown in "
+                                f"full: {self.config.web.public_url.rstrip('/')}/drafts/{q.ref}")
+                return
             rev, _, shown = pinned.partition(":")
             done, outcome = await bot.decision(user, "approve", q.ref, int(rev) if rev.isdigit() else 0, content_hash=shown)
             if done:

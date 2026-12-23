@@ -43,13 +43,14 @@
   {% else %}
   <form method="post" action="/ui/drafts/{{ d.id }}/edit">
     <textarea name="body">{{ d.body }}</textarea>
-    {% if d.kind in ticket_kinds and sets_ticket(d.connector) %}{% set t = (d.meta or {}).get('ticket') or {} %}
+    {% set tv = ticket_view(d) %}
+    {% if tv.ticket_editable %}{% set t = tv.ticket %}
     {# issue 178: changing these makes a new revision too; the helpdesk's tag list is checked when it is saved #}
     <input type="hidden" name="ticket_form" value="1">
     <div class="actions fx-ticket-edit">
-      {% if d.kind in close_kinds %}<label><input type="checkbox" name="close_ticket" value="1"{% if t.close %} checked{% endif %}> Close the ticket after sending</label>{% endif %}
-      <input type="text" name="tags_add" value="{{ (t.tags_add or [])|join(', ') }}" placeholder="Tags to add, comma separated">
-      <input type="text" name="tags_remove" value="{{ (t.tags_remove or [])|join(', ') }}" placeholder="Tags to remove">
+      {% if tv.ticket_close_editable %}<label><input type="checkbox" name="close_ticket" value="1"{% if t.close %} checked{% endif %}> Close the ticket after sending</label>{% endif %}
+      {% if tv.ticket_tags_editable %}<input type="text" name="tags_add" value="{{ (t.tags_add or [])|join(', ') }}" placeholder="Tags to add, comma separated">
+      <input type="text" name="tags_remove" value="{{ (t.tags_remove or [])|join(', ') }}" placeholder="Tags to remove">{% endif %}
     </div>
     {% endif %}
     <input type="hidden" name="token" value="{{ csrf }}">

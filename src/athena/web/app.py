@@ -96,8 +96,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         {"confidence": d.confidence, "evidence": d.evidence, "verification": verification.view(d)})
     templates.env.filters["verification_view"] = verification.view  # the claim check of a draft's revision, if one ran
     templates.env.filters["ticket_line"] = ticket_changes.line  # issue 178: what a reply does to its helpdesk ticket
-    templates.env.globals["sets_ticket"] = lambda name: bool(getattr(athena.connectors.get(name), "sets_ticket", False))
-    templates.env.globals["ticket_kinds"], templates.env.globals["close_kinds"] = ticket_changes.TAG_KINDS, ticket_changes.CLOSE_KINDS
+    # The ticket controls a reviewer gets on a draft: only what its connection allows (the same rule as the chat app's card)
+    templates.env.globals["ticket_view"] = lambda d: ticket_changes.view(athena.connectors.get(d.connector), d.kind, d.meta)
 
     @app.middleware("http")
     async def _revalidate_static(request: Request, call_next: Any) -> Response:

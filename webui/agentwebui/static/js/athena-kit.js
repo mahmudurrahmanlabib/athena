@@ -386,6 +386,8 @@ function HandedOver({ from }) {
 // A draft's ticket change (issue 178) as the edit form holds it: tags as one comma-separated line each.
 const ticketFields = (d) => ({ close: !!d?.ticket?.close, add: (d?.ticket?.tags_add || []).join(', '), remove: (d?.ticket?.tags_remove || []).join(', ') });
 const tagList = (text) => text.split(',').map((t) => t.trim()).filter(Boolean);
+// A newer answer about the draft replaces its ticket keys whole: a draft whose connection turned the setting off has none.
+const freshTicket = (old, next) => ({ ...Object.fromEntries(Object.entries(old).filter(([k]) => !k.startsWith('ticket'))), ...next });
 
 export function DraftCard({ draft, onChanged, withCase = true, head = true }) {
   const [shown, setShown] = useState(draft); // approving binds to the revision and hash on screen
@@ -401,7 +403,7 @@ export function DraftCard({ draft, onChanged, withCase = true, head = true }) {
   const root = useRef(null);
   useEffect(() => { if (mode) root.current?.querySelector(mode === 'edit' ? 'textarea' : 'input')?.focus(); }, [mode]);
   useEffect(() => {
-    if (draft.revision === shown.revision && draft.content_hash === shown.content_hash) { setShown((x) => ({ ...x, ...draft })); return; }
+    if (draft.revision === shown.revision && draft.content_hash === shown.content_hash) { setShown((x) => freshTicket(x, draft)); return; }
     setShown(draft);
     setChanged(true); // someone else changed it: say so, so an approval never lands on text nobody read
     if (mode !== 'edit') { setBody(draft.body || ''); setSubject(draft.subject || ''); setTicket(ticketFields(draft)); }
@@ -427,12 +429,13 @@ export function DraftCard({ draft, onChanged, withCase = true, head = true }) {
     toast(`Rejected the draft for “${title}”.`);
     onChanged?.();
   });
-  const ticketPayload = shown.ticket_editable ? {
-    close_ticket: shown.kind !== 'info_request' && ticket.close,
-    tags_add: tagList(ticket.add), tags_remove: tagList(ticket.remove),
-  } : {};
+  // Only the controls the card showed: the server says which (closing needs the setting and a record of what was read)
+  const ticketPayload = {
+    ...(shown.ticket_close_editable ? { close_ticket: ticket.close } : {}),
+    ...(shown.ticket_tags_editable ? { tags_add: tagList(ticket.add), tags_remove: tagList(ticket.remove) } : {}),
+  };
   const save = () => act('edit', { ...(hasSubject ? { body, subject } : { body }), ...ticketPayload }, (next) => {
-    setShown({ ...shown, ...next });
+    setShown(freshTicket(shown, next));
     setChanged(false);
     setMode(null);
     setBody(next.body || '');
@@ -478,13 +481,13 @@ export function DraftCard({ draft, onChanged, withCase = true, head = true }) {
           <textarea id=${`${id}-body`} class="inp ath-area" rows="10" value=${body} onInput=${(e) => setBody(e.target.value)}></textarea>
           <small>Saving makes r${shown.revision + 1}. Nothing is sent until that revision is approved.</small></div>
         ${shown.ticket_editable && html`<div class="f">
-          ${shown.kind !== 'info_request' && html`<label class="ath-line"><input type="checkbox" checked=${ticket.close}
+          ${shown.ticket_close_editable && html`<label class="ath-line"><input type="checkbox" checked=${ticket.close}
             onChange=${(e) => setTicket({ ...ticket, close: e.target.checked })} /> Close the ticket after sending</label>`}
-          <label for=${`${id}-tags-add`}>Tags to add</label>
+          ${shown.ticket_tags_editable && html`<label for=${`${id}-tags-add`}>Tags to add</label>
           <input id=${`${id}-tags-add`} class="inp" placeholder="Existing helpdesk tags, comma separated" value=${ticket.add}
             onInput=${(e) => setTicket({ ...ticket, add: e.target.value })} />
           <label for=${`${id}-tags-remove`}>Tags to remove</label>
-          <input id=${`${id}-tags-remove`} class="inp" value=${ticket.remove} onInput=${(e) => setTicket({ ...ticket, remove: e.target.value })} />
+          <input id=${`${id}-tags-remove`} class="inp" value=${ticket.remove} onInput=${(e) => setTicket({ ...ticket, remove: e.target.value })} />`}
         </div>`}
       </div>`
       : html`<div class="ath-draft-body">

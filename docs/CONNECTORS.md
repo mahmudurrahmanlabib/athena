@@ -167,7 +167,15 @@ sees a pending draft shows the change first, as one line ("Closes the ticket aft
 the console, the chat app, Slack, Mattermost, Telegram and Discord cards (above the reviewer note, so a long note never cuts it
 off; a card that still can't show the whole line has no Approve button and sends the reviewer to the console), `/approvals`, the terminal's approve menu, Hello Athena's approval tasks, and over MCP `my_queue` and `get_case`
 (`ticket` and `ticket_line` on each draft). The change is part of the revision's content hash: a reviewer who changes
-the words, the close or the tags makes a new revision, and an approval of an older one sends nothing.
+the words, the close or the tags makes a new revision, and an approval of an older one sends nothing. A Hello Athena
+task for a draft that changes the ticket has no Approve button (Open, Snooze and Done only), and an Approve from an
+older briefing is refused: such a draft is approved where the change is shown in full.
+
+The console and chat app drafts offer the "close" box only where closing on send is on and the draft has a record of
+what it was written from (below), and the tag boxes only where changing tags is on. A change already on a draft stays
+editable after its setting is turned off, so a reviewer can take it out. With both settings off, a draft card and the
+approvals list are exactly as before issue 178. A change on a draft Athena can't read (a row edited by hand) counts as
+no change: the reply is sent plain and the audit log has `dispatch.ticket_unreadable`.
 
 - `status_after_reply: active` (default) or `pending`: the status a reply, follow-up or resolution leaves the ticket in.
   A question to the customer (`info_request`) always leaves it `pending`; an acknowledgment always `active`.
@@ -190,10 +198,11 @@ the words, the close or the tags makes a new revision, and an approval of an old
   - **A chat turn** (the chat app, Slack, Mattermost, the terminal, a model that runs outside Athena such as Claude
     Code or Codex): every `get_case` the turn makes, for any of its tool calls. A new turn is a new run and starts
     with no record.
-  - **Agents and MCP callers** (remote MCP, `athena mcp-serve`, or a later chat turn): `get_case` returns a
-    `read_marker`; pass it to `draft_reply` or `draft_resolution` as `read_marker`. Athena keeps what that answer
-    showed for 7 days. A marker for another case, an unknown or expired one, or one Athena never gave writes the draft
-    without a record, and the tool's answer says the ticket won't close when it is sent.
+  - **Agents and MCP callers** (remote MCP, `athena mcp-serve`, or a later chat turn): where the case's connection
+    has `allow_close_on_send` on, `get_case` returns a `read_marker`; pass it to `draft_reply` or `draft_resolution` as
+    `read_marker`. Elsewhere `get_case` answers as before and stores nothing. Athena keeps what that answer showed for
+    7 days (the supervisor clears older ones), and only the newest 20 markers of a case and 200 of a person. A marker
+    for another case, an unknown or expired one, or one Athena never gave gives no record.
   - A tool answer longer than 20,000 characters is cut. Of the 30 messages a `get_case` answer shows, only those
     wholly inside the cut answer count as read; when even the newest is cut, the answer has no `read_marker` and the
     run records nothing.
@@ -204,6 +213,10 @@ the words, the close or the tags makes a new revision, and an approval of an old
   - A draft with no record never closes the ticket: one written before Athena kept records, or by something that
     doesn't read the case (a scheduled or release follow-up, an answer from the knowledge base, an investigation's
     findings).
+  - `draft_reply` asked to close without a record stores no close: the draft and the tool's answer say "Will not close
+    the ticket:" and why ("Athena has no record of which messages this reply was written from", or what was wrong
+    with the `read_marker`). A reviewer can't tick "close" on such a draft either: the box isn't offered, and the
+    request is refused with the same reason.
 
   Right before a send that would close, Athena reads the conversation in FreeScout. The reply goes out with the usual
   status instead, the ticket staying open, when:
@@ -213,7 +226,8 @@ the words, the close or the tags makes a new revision, and an approval of an old
     the ticket");
   - the draft has no record ("Athena doesn't know which messages this reply was written from");
   - the conversation is gone ("the conversation is gone from FreeScout"), or can't be read ("Athena couldn't read the
-    ticket in FreeScout before closing it"): never a close on a guess;
+    ticket in FreeScout before closing it"): an error, no answer within 10 seconds, a redirect (never followed), or an
+    answer that isn't this conversation with a list of its messages. Never a close on a guess;
   - closing on send was turned off after the draft was approved.
 
   Athena's own replies and internal notes don't count, and no clock is compared, so a quick draft that read everything

@@ -28,6 +28,11 @@ MARKERS = "read_marker"  # kv namespace: marker -> {case_id, seen, at}
 MARKER_PREFIX = "rm_"
 MARKER_SHAPE = re.compile(r"rm_[A-Za-z0-9_-]{16,40}")
 MARKER_DAYS = 7  # long enough for a chat that picks a case up again the next day; get_case gives a new one any time
+# A chat or an MCP client that calls get_case in a loop keeps only its newest markers: each one is a row in the kv table.
+MARKERS_PER_CASE = 20
+MARKERS_PER_PERSON = 200
+NO_RECORD = "Athena has no record of which messages this reply was written from"
+WONT_CLOSE = "Will not close the ticket: "
 CLOSE_KINDS = ("reply", "followup", "resolution")  # the kinds whose send may close the ticket (FreeScout.status_after)
 TAG_KINDS = ("reply", "info_request", "followup", "resolution")  # the kinds whose send changes tags (FreeScout.apply_tags)
 MAX_TAGS = 10  # per list: more is not a reply's job, and every name has to fit on a chat card next to Approve
@@ -96,11 +101,33 @@ def _on(conn: Any, name: str) -> bool:
     return value is True or str(value).strip().lower() in ("true", "yes", "on", "1")
 
 
+def stored(meta: dict[str, Any] | None) -> dict[str, Any]:
+    """The ticket change a draft carries, as Athena can act on it. Anything it can't read (a row edited by hand, a
+    shape from another version) counts as no change at all, so reading it never fails a card or a send; `_execute`
+    logs and audits it (`unreadable`). Every reader of `meta["ticket"]` goes through here."""
+    raw = meta.get(KEY) if isinstance(meta, dict) else None
+    return dict(raw) if raw and _readable(raw) else {}
+
+
+def unreadable(meta: dict[str, Any] | None) -> bool:
+    """The draft holds a ticket change Athena can't read, so it does nothing with it."""
+    raw = meta.get(KEY) if isinstance(meta, dict) else None
+    return bool(raw) and not _readable(raw)
+
+
+def _readable(raw: Any) -> bool:
+    if not isinstance(raw, dict) or set(raw) - {"close", "tags_add", "tags_remove"}:
+        return False
+    if "close" in raw and not isinstance(raw["close"], bool):
+        return False
+    return all(isinstance(raw.get(k, []), list) and all(isinstance(t, str) for t in raw.get(k, [])) for k in ("tags_add", "tags_remove"))
+
+
 def change_line(meta: dict[str, Any] | None) -> str | None:
     """The ticket change a draft carries (a close, tags added or removed) in words, or None when it changes nothing.
     Such a draft always waits for a person, whatever the policy says (dispatch.submit, autosend): one rule, used by both.
     The connection's own `status_after_reply` isn't a change a draft carries."""
-    ticket = (meta or {}).get(KEY) or {}
+    ticket = stored(meta)
     if not any(ticket.get(k) for k in ("close", "tags_add", "tags_remove")):
         return None
     return line({KEY: ticket})
@@ -119,18 +146,37 @@ def run_read(extra: dict[str, Any], case_id: str) -> list[str] | None:
     return sorted(seen) if seen is not None else None
 
 
-def new_marker(db: Any, case_id: str, seen: list[str]) -> str:
+def new_marker(db: Any, case_id: str, seen: list[str], who: str) -> str:
     """A read marker for one get_case answer: the server keeps which threads that answer held, under a random name the
-    caller hands back with draft_reply or draft_resolution. Markers older than MARKER_DAYS are dropped here."""
-    from sqlalchemy import delete
+    caller hands back with draft_reply or draft_resolution. Only the newest MARKERS_PER_CASE of a case and
+    MARKERS_PER_PERSON of one person are kept; the supervisor drops the ones older than MARKER_DAYS (`expire_markers`)."""
+    from sqlalchemy import delete, select
 
     from .db import KV, now
 
     marker = MARKER_PREFIX + secrets.token_urlsafe(18)
-    db.kv_set(MARKERS, marker, {"case_id": case_id, "seen": sorted(set(seen)), "at": now().isoformat()})
+    db.kv_set(MARKERS, marker, {"case_id": case_id, "seen": sorted(set(seen)), "at": now().isoformat(), "by": who})
     with db.session() as s:
-        s.execute(delete(KV).where(KV.namespace == MARKERS, KV.updated_at < now() - timedelta(days=MARKER_DAYS)))
+        rows = s.execute(select(KV.key, KV.value, KV.updated_at).where(KV.namespace == MARKERS)).all()
+        rows.sort(key=lambda r: (r.updated_at, str((r.value or {}).get("at") if isinstance(r.value, dict) else "")), reverse=True)
+        drop: set[str] = set()
+        for field, value, cap in (("case_id", case_id, MARKERS_PER_CASE), ("by", who, MARKERS_PER_PERSON)):
+            mine = [r.key for r in rows if isinstance(r.value, dict) and r.value.get(field) == value]
+            drop.update(mine[cap:])
+        drop.discard(marker)  # the one this answer hands out stays, even with the caps set to nothing
+        if drop:
+            s.execute(delete(KV).where(KV.namespace == MARKERS, KV.key.in_(drop)))
     return marker
+
+
+def expire_markers(db: Any) -> int:
+    """Drop read markers older than MARKER_DAYS; a draft handed one of them gets no close. Run by the supervisor tick."""
+    from sqlalchemy import delete
+
+    from .db import KV, now
+
+    with db.session() as s:
+        return s.execute(delete(KV).where(KV.namespace == MARKERS, KV.updated_at < now() - timedelta(days=MARKER_DAYS))).rowcount or 0
 
 
 def marker_read(db: Any, marker: Any, case_id: str) -> tuple[list[str] | None, str | None]:
@@ -138,22 +184,21 @@ def marker_read(db: Any, marker: Any, case_id: str) -> tuple[list[str] | None, s
     from .db import now
 
     if not isinstance(marker, str) or not MARKER_SHAPE.fullmatch(marker):
-        return None, "that read_marker isn't one get_case gave, so this reply won't close the ticket when it is sent"
+        return None, "that read_marker isn't one get_case gave"
     kept = db.kv_get(MARKERS, marker)
     try:
         fresh = isinstance(kept, dict) and datetime.fromisoformat(str(kept.get("at"))) >= now() - timedelta(days=MARKER_DAYS)
     except ValueError:
         fresh = False
     if not fresh:
-        return None, (f"that read_marker is unknown or more than {MARKER_DAYS} days old, so this reply won't close the ticket "
-                      "when it is sent; read the case again with get_case and pass its read_marker")
+        return None, f"that read_marker is unknown or more than {MARKER_DAYS} days old"
     if kept.get("case_id") != case_id:
-        return None, "that read_marker is for another case, so this reply won't close the ticket when it is sent"
+        return None, "that read_marker is for another case"
     return [str(x) for x in kept.get("seen") or []], None
 
 
 def asks_tags(meta: dict[str, Any] | None) -> bool:
-    ticket = (meta or {}).get(KEY) or {}
+    ticket = stored(meta)
     return bool(ticket.get("tags_add") or ticket.get("tags_remove"))
 
 
@@ -247,7 +292,8 @@ def known(asked: list[str], existing: list[str], allowed: list[str]) -> list[str
 
 def line(meta: dict[str, Any] | None) -> str:
     """The ticket change in one line for a draft card, with any notes, or "" when there is nothing to say."""
-    ticket, notes = (meta or {}).get(KEY) or {}, (meta or {}).get(NOTES) or []
+    ticket, notes = stored(meta), meta.get(NOTES) if isinstance(meta, dict) else None
+    notes = [n for n in notes if isinstance(n, str) and n] if isinstance(notes, list) else []
     parts = []
     if ticket.get("close"):
         parts.append("Closes the ticket after sending")
@@ -260,9 +306,26 @@ def line(meta: dict[str, Any] | None) -> str:
 def shown(meta: dict[str, Any] | None) -> dict[str, Any]:
     """The ticket change for a surface that lists a draft for approval: the stored change and its line, or nothing
     when the draft changes nothing, so a draft without one reads as it always has."""
-    ticket = (meta or {}).get(KEY) or {}
+    ticket = stored(meta)
     said = line(meta)
     return {"ticket": ticket, "ticket_line": said} if ticket or said else {}
+
+
+def view(conn: Any, kind: str, meta: dict[str, Any] | None) -> dict[str, Any]:
+    """`shown`, plus which controls a reviewer gets: the close box only where closing is on and the draft has a record
+    of what it was written from (a close without one is refused, `revise`), the tag boxes only where tags are on. A
+    change already stored stays editable after its setting is turned off, so a reviewer can take it out. A draft with
+    nothing to show and nothing to edit gets no ticket keys at all, as before issue 178."""
+    ticket = stored(meta)
+    sets = conn is not None and bool(getattr(conn, "sets_ticket", False))
+    has_record = isinstance(meta, dict) and isinstance(meta.get(SEEN), list)
+    close = bool(ticket.get("close")) or (kind in CLOSE_KINDS and sets and close_allowed(conn) and has_record)
+    tags = bool(ticket.get("tags_add") or ticket.get("tags_remove")) or (kind in TAG_KINDS and sets and tags_allowed(conn))
+    said = line(meta)
+    if not ticket and not said and not close and not tags:
+        return {}
+    return {"ticket": ticket, "ticket_line": said,
+            "ticket_editable": close or tags, "ticket_close_editable": close, "ticket_tags_editable": tags}
 
 
 def sent(kind: str, meta: dict[str, Any]) -> tuple[dict[str, Any], str]:
@@ -312,7 +375,7 @@ def pending(kind: str, meta: dict[str, Any] | None) -> dict[str, Any]:
     is found by the supervisor from this and recorded as failed, so approved tags are never lost without a word."""
     if kind not in TAG_KINDS or not asks_tags(meta):
         return {}
-    ticket = (meta or {}).get(KEY) or {}
+    ticket = stored(meta)
     return {"tags_pending": {k: list(ticket.get(k) or []) for k in ("tags_add", "tags_remove") if ticket.get(k)}}
 
 
@@ -323,18 +386,27 @@ async def revise(conn: Any, kind: str, meta: dict[str, Any] | None, given: dict[
     names = {"close_ticket": "close", "tags_add": "tags_add", "tags_remove": "tags_remove"}
     if not any(k in given for k in names):
         return None
-    had = (meta or {}).get(KEY) or {}
+    had = stored(meta)
     old = clean(had.get("close"), had.get("tags_add"), had.get("tags_remove"))
     asked = dict(old)
-    for key, stored in names.items():
+    for key, field in names.items():
         if key in given:
-            asked[stored] = given[key]
+            asked[field] = given[key]
     new = clean(asked.get("close"), asked.get("tags_add"), asked.get("tags_remove"))
     if _same(new, old, ("close", "tags_add", "tags_remove")):
         return None
+    if new.get("close") and not old.get("close") and kind in CLOSE_KINDS and not isinstance((meta or {}).get(SEEN), list):
+        # The close on send checks the ticket against what the reply was written from; without that record it can't.
+        raise ValueError(WONT_CLOSE + NO_RECORD)
     if _same(new, old, ("tags_add", "tags_remove")):  # only the close changed: the tags were checked already
         ticket, notes = await check(conn, kind, {"close": new.get("close")}, strict=True)
-        return {**ticket, **{k: old[k] for k in ("tags_add", "tags_remove") if k in old}}, notes
+        if old.get("tags_add") or old.get("tags_remove"):
+            if tags_allowed(conn):
+                ticket.update({k: old[k] for k in ("tags_add", "tags_remove") if k in old})
+            else:  # turned off since they were checked: saving the draft now drops them, and says so
+                notes.append("changing tags on send is off for this connection (allow_tags_on_send), so this reply won't "
+                             "change the ticket's tags")
+        return ticket, notes
     return await check(conn, kind, new, strict=True)
 
 

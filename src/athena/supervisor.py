@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from . import closing, followups, routines
+from . import closing, followups, routines, ticket_changes
 from . import jev_supervisor as judged
 from .autosend import AutoSender
 from .db import Case, Customer, Database, DevIssue, Draft, Message, Outbound, ScheduledJob, now
@@ -135,6 +135,10 @@ class Supervisor:
                 stats["unrecorded_tags"] = lost
         except Exception:
             log.exception("checking for unrecorded tags failed")
+        try:  # issue 178: get_case read markers past MARKER_DAYS; a draft handed one gets no close anyway
+            ticket_changes.expire_markers(self.db)
+        except Exception:
+            log.exception("clearing old read markers failed")
         return stats
 
     async def _run_due_jobs(self, at: datetime) -> int:

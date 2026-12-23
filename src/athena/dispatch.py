@@ -340,16 +340,19 @@ class Dispatcher:
         about an edit (issue 178: checking a ticket change asks the helpdesk), so a person outside the draft's scope,
         or a draft past review, learns nothing more than "not found" or "only pending drafts"."""
         old = self.get(draft_id)
-        if old is None or old.status != "pending":
-            raise DispatchError("only pending drafts can be edited")
-        if old.kind == "no_reply":  # approving closes without sending, so an edited body would be lost
-            raise DispatchError("a proposal to close without a reply can't be edited; approve or reject it")
+        if old is None:
+            raise DispatchError("draft not found")
+        # Who may see the draft comes first: a status or a kind is already something about it.
         person = self.identity.get(editor)
         if not self.policy.is_reviewer(person):
             raise DispatchError(f"'{editor}' is not a reviewer")
         with self.db.session() as s:
             if self._out_of_scope(s, old, person):
                 raise DispatchError("draft not found")
+        if old.status != "pending":
+            raise DispatchError("only pending drafts can be edited")
+        if old.kind == "no_reply":  # approving closes without sending, so an edited body would be lost
+            raise DispatchError("a proposal to close without a reply can't be edited; approve or reject it")
         if str((old.action or {}).get("tool") or "").startswith("browser_"):  # the text says what will happen; it doesn't decide it
             raise DispatchError("a step in the browser can't be edited: the change wouldn't reach the page. Approve or reject it")
         return old
@@ -740,6 +743,9 @@ class Dispatcher:
                       **(ticket_changes.pending(kind, delivery.meta) if self._tag_step(connector_name) else {}))
         if skipped := delivery.meta.get("ticket_close_skipped"):  # issue 178: approved to close, but left open
             self.db.audit(self.org_id, actor, "dispatch.close_skipped", d.case_id, draft_id=draft_id, reason=str(skipped)[:500])
+        if ticket_changes.unreadable(d.meta):  # issue 178: sent as a plain reply; someone should know why nothing else happened
+            log.warning("draft %s holds a ticket change Athena can't read; it was sent without one", draft_id)
+            self.db.audit(self.org_id, actor, "dispatch.ticket_unreadable", d.case_id, draft_id=draft_id)
         if kind not in ("action", "no_reply"):
             await self._after_sent(connector_name, delivery, d.case_id, actor)
         for other in stale:  # after the send is recorded: a failure here must not undo it
@@ -833,7 +839,7 @@ class Dispatcher:
         try:
             await step(delivery)
         except Exception as e:  # noqa: BLE001 - apply_tags records its own failures; this is the one it didn't expect
-            delivery.meta["ticket_tags_error"] = forget_known(f"{type(e).__name__}: {str(e)[:300]}")
+            delivery.meta["ticket_tags_error"] = f"{type(e).__name__}: {forget_known(str(e))[:300]}"  # redacted whole, then cut
         except BaseException as e:  # cancelled or stopped mid-way: what was asked may or may not be on the ticket
             delivery.meta["ticket_tags_unsure"] = True
             delivery.meta["ticket_tags_error"] = f"the tag step was stopped ({type(e).__name__})"
@@ -961,9 +967,7 @@ class Dispatcher:
             "action": d.action, "console_url": f"{self.config.web.public_url.rstrip('/')}/drafts/{d.id}", "case_link": link,
             "investigation": (d.meta or {}).get("investigation"),  # an external agent handed it over (investigations.py)
             "verification": verification.view(d),  # the claim check of this revision, if one ran (verification.py)
-            "ticket": (d.meta or {}).get("ticket") or {}, "ticket_line": ticket_changes.line(d.meta),  # issue 178
-            "ticket_editable": d.kind in ticket_changes.TAG_KINDS
-            and bool(getattr(self.connectors.get(d.connector), "sets_ticket", False)),
+            **ticket_changes.view(self.connectors.get(d.connector), d.kind, d.meta),  # issue 178; nothing when it's off
         }
         written = ((d.meta or {}).get("model") or {}).get("label")
         if written:  # the named model that wrote it ("Sonnet 5.5"), when the run was routed (model_router.py)
