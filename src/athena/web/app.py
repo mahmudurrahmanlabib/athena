@@ -90,6 +90,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     templates.env.filters["verification_view"] = verification.view  # the claim check of a draft's revision, if one ran
     templates.env.filters["ticket_line"] = ticket_changes.line  # issue 178: what a reply does to its helpdesk ticket
     templates.env.globals["sets_ticket"] = lambda name: bool(getattr(athena.connectors.get(name), "sets_ticket", False))
+    templates.env.globals["ticket_kinds"], templates.env.globals["close_kinds"] = ticket_changes.TAG_KINDS, ticket_changes.CLOSE_KINDS
 
     @app.middleware("http")
     async def _revalidate_static(request: Request, call_next: Any) -> Response:
@@ -448,18 +449,19 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     async def api_edit(draft_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
         acting(r)
         try:
-            ticket = await ticket_edit(draft_id, payload)
-            d = athena.dispatcher.edit(draft_id, body=payload["body"], subject=payload.get("subject"), editor=r.id, ticket=ticket)
+            body = payload["body"]
+            ticket = await ticket_edit(draft_id, payload, r.id)
+            d = athena.dispatcher.edit(draft_id, body=body, subject=payload.get("subject"), editor=r.id, ticket=ticket)
         except (DispatchError, KeyError, ValueError) as e:
             raise HTTPException(409, str(e)) from e
         return athena.dispatcher.describe(d)
 
-    async def ticket_edit(draft_id: str, given: dict[str, Any]) -> tuple[dict[str, Any], list[str]] | None:
+    async def ticket_edit(draft_id: str, given: dict[str, Any], editor: str) -> tuple[dict[str, Any], list[str]] | None:
         """Issue 178: a reviewer's change to whether the reply closes the ticket and which tags it sets, checked against
-        the helpdesk before the new revision is made. Raises ValueError for a tag the helpdesk doesn't have."""
-        old = athena.dispatcher.get(draft_id)
-        if old is None:
-            return None
+        the helpdesk before the new revision is made. The edit's own checks come first (scope, pending, kind), so
+        nobody reads a helpdesk's tags through a draft they can't edit. Raises ValueError for a tag the helpdesk
+        doesn't have."""
+        old = athena.dispatcher.editable(draft_id, editor)
         return await ticket_changes.revise(athena.connectors.get(old.connector), old.kind, old.meta, given)
 
     @app.get("/api/metrics")
@@ -741,11 +743,11 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             elif verb == "edit":
                 # The card's ticket fields come only on a draft whose connection can change the ticket (_draft.html)
                 given = {"close_ticket": close_ticket, "tags_add": tags_add, "tags_remove": tags_remove} if ticket_form else {}
-                athena.dispatcher.edit(draft_id, body=body, editor=r.id, ticket=await ticket_edit(draft_id, given))
+                athena.dispatcher.edit(draft_id, body=body, editor=r.id, ticket=await ticket_edit(draft_id, given, r.id))
             else:
                 raise HTTPException(404)
-        except (DispatchError, ValueError) as e:
-            return RedirectResponse(f"{back}?error={e}", status_code=303)
+        except (DispatchError, ValueError) as e:  # a tag name may hold & or #: the message goes in encoded
+            return RedirectResponse(f"{back}?{urlencode({'error': str(e)})}", status_code=303)
         return RedirectResponse(back, status_code=303)
 
     from . import knowledge as knowledge_web  # everyday slice: /knowledge; /account/profile, hours, calendar

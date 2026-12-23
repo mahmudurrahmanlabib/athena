@@ -152,12 +152,15 @@ revision, and an approval of an older one sends nothing.
 - `allow_close_on_send: true` (off by default): `draft_reply` may carry `close_ticket: true`, shown as "Closes the
   ticket after sending". On send the ticket is set to `closed`, and the Athena case closes on the next poll, the way it
   does when someone closes the ticket in FreeScout. With the setting off, `draft_reply` drops the request and the draft
-  says that closing on send is off for this connection. A question to the customer can't close the ticket. A draft
-  that closes the ticket always waits for a person: auto-send never sends it (`closes_ticket`).
+  says that closing on send is off for this connection. Only a reply, follow-up or resolution can close the ticket;
+  a question to the customer or an acknowledgment can't. A draft that closes the ticket always waits for a person:
+  auto-send holds it (`closes_ticket`). A draft that only changes tags is held by the usual auto-send rules, no others.
 - `tags_add` / `tags_remove` on `draft_reply`: tags set when the reply is sent. Only tags that already exist in
   FreeScout, and only those starting with one of `tag_prefixes` when it is set (`tag_prefixes: [flywp_]`). Any other
-  tag refuses the draft, naming the closest existing ones. When FreeScout's tag list can't be read, the draft is written
-  without the tag change and says so. Athena never creates a tag.
+  tag refuses the draft, naming the closest existing ones. When FreeScout's tag list can't be read (or has more pages
+  than Athena reads), the model's draft is written without the tag change and says so, and a reviewer's change is
+  refused with the reason so they can try again; saving new words with the same tags doesn't ask FreeScout at all.
+  At most 50 tags a list, 100 characters a tag. Athena never creates a tag.
 - After the reply is posted Athena reads the conversation's tags, checks the added ones still exist, and sends the
   merged list, so tags already on the ticket stay. A tag call that fails never fails or repeats the send: the reply is
   recorded as sent once, and the case timeline says "sent, tags not applied" with the reason.

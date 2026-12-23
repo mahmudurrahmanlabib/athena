@@ -485,9 +485,9 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 if not raw.lstrip("-").isdigit():
                     raise ValueError(f"{f.label} is a number")
                 out[f.key] = int(raw)
-            elif f.kind == "list":
+            elif f.kind in ("list", "words"):  # words (tag_prefixes) stay text, even "2024_"
                 items = [x.strip() for x in raw.replace("\n", ",").split(",") if x.strip()]
-                out[f.key] = [int(x) if x.lstrip("-").isdigit() else x for x in items]
+                out[f.key] = items if f.kind == "words" else [int(x) if x.lstrip("-").isdigit() else x for x in items]
             else:
                 out[f.key] = raw
         return out
@@ -743,8 +743,6 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 if str(settings["allow_close_on_send"]).lower() not in ("on", "off"):
                     return back(here, error="allow_close_on_send is on or off")
                 settings["allow_close_on_send"] = str(settings["allow_close_on_send"]).lower() == "on"
-            if "tag_prefixes" in settings:
-                settings["tag_prefixes"] = [str(x) for x in settings["tag_prefixes"]]
             if current is not None and "tag_prefixes" in data and not settings.get("tag_prefixes"):
                 remove = [*(remove or []), "tag_prefixes"]
             owner = str(data.get("belongs") or "")

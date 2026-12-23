@@ -193,7 +193,8 @@ class Dispatcher:
                 if kind in AWAITING_KINDS and case.status not in ("resolved", "closed"):
                     case.meta = {**(case.meta or {}), "awaiting_approval": True}
         self.db.audit(self.org_id, created_by, "draft.created", case_id, draft_id=draft.id, kind=kind,
-                      revision=draft.revision, level=draft.required_level)
+                      revision=draft.revision, level=draft.required_level,
+                      **({"ticket": (meta or {})["ticket"]} if (meta or {}).get("ticket") else {}))  # issue 178: who asked to close or tag
         return draft
 
     async def submit(self, draft: Draft) -> Draft:
@@ -321,10 +322,10 @@ class Dispatcher:
                                   meta={"stage": stage, **({"act_as": act_as} if act_as else {})})
         return await self.submit(draft)
 
-    def edit(self, draft_id: str, *, body: str, editor: str, subject: str | None = None,
-             ticket: tuple[dict[str, Any], list[str]] | None = None) -> Draft:
-        """A reviewer's new revision. `ticket`: the ticket change and its notes, already checked (ticket_changes.check);
-        None keeps the old revision's."""
+    def editable(self, draft_id: str, editor: str) -> Draft:
+        """The draft `editor` may make a new revision of, or DispatchError saying why not. Runs before anything else
+        about an edit (issue 178: checking a ticket change asks the helpdesk), so a person outside the draft's scope,
+        or a draft past review, learns nothing more than "not found" or "only pending drafts"."""
         old = self.get(draft_id)
         if old is None or old.status != "pending":
             raise DispatchError("only pending drafts can be edited")
@@ -336,6 +337,13 @@ class Dispatcher:
         with self.db.session() as s:
             if self._out_of_scope(s, old, person):
                 raise DispatchError("draft not found")
+        return old
+
+    def edit(self, draft_id: str, *, body: str, editor: str, subject: str | None = None,
+             ticket: tuple[dict[str, Any], list[str]] | None = None) -> Draft:
+        """A reviewer's new revision. `ticket`: the ticket change and its notes, already checked (ticket_changes.check);
+        None keeps the old revision's."""
+        old = self.editable(draft_id, editor)
         # A claim check (verification.py) is of one revision's words: the edit says it wasn't checked, not the old result.
         meta = {k: v for k, v in (old.meta or {}).items() if k != "verification"}
         if ticket is not None:
@@ -814,7 +822,7 @@ class Dispatcher:
             "investigation": (d.meta or {}).get("investigation"),  # an external agent handed it over (investigations.py)
             "verification": verification.view(d),  # the claim check of this revision, if one ran (verification.py)
             "ticket": (d.meta or {}).get("ticket") or {}, "ticket_line": ticket_changes.line(d.meta),  # issue 178
-            "ticket_editable": d.kind in ("reply", "info_request", "followup", "resolution")
+            "ticket_editable": d.kind in ticket_changes.TAG_KINDS
             and bool(getattr(self.connectors.get(d.connector), "sets_ticket", False)),
         }
         written = ((d.meta or {}).get("model") or {}).get("label")

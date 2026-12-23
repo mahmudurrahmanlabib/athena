@@ -16,7 +16,8 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from athena import ticket_changes
+from athena import redact, ticket_changes
+from athena.connector_forms import parse
 from athena.connectors import freescout as fs_mod
 from athena.connectors.base import Delivery
 from athena.db import Message, now
@@ -30,6 +31,7 @@ from test_connections import signed_in as signed_in_admin
 from test_freescout_scope_r6 import poll
 from test_freescout_send_guard import SendingFreeScout, approve, audits, connector, outbound, posts, world
 from test_helpdesk_truth_r10 import case_for
+from test_telegram import bot_for
 
 TAGS = ["flywp_client_issue", "flywp_ready_to_close", "flywp_waiting", "billing"]
 ASK = ToolContext(origin="cli", actor="athena (cli)")
@@ -46,6 +48,8 @@ class TaggingFreeScout(SendingFreeScout):
         self.on: dict[int, list[str]] = {}
         self.list_fails = False
         self.put_fails = False
+        self.page_cap: int | None = None  # a server that pages smaller than asked
+        self.conv_tags: str | None = None  # "error": the conversation read fails; "missing": no _embedded.tags in it
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path, q = request.url.path, request.url.params
@@ -54,6 +58,7 @@ class TaggingFreeScout(SendingFreeScout):
             if self.list_fails:
                 return httpx.Response(404, json={"message": "the Tags module is off"})
             size, page = int(q.get("pageSize") or 50), int(q.get("page") or 1)
+            size = min(size, self.page_cap or size)
             rows = [{"id": n + 1, "name": t, "counter": 1, "color": 0} for n, t in enumerate(self.tags)]
             return httpx.Response(200, json={"_embedded": {"tags": rows[(page - 1) * size: page * size]},
                                              "page": {"size": size, "totalElements": len(rows),
@@ -69,6 +74,10 @@ class TaggingFreeScout(SendingFreeScout):
         if request.method == "GET" and path.startswith("/api/conversations/") and path.count("/") == 3 and q.get("embed") == "tags":
             self.calls.append(request)
             cid = int(path.split("/")[3])
+            if self.conv_tags == "error":
+                return httpx.Response(500, json={"message": "server error"})
+            if self.conv_tags == "missing":
+                return httpx.Response(200, json=self.head(self.convs[cid]))
             return httpx.Response(200, json={**self.head(self.convs[cid]),
                                              "_embedded": {"tags": [{"id": n, "name": t} for n, t in enumerate(self.on.get(cid, []))]}})
         if request.method == "POST" and path.endswith("/threads") and self.mode is None:
@@ -231,6 +240,9 @@ async def test_a_close_ticket_draft_is_never_auto_sent(tmp_path, monkeypatch):
     closing = await reply(athena, await new_case(athena), meta={"ticket": {"close": True}})
     v = verdict(athena, closing)
     assert v.plan is None and v.reason == "closes_ticket" and v.detail == "A reply that closes the ticket waits for a person."
+    assert v.user_id == "agent" and v.mode != "off"  # held like the other per-draft holds, so it is audited as one
+    held = [a for a in audits(athena, "autosend.held") if a.detail.get("draft_id") == closing.id]
+    assert [a.detail["reason"] for a in held] == ["closes_ticket"] and held[0].detail["user_id"] == "agent"
     plain = await reply(athena, await new_case(athena, n=2))  # the same reply without the close goes out on its own
     assert [r.draft_id for r in rows(athena)] == [plain.id]
     await athena.supervisor.tick(now() + DELAY + timedelta(seconds=1))
@@ -401,3 +413,299 @@ def test_the_freescout_page_saves_the_ticket_settings_and_refuses_unknown_values
         c.post("/settings/connections/freescout", data={**base, "user_id": "4", "allow_close_on_send": "off", "tag_prefixes": ""})
         settings = athena.connector_store.get("freescout").record.settings
         assert settings["allow_close_on_send"] is False and "tag_prefixes" not in settings
+
+
+# ----- review fixes: who may ask, what is accepted, and the helpdesk's answers -----------------------------------------
+
+
+def tag_reads(fake) -> list[httpx.Request]:
+    return [r for r in fake.calls if r.url.path == "/api/tags" or r.url.params.get("embed") == "tags"]
+
+
+def test_a_reviewer_outside_the_drafts_product_learns_nothing_from_a_ticket_edit(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake, tag_prefixes=["flywp_"])
+    assert not draft_reply(athena, tags_add=["flywp_waiting"]).is_error
+    d = last_draft(athena)
+    fake.calls.clear()
+    with pytest.raises(DispatchError) as before:  # what an edit without a ticket change says to kim (Dokan only)
+        athena.dispatcher.edit(d.id, body="x", editor="kim")
+    c = signed_in(athena, "kim@example.com")
+    try:
+        for asked in ({"tags_add": ["flywp_redy"]}, {"tags_add": ["flywp_waiting"], "tags_remove": ["flywp_waiting"]},
+                      {"close_ticket": True}):
+            r = c.post(f"/api/drafts/{d.id}/edit", json={"body": "x", **asked})
+            assert (r.status_code, r.json()["detail"]) == (409, str(before.value))
+        r = c.post(f"/ui/drafts/{d.id}/edit", data={"body": "x", "token": csrf(c, "/account"), "ticket_form": "1",
+                                                     "tags_add": "flywp_redy"}, follow_redirects=False)
+        assert r.status_code == 303 and "flywp" not in r.headers["location"] and "closest" not in r.headers["location"]
+    finally:
+        c.__exit__(None, None, None)
+    assert tag_reads(fake) == [] and len(athena.dispatcher.pending()) == 1
+
+
+def test_a_ticket_edit_on_a_sent_draft_asks_the_helpdesk_nothing(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake)
+    assert not draft_reply(athena).is_error
+    d = last_draft(athena)
+    approve(athena, d)
+    fake.calls.clear()
+    c = signed_in(athena, "lou@example.com")
+    try:
+        r = c.post(f"/api/drafts/{d.id}/edit", json={"body": "x", "tags_add": ["flywp_redy"]})
+    finally:
+        c.__exit__(None, None, None)
+    assert (r.status_code, r.json()["detail"]) == (409, "only pending drafts can be edited")
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("bad", [123, [None], [{"k": "v"}], {"flywp_waiting": 1}, [f"t{n}" for n in range(51)], ["x" * 101]])
+def test_tags_that_arent_a_list_of_names_are_refused_in_words(bad):
+    with pytest.raises(ValueError, match="tag"):
+        ticket_changes.clean(tags_add=bad)
+
+
+def test_bad_tag_input_is_a_refusal_not_a_server_error(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake)
+    out = draft_reply(athena, tags_add=[1, 2])
+    assert out.is_error and "tags_add is a list of tag names" in out.content and athena.dispatcher.pending() == []
+    assert not draft_reply(athena).is_error
+    d = last_draft(athena)
+    c = signed_in(athena, "lou@example.com")
+    try:
+        r = c.post(f"/api/drafts/{d.id}/edit", json={"body": "x", "tags_add": 123})
+    finally:
+        c.__exit__(None, None, None)
+    assert (r.status_code, r.json()["detail"]) == (409, "tags_add is a list of tag names")
+    assert ticket_changes.clean(tags_add=" a, A ,b,, ") == {"tags_add": ["a", "b"]}
+
+
+def test_only_the_first_few_unknown_tags_get_closest_names():
+    with pytest.raises(ValueError) as e:
+        ticket_changes.known(["flywp_a1", "flywp_a2", "flywp_a3", "flywp_a4", "flywp_waiting"], ["flywp_a", "flywp_waiting"], [])
+    said = str(e.value)
+    assert said.count("closest:") == 3 and "'flywp_a4' isn't a tag in the helpdesk. Athena" in said and "flywp_waiting'" not in said
+
+
+@pytest.mark.parametrize(("kind", "asked", "words"), [
+    ("ack", {"close": True}, "only a reply, follow-up or resolution can close the ticket, not a draft of kind ack"),
+    ("holding", {"close": True}, "not a draft of kind holding"),
+    ("community_reply", {"close": True}, "not a draft of kind community_reply"),
+    ("community_reply", {"tags_add": ["flywp_waiting"]}, "a draft of kind community_reply can't change the ticket's tags"),
+    ("ack", {"tags_remove": ["flywp_waiting"]}, "a draft of kind ack can't change the ticket's tags"),
+])
+def test_a_ticket_change_the_send_wouldnt_make_is_refused(tmp_path, monkeypatch, fake, kind, asked, words):
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    with pytest.raises(ValueError, match=words):
+        asyncio.run(ticket_changes.check(connector(athena), kind, asked))
+    assert tag_reads(fake) == []
+    d = Delivery(draft_id="drf_x", kind=kind, body="x", idempotency_key="k", thread_ref="11", meta={"ticket": asked})
+    assert connector(athena).status_after(d) == "active"  # and the send agrees: it wouldn't have closed it
+
+
+def test_a_console_error_holding_an_ampersand_or_hash_arrives_whole(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake)
+    assert not draft_reply(athena, tags_add=["flywp_waiting"]).is_error
+    d = last_draft(athena)
+    c = signed_in(athena, "lou@example.com")
+    try:
+        r = c.post(f"/ui/drafts/{d.id}/edit", data={"body": d.body, "token": csrf(c, f"/drafts/{d.id}"), "ticket_form": "1",
+                                                     "tags_add": "a&b#c"}, follow_redirects=False)
+    finally:
+        c.__exit__(None, None, None)
+    from urllib.parse import parse_qs, urlsplit
+
+    error = parse_qs(urlsplit(r.headers["location"]).query)["error"][0]
+    assert error.startswith("'a&b#c' isn't a tag in the helpdesk")
+
+
+def test_saving_new_words_keeps_the_checked_tags_without_asking_the_helpdesk(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    assert not draft_reply(athena, tags_add=["flywp_waiting"], tags_remove=["billing"]).is_error
+    d = last_draft(athena)
+    fake.list_fails, fake.calls[:] = True, []
+    c = signed_in(athena, "lou@example.com")
+    try:  # both cards send the ticket fields back as they are with every save
+        r = c.post(f"/api/drafts/{d.id}/edit", json={"body": "New words.", "close_ticket": False,
+                                                     "tags_add": ["flywp_waiting"], "tags_remove": ["billing"]})
+        assert r.status_code == 200, r.text
+        assert r.json()["ticket"] == {"tags_add": ["flywp_waiting"], "tags_remove": ["billing"]}
+        r = c.post(f"/api/drafts/{r.json()['id']}/edit", json={"body": "New words.", "close_ticket": True,
+                                                               "tags_add": ["flywp_waiting"], "tags_remove": ["billing"]})
+        assert r.status_code == 200, r.text  # only the close changed: the tags stand as checked
+        assert r.json()["ticket"] == {"close": True, "tags_add": ["flywp_waiting"], "tags_remove": ["billing"]}
+    finally:
+        c.__exit__(None, None, None)
+    assert tag_reads(fake) == []
+
+
+def test_a_reviewers_new_tags_are_refused_when_the_tag_list_cant_be_read(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake)
+    assert not draft_reply(athena, tags_add=["flywp_waiting"]).is_error
+    d = last_draft(athena)
+    fake.list_fails = True
+    c = signed_in(athena, "lou@example.com")
+    try:
+        r = c.post(f"/api/drafts/{d.id}/edit", json={"body": d.body, "tags_add": ["flywp_ready_to_close"]})
+    finally:
+        c.__exit__(None, None, None)
+    assert r.status_code == 409 and "couldn't read the helpdesk's tag list" in r.json()["detail"]
+    assert [x.id for x in athena.dispatcher.pending()] == [d.id]  # no new revision, the old change stands
+
+
+def test_the_tag_list_is_read_to_its_last_page_even_when_freescout_pages_smaller(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake)
+    fake.tags = [f"flywp_t{n}" for n in range(25)]
+    fake.page_cap = 20
+    assert asyncio.run(connector(athena).helpdesk_tags()) == fake.tags
+    assert [r.url.params["page"] for r in tag_reads(fake)] == ["1", "2"]
+    assert not draft_reply(athena, tags_add=["flywp_t24"]).is_error and last_draft(athena).meta["ticket"] == {"tags_add": ["flywp_t24"]}
+
+
+def test_a_tag_list_longer_than_athena_reads_is_never_taken_as_whole(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake)
+    fake.tags = [f"flywp_t{n}" for n in range(fs_mod.TAG_PAGES + 1)]
+    fake.page_cap = 1
+    with pytest.raises(ValueError, match="more than 40 pages"):
+        asyncio.run(connector(athena).helpdesk_tags())
+    out = draft_reply(athena, tags_add=["flywp_t0"])
+    assert not out.is_error and "couldn't read the helpdesk's tag list (ValueError)" in out.content
+    assert "ticket" not in last_draft(athena).meta
+
+
+def test_a_tag_list_that_stops_at_the_page_freescout_says_is_last(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake)
+    fake.tags = [f"flywp_t{n}" for n in range(50)]  # exactly one full page and totalPages 1: no second read
+    assert len(asyncio.run(connector(athena).helpdesk_tags())) == 50 and len(tag_reads(fake)) == 1
+
+
+def test_the_quick_add_form_checks_the_ticket_settings():
+    base = {"url": "https://help.example.com", "api_key": "fs-key-123456", "user_id": "4"}
+    got = parse("freescout", {**base, "status_after_reply": "Pending", "allow_close_on_send": "On", "tag_prefixes": "flywp_, 2024_"})
+    assert (got["status_after_reply"], got["allow_close_on_send"], got["tag_prefixes"]) == ("pending", True, ["flywp_", "2024_"])
+    assert parse("freescout", {**base, "allow_close_on_send": "off"})["allow_close_on_send"] is False
+    assert "allow_close_on_send" not in parse("freescout", base)  # an unticked box sends nothing: off, the default
+    with pytest.raises(ValueError, match="active or pending"):
+        parse("freescout", {**base, "status_after_reply": "closed"})
+    with pytest.raises(ValueError, match="on or off"):
+        parse("freescout", {**base, "allow_close_on_send": "maybe"})
+
+
+def test_a_stored_ticket_change_athena_cant_read_never_fails_a_sent_reply(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake)
+    d = Delivery(draft_id="drf_x", kind="reply", body="x", idempotency_key="k", thread_ref="11", meta={"ticket": "garbage"})
+    asyncio.run(connector(athena).apply_tags(d))  # no raise
+    assert d.meta["ticket_tags_error"].startswith("AttributeError")
+
+
+def test_a_tag_error_is_stored_without_a_known_secret(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake)
+    redact.remember("sk-very-secret-token-0042")
+    conn = connector(athena)
+
+    async def fails(ref: str, names: list[str]) -> None:
+        raise RuntimeError("FreeScout said: bad key sk-very-secret-token-0042")
+
+    monkeypatch.setattr(conn, "put_tags", fails)
+    d = Delivery(draft_id="drf_x", kind="reply", body="x", idempotency_key="k", thread_ref="11",
+                 meta={"ticket": {"tags_add": ["flywp_waiting"]}})
+    asyncio.run(conn.apply_tags(d))
+    assert "sk-very-secret" not in d.meta["ticket_tags_error"] and "[REDACTED SECRET]" in d.meta["ticket_tags_error"]
+
+
+def test_the_draft_created_audit_says_who_asked_for_the_ticket_change(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    assert not draft_reply(athena, close_ticket=True, tags_add=["flywp_waiting"]).is_error
+    made = audits(athena, "draft.created")[-1]
+    assert made.actor == "athena (cli)" and made.detail["ticket"] == {"close": True, "tags_add": ["flywp_waiting"]}
+    assert not draft_reply(athena).is_error
+    assert "ticket" not in audits(athena, "draft.created")[-1].detail
+
+
+# ----- the send's tag call, case by case -----------------------------------------------------------------------------
+
+
+def test_a_reply_found_after_a_lost_answer_still_gets_its_tags(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake, guard=True)
+    fake.on[11] = ["billing"]
+    assert not draft_reply(athena, tags_add=["flywp_waiting"]).is_error
+    d = last_draft(athena)
+    fake.mode = "late"  # the reply lands but FreeScout's answer is lost; Athena finds it in the conversation
+    approve(athena, d)
+    assert athena.dispatcher.get(d.id).status == "sent" and len(posts(fake)) == 1
+    assert fake.on[11] == ["billing", "flywp_waiting"]
+    assert audits(athena, "dispatch.sent")[-1].detail["tags_added"] == ["flywp_waiting"]
+
+
+@pytest.mark.parametrize("mode", ["error", "missing"])
+def test_when_the_conversations_tags_cant_be_read_nothing_is_written_over_them(tmp_path, monkeypatch, fake, mode):
+    athena = world(tmp_path, monkeypatch, fake)
+    fake.on[11] = ["billing", "flywp_client_issue"]
+    assert not draft_reply(athena, tags_add=["flywp_waiting"]).is_error
+    d = last_draft(athena)
+    fake.conv_tags = mode
+    approve(athena, d)
+    assert fake.puts() == [] and fake.on[11] == ["billing", "flywp_client_issue"]
+    assert athena.dispatcher.get(d.id).status == "sent" and audits(athena, "dispatch.sent")[-1].detail["tags_error"]
+
+
+def test_tags_already_as_asked_make_no_tag_call(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake)
+    fake.on[11] = ["flywp_waiting"]
+    assert not draft_reply(athena, tags_add=["flywp_waiting"], tags_remove=["billing"]).is_error
+    d = last_draft(athena)
+    approve(athena, d)
+    assert fake.puts() == [] and fake.on[11] == ["flywp_waiting"]
+    sent = audits(athena, "dispatch.sent")[-1].detail
+    assert (sent["tags_added"], sent["tags_removed"]) == ([], [])
+    assert "Sent; tags already as asked." in timeline(athena, d.case_id)
+
+
+@pytest.mark.parametrize("asked", [{"tags_add": ["flywp_ready_to_close"]}, {"tags_remove": ["flywp_client_issue"]}])
+def test_tag_prefixes_tightened_after_the_draft_stop_the_tag_change_at_send(tmp_path, monkeypatch, fake, asked):
+    athena = world(tmp_path, monkeypatch, fake, tag_prefixes=["flywp_"])
+    fake.on[11] = ["flywp_client_issue"]
+    assert not draft_reply(athena, **asked).is_error
+    d = last_draft(athena)
+    connector(athena).settings["tag_prefixes"] = ["billing"]
+    approve(athena, d)
+    assert fake.puts() == [] and fake.on[11] == ["flywp_client_issue"]
+    assert "outside tag_prefixes" in audits(athena, "dispatch.sent")[-1].detail["tags_error"]
+
+
+# ----- every card shows it, and other connections --------------------------------------------------------------------
+
+
+async def test_the_slack_telegram_and_approvals_cards_show_the_ticket_change(tmp_path, monkeypatch, fake):
+    from athena.connectors.slack import Slack
+
+    athena = await asyncio.to_thread(world, tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    out = await athena.toolbox.call("draft_reply", {"case_id": case_for(athena, "11").id, "body": "Fixed.", "close_ticket": True,
+                                                    "tags_add": ["flywp_waiting"]}, ASK)
+    assert not out.is_error
+    card = athena.dispatcher.describe(last_draft(athena))
+    said = "Closes the ticket after sending · Tags: + flywp_waiting"
+    slack = Slack("slack", {"bot_token": "xoxb-test", "signing_secret": "s" * 32, "channel": "#support"}, athena.ctx)
+    assert f"Ticket: {said}" in slack.card_text(card)[0]
+    bot, calls = bot_for(athena, [-100])
+    await bot.notify("Approval needed", draft=card)
+    assert f"Ticket: {said}" in calls[0]["text"]
+    c = signed_in(athena, "lou@example.com")
+    try:
+        [row] = [x for x in c.get("/api/approvals").json()["drafts"] if x["id"] == card["id"]]
+    finally:
+        c.__exit__(None, None, None)
+    assert (row["ticket_line"], row["ticket_editable"], row["ticket"]) == (said, True, {"close": True, "tags_add": ["flywp_waiting"]})
+
+
+async def test_a_connection_that_cant_set_the_ticket_sends_the_reply_without_the_change(athena, channel):
+    from conftest import message_event
+
+    case_id = (await athena.ingest(message_event())).case_id
+    out = await athena.toolbox.call("draft_reply", {"case_id": case_id, "body": "Fixed in 2.4.1.", "close_ticket": True,
+                                                    "tags_add": ["flywp_waiting"]}, ASK)
+    assert not out.is_error and "this connection can't change the ticket's status or tags" in out.content
+    d = athena.dispatcher.pending()[-1]
+    assert "ticket" not in d.meta and "needs_person" not in d.meta and athena.dispatcher.describe(d)["ticket_editable"] is False
+    await athena.dispatcher.approve(d.id, "lead", revision=d.revision, content_hash=d.content_hash)
+    [sent] = [x for x in channel.sent if x.draft_id == d.id]
+    assert sent.body == "Fixed in 2.4.1." and "ticket" not in sent.meta

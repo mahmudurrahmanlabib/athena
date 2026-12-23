@@ -13,24 +13,45 @@ from typing import Any
 
 KEY = "ticket"
 NOTES = "ticket_notes"  # why part of the request was left out, shown on the draft card
+CLOSE_KINDS = ("reply", "followup", "resolution")  # the kinds whose send may close the ticket (FreeScout.status_after)
+TAG_KINDS = ("reply", "info_request", "followup", "resolution")  # the kinds whose send changes tags (FreeScout.apply_tags)
+MAX_TAGS = 50  # per list: a reply that changes more tags than this is not a reply's job
+MAX_TAG_LENGTH = 100
+HINTS = 3  # unknown tags that get "closest" names; the rest are only named
 
 
 def clean(close: Any = None, tags_add: Any = None, tags_remove: Any = None) -> dict[str, Any]:
-    """The request in its stored shape: only what is set, tags trimmed and without repeats."""
+    """The request in its stored shape: only what is set, tags trimmed and without repeats. Raises ValueError for tags
+    that aren't a name or a list of names, too many of them, or one too long."""
     out: dict[str, Any] = {}
     if close is True or str(close).strip().lower() in ("true", "yes", "on", "1"):
         out["close"] = True
     for key, tags in (("tags_add", tags_add), ("tags_remove", tags_remove)):
-        if isinstance(tags, str):
-            tags = tags.split(",")
-        names: list[str] = []
-        for t in tags or []:
-            name = str(t).strip()
-            if name and name.lower() not in {n.lower() for n in names}:
-                names.append(name)
-        if names:
+        if names := _names(key, tags):
             out[key] = names
     return out
+
+
+def _names(key: str, tags: Any) -> list[str]:
+    if tags is None:
+        return []
+    if isinstance(tags, str):
+        tags = tags.split(",")
+    elif not isinstance(tags, (list, tuple)) or not all(isinstance(t, str) for t in tags):
+        raise ValueError(f"{key} is a list of tag names")
+    names: list[str] = []
+    seen: set[str] = set()
+    for t in tags:
+        name = t.strip()
+        if not name or name.lower() in seen:
+            continue
+        if len(name) > MAX_TAG_LENGTH:
+            raise ValueError(f"a tag name is at most {MAX_TAG_LENGTH} characters")
+        seen.add(name.lower())
+        names.append(name)
+    if len(names) > MAX_TAGS:
+        raise ValueError(f"{key} has more than {MAX_TAGS} tags")
+    return names
 
 
 def prefixes(conn: Any) -> list[str]:
@@ -47,15 +68,21 @@ def close_allowed(conn: Any) -> bool:
     return value is True or str(value).strip().lower() in ("true", "yes", "on", "1")
 
 
-async def check(conn: Any, kind: str, ticket: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+async def check(conn: Any, kind: str, ticket: dict[str, Any], *, strict: bool = False) -> tuple[dict[str, Any], list[str]]:
     """The ticket change a draft may carry, and notes on what was left out. Raises ValueError for a change that can't be
-    made at all: an information request that closes the ticket, a tag both added and removed, a tag the helpdesk doesn't
-    have or one outside `tag_prefixes`. Athena never creates a tag."""
+    made at all: closing on a kind that doesn't close (an information request waits for the customer), tags on a kind
+    whose send doesn't set them, a tag both added and removed, a tag the helpdesk doesn't have or one outside
+    `tag_prefixes`. Athena never creates a tag. `strict` (a reviewer's edit): a tag list that can't be read refuses the
+    change instead of leaving it out, because a person is there to read why and try again."""
     ticket = clean(ticket.get("close"), ticket.get("tags_add"), ticket.get("tags_remove"))
     if not ticket:
         return {}, []
-    if ticket.get("close") and kind == "info_request":
-        raise ValueError("an information request waits for the customer's answer, so it can't close the ticket")
+    if ticket.get("close") and kind not in CLOSE_KINDS:
+        if kind == "info_request":
+            raise ValueError("an information request waits for the customer's answer, so it can't close the ticket")
+        raise ValueError(f"only a reply, follow-up or resolution can close the ticket, not a draft of kind {kind}")
+    if (ticket.get("tags_add") or ticket.get("tags_remove")) and kind not in TAG_KINDS:
+        raise ValueError(f"a draft of kind {kind} can't change the ticket's tags")
     both = {t.lower() for t in ticket.get("tags_add", [])} & {t.lower() for t in ticket.get("tags_remove", [])}
     if both:
         raise ValueError(f"a tag can't be both added and removed: {', '.join(sorted(both))}")
@@ -69,6 +96,9 @@ async def check(conn: Any, kind: str, ticket: dict[str, Any]) -> tuple[dict[str,
         try:
             existing = await conn.helpdesk_tags()
         except Exception as e:  # noqa: BLE001 - no tag list: no tag change, the reply itself is still worth writing
+            if strict:
+                raise ValueError(f"Athena couldn't read the helpdesk's tag list ({type(e).__name__}), so the tag change "
+                                 "wasn't saved; try again in a minute") from e
             ticket.pop("tags_add", None)
             ticket.pop("tags_remove", None)
             notes.append(f"Athena couldn't read the helpdesk's tag list ({type(e).__name__}), so the tag change was left out")
@@ -81,18 +111,22 @@ async def check(conn: Any, kind: str, ticket: dict[str, Any]) -> tuple[dict[str,
 
 def known(asked: list[str], existing: list[str], allowed: list[str]) -> list[str]:
     """The asked tags in the helpdesk's own spelling. Raises ValueError naming each tag that doesn't exist or lies
-    outside the prefixes, with the closest existing names a reply may use."""
+    outside the prefixes, with the closest existing names for the first few."""
+    starts = tuple(p.lower() for p in allowed)
     by_lower = {n.lower(): n for n in existing}
-    usable = [n for n in existing if not allowed or n.lower().startswith(tuple(p.lower() for p in allowed))]
+    usable = [n for n in by_lower if not starts or n.startswith(starts)]
+    usable_set = set(usable)
     out, problems = [], []
     for tag in asked:
-        name = by_lower.get(tag.lower())
-        if name is not None and name in usable:
-            out.append(name)
+        low = tag.lower()
+        if low in usable_set:
+            out.append(by_lower[low])
             continue
-        close = difflib.get_close_matches(tag.lower(), [n.lower() for n in usable], n=3, cutoff=0.5)
-        hint = f" (closest: {', '.join(by_lower[c] for c in close)})" if close else ""
-        why = "isn't a tag in the helpdesk" if name is None else f"is outside tag_prefixes ({', '.join(allowed)})"
+        hint = ""
+        if len(problems) < HINTS:
+            close = difflib.get_close_matches(low, usable, n=3, cutoff=0.5)
+            hint = f" (closest: {', '.join(by_lower[c] for c in close)})" if close else ""
+        why = "isn't a tag in the helpdesk" if low not in by_lower else f"is outside tag_prefixes ({', '.join(allowed)})"
         problems.append(f"'{tag}' {why}{hint}")
     if problems:
         raise ValueError("; ".join(problems) + ". Athena never creates a tag: use one that already exists.")
@@ -138,12 +172,27 @@ def sent(kind: str, meta: dict[str, Any]) -> tuple[dict[str, Any], str]:
 
 async def revise(conn: Any, kind: str, meta: dict[str, Any] | None, given: dict[str, Any]) -> tuple[dict[str, Any], list[str]] | None:
     """A reviewer's change to the ticket change (`close_ticket`, `tags_add`, `tags_remove`; a missing key keeps the
-    draft's), checked like a new draft's; None when they changed none of it."""
+    draft's), checked like a new draft's but strictly; None when it is what the draft already carries, so saving new
+    words never asks the helpdesk anything and never loses a tag change that was already checked."""
     names = {"close_ticket": "close", "tags_add": "tags_add", "tags_remove": "tags_remove"}
     if not any(k in given for k in names):
         return None
-    ticket = dict((meta or {}).get(KEY) or {})
-    for asked, stored in names.items():
-        if asked in given:
-            ticket[stored] = given[asked]
-    return await check(conn, kind, ticket)
+    had = (meta or {}).get(KEY) or {}
+    old = clean(had.get("close"), had.get("tags_add"), had.get("tags_remove"))
+    asked = dict(old)
+    for key, stored in names.items():
+        if key in given:
+            asked[stored] = given[key]
+    new = clean(asked.get("close"), asked.get("tags_add"), asked.get("tags_remove"))
+    if _same(new, old, ("close", "tags_add", "tags_remove")):
+        return None
+    if _same(new, old, ("tags_add", "tags_remove")):  # only the close changed: the tags were checked already
+        ticket, notes = await check(conn, kind, {"close": new.get("close")}, strict=True)
+        return {**ticket, **{k: old[k] for k in ("tags_add", "tags_remove") if k in old}}, notes
+    return await check(conn, kind, new, strict=True)
+
+
+def _same(a: dict[str, Any], b: dict[str, Any], keys: tuple[str, ...]) -> bool:
+    def key(d: dict[str, Any], k: str) -> Any:
+        return bool(d.get(k)) if k == "close" else sorted(t.lower() for t in d.get(k, []))
+    return all(key(a, k) == key(b, k) for k in keys)

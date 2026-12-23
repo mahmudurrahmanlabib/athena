@@ -226,8 +226,6 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
         return _no("level", f"This draft is L{draft.required_level}.")
     if draft.status != "pending":
         return _no("not_pending", f"It is {draft.status}.")
-    if ((draft.meta or {}).get("ticket") or {}).get("close"):  # issue 178: never closed by Athena on its own
-        return _no("closes_ticket")
     if case.status == "closed":
         return _no("case_closed")
     with db.session() as s:  # round 10: a teammate answered in the helpdesk after the customer's last message
@@ -251,6 +249,8 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
     def held(reason: str, detail: str = "") -> Verdict:
         return _no(reason, detail, mode=mode, user_id=person.id)
 
+    if ((draft.meta or {}).get("ticket") or {}).get("close"):  # issue 178: Athena never closes a ticket on her own
+        return held("closes_ticket")
     if paused(db):  # the run-time off switch (pause/resume below), read every time
         return held("paused")
     policy = Policy(config)

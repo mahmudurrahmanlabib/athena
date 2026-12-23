@@ -30,6 +30,7 @@ _SCRIPTS = re.compile(r"<(script|style)\b[^>]*>.*?(</\1\s*>|$)", re.I | re.S)
 _BREAKS = re.compile(r"<br\b[^>]*>|</(?:p|div|li|tr|h[1-6])\s*>", re.I)  # where a line ends on the page
 _MCP_KEYS = ("command", "args", "env", "url", "headers")
 PAGE_SIZE = 50  # FreeScout's own default page
+TAG_PAGES = 40  # issue 178: the most pages of helpdesk tags Athena reads before giving up on a tag change
 FIRST_POLL = 30  # a mailbox's first poll: its 30 most recently updated active conversations (as before round 6)
 MAX_PAGES = 4  # pages per mailbox per poll; the rest comes on the next poll
 MAX_READS = 60  # conversations read (one request each) per poll, across mailboxes
@@ -852,11 +853,11 @@ class FreeScout(Connector):
         An acknowledgment or holding reply: active, the team still owes an answer. A reply, follow-up or resolution:
         closed when its draft asks to close the ticket and `allow_close_on_send` is on, else setting
         `status_after_reply` (`active`, the default, or `pending`). Anything else: active, as before."""
-        from ..ticket_changes import close_allowed
+        from ..ticket_changes import CLOSE_KINDS, close_allowed
 
         if d.kind == "info_request":
             return "pending"
-        if d.kind not in ("reply", "followup", "resolution"):
+        if d.kind not in CLOSE_KINDS:
             return "active"
         if (d.meta.get("ticket") or {}).get("close"):
             if close_allowed(self):
@@ -871,19 +872,20 @@ class FreeScout(Connector):
     # it adds against the helpdesk's list right before, never creating one.
 
     async def helpdesk_tags(self) -> list[str]:
-        """Every tag name the helpdesk has. Raises when FreeScout can't list them (the Tags module is off, a timeout)."""
+        """Every tag name the helpdesk has. Raises when FreeScout can't list them (the Tags module is off, a timeout) or
+        has more pages than Athena reads: a partial list would refuse real tags, so it is never taken as the whole."""
         names: list[str] = []
-        for page in range(1, 41):
+        for page in range(1, TAG_PAGES + 1):
             r = await self.http.get(f"{self.base}/api/tags", params={"page": page, "pageSize": PAGE_SIZE},
                                     headers=self.headers, timeout=10, follow_redirects=False)
             r.raise_for_status()
             data = r.json() or {}
             rows = (data.get("_embedded") or {}).get("tags", [])
             names += [str(t["name"]) for t in rows if t.get("name")]
-            total = int((data.get("page") or {}).get("totalPages") or 0)
-            if len(rows) < PAGE_SIZE or not total or page >= total:
-                break
-        return names
+            total = int((data.get("page") or {}).get("totalPages") or 0)  # a server may page smaller than asked
+            if not rows or (total and page >= total) or (not total and len(rows) < PAGE_SIZE):
+                return names
+        raise ValueError(f"FreeScout lists more than {TAG_PAGES} pages of tags")
 
     async def conversation_tags(self, thread_ref: str) -> list[str]:
         """The conversation's tags now. Raises when FreeScout doesn't list them: sending a list without them would
@@ -906,13 +908,14 @@ class FreeScout(Connector):
         """After the reply is posted: add and remove the tags its draft asks for, keeping every other tag on the ticket.
         Never raises: the reply went out, so a tag failure is recorded (`ticket_tags_error`) and never fails or repeats
         the send. What changed goes in `ticket_tags`."""
-        from ..ticket_changes import known, prefixes
+        from ..redact import forget_known
+        from ..ticket_changes import TAG_KINDS, known, prefixes
 
-        ticket = d.meta.get("ticket") or {}
-        add, remove = list(ticket.get("tags_add") or []), list(ticket.get("tags_remove") or [])
-        if not add and not remove:
-            return
-        try:
+        try:  # inside: a stored change Athena can't read must not mark a reply that went out as failed
+            ticket = d.meta.get("ticket") or {}
+            add, remove = list(ticket.get("tags_add") or []), list(ticket.get("tags_remove") or [])
+            if (not add and not remove) or d.kind not in TAG_KINDS:
+                return
             allowed = prefixes(self)
             if add:  # checked again right before: a tag deleted in FreeScout since the draft would be created by the call
                 add = known(add, await self.helpdesk_tags(), allowed)
@@ -927,7 +930,7 @@ class FreeScout(Connector):
                 await self.put_tags(str(d.thread_ref), [t for t in current if t.lower() not in drop] + added)
             d.meta["ticket_tags"] = {"added": added, "removed": removed}
         except Exception as e:  # noqa: BLE001 - the reply is out; a tag problem is shown, never raised
-            d.meta["ticket_tags_error"] = f"{type(e).__name__}: {str(e)[:300]}"
+            d.meta["ticket_tags_error"] = forget_known(f"{type(e).__name__}: {str(e)[:300]}")
 
     async def activity_since(self, thread_ref: str, since: datetime) -> str | None:
         """Right before closing without a reply: did the customer or a teammate write in FreeScout after `since`? Says
