@@ -2759,13 +2759,11 @@ def test_a_429_inside_the_bring_in_puts_it_off_like_one_in_the_check(tmp_path, m
 # ----- round 9: Gemini's reviews (A, B) -------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("first", ["untimed", "ahead"])
-def test_a_half_built_case_keeps_its_brought_in_wait_through_later_checks_and_polls(tmp_path, monkeypatch, fake, first):
+def test_a_half_built_case_keeps_its_brought_in_wait_through_later_checks_and_polls(tmp_path, monkeypatch, fake):
+    """A1: FreeScout's clock runs two minutes ahead of Athena's, so its time for the customer's message is later than
+    the mark. (A message with no time gives a later check no wait to set: nothing there for this to catch.)"""
     conversation(fake, 11, minutes_ago=300)
-    if first == "untimed":
-        fake.convs[11]["threads"][0].pop("createdAt")
-    else:  # FreeScout's clock runs two minutes ahead of Athena's
-        fake.convs[11]["threads"][0]["createdAt"] = at(-2)
+    fake.convs[11]["threads"][0]["createdAt"] = at(-2)
     athena = build(tmp_path, monkeypatch, ack=False)
     failing = [True]
 
@@ -3053,20 +3051,16 @@ def test_the_consoles_quests_list_no_quiet_brought_in_ticket_and_still_find_the_
     assert [ref for _, kind, ref, _ in found if kind == "approval"] == []
 
 
-@pytest.mark.parametrize("polled_first", [False, True])
-def test_a_ticket_restored_just_now_reopens_its_case_though_the_poll_has_yet_to_reach_it(
-        tmp_path, monkeypatch, fake, polled_first):
+def test_a_ticket_restored_just_now_reopens_its_case_though_the_poll_has_yet_to_reach_it(tmp_path, monkeypatch, fake):
     """B5: the poll never undoes the check's close (only the bring-in does, _reopen), so a ticket restored after the
-    poll's cursor isn't left to it: its case would stay closed until the next day's pass."""
+    poll's cursor isn't left to it: its case would stay closed until the next day's pass. (Once the poll has passed the
+    ticket, nothing leaves it to the poll: no variant for that.)"""
     athena = taken_in(tmp_path, monkeypatch, fake)
     fake.convs[12]["state"] = "deleted"
     asyncio.run(sync(athena, pace=0))
     assert cases_by_ref(athena)["12"].status == "closed"
     fake.convs[12]["state"] = "published"  # restored from the trash a minute ago, by FreeScout's clock
     fake.convs[12]["updatedAt"] = at(1)
-    if polled_first:
-        poll(athena)
-        assert cases_by_ref(athena)["12"].status == "closed"  # the poll reads it, and leaves the close as it is
     found = bring(athena)
     assert found.reopened == 1 and cases_by_ref(athena)["12"].status == "investigating"
     assert posted(fake) == []
@@ -3112,3 +3106,296 @@ def test_a_ticket_left_to_someone_else_is_read_again_once_its_listing_names_an_o
     fake.convs[11]["assignee"] = LEE  # to Lee, on the list; FreeScout's time for the change is no help
     says.clear()
     assert bring(athena).brought == ["11"]
+
+
+# ----- round ten --------------------------------------------------------------------------------------------------
+
+
+def test_a_quiet_brought_in_ticket_gets_no_draft_saved_in_freescout(tmp_path, monkeypatch, fake):
+    """F1: features.helpdesk_drafts saves a reply waiting for review in its FreeScout ticket, as the ticket's owner. Not on
+    a ticket brought in already waiting: nothing in FreeScout changes until the customer writes again."""
+    from test_freescout_scope_r6 import connect_own_freescout
+
+    conversation(fake, 11, minutes_ago=600)
+    set_status(fake, 11, "active", assignee=SAM)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    athena.config.features["helpdesk_drafts"] = True
+    connect_own_freescout(athena, "sam", [1])
+    bring(athena)
+    case = cases_by_ref(athena)["11"]
+    assert case.assignee == "sam" and brought_in_quiet(case)
+    fake.calls.clear()
+    d = athena.dispatcher.create_draft(kind="reply", body="Hi! Clear the export cache, then try again.", case_id=case.id)
+    asyncio.run(athena.dispatcher.submit(d))
+    assert posted(fake) == []
+
+    thread(fake, 11, "customer", minutes_ago=-1)  # the customer writes again: an ordinary ticket from here on
+    fake.convs[11]["updatedAt"] = fake.stamp()
+    poll(athena)
+    case = cases_by_ref(athena)["11"]
+    assert not brought_in_quiet(case)
+    fake.calls.clear()
+    d = athena.dispatcher.create_draft(kind="reply", body="Thanks! Clear the export cache, then try again.", case_id=case.id)
+    asyncio.run(athena.dispatcher.submit(d))
+    assert [r.url.path for r in posted(fake)] == ["/api/conversations/11/threads"]
+
+
+def test_a_case_held_for_its_owner_takes_no_wait_from_a_helpdesk_clock_ahead_of_athenas(tmp_path, monkeypatch, fake):
+    """F3: a half-built case whose ticket went to someone the connection leaves out is held off the queue with no wait.
+    A later check or poll gives it none again, though FreeScout's time for the customer's message is later than the
+    mark (its clock runs ahead): the gates that keep the late acknowledgment and auto-send away stay shut."""
+    conversation(fake, 11, minutes_ago=300)
+    fake.convs[11]["threads"][0]["createdAt"] = at(-2)  # FreeScout's clock runs two minutes ahead of Athena's
+    from athena import owner_sla
+
+    athena = build(tmp_path, monkeypatch)  # the automatic acknowledgment is on
+    failing = [True]
+
+    async def once(ev):
+        if ev.event_type == "case.message.received" and failing[0]:
+            failing[0] = False
+            raise RuntimeError("the database is locked")
+        return None
+
+    athena.intake.interceptors.append(once)
+    assert bring(athena).errors == 1
+    retried(athena)
+    athena.connectors.get("freescout").settings["assignees"] = [-1, 12]
+    set_status(fake, 11, "active", assignee=SAM)
+    waited_out(athena)
+    bring(athena)
+    case = cases_by_ref(athena)["11"]
+    assert case.waiting_since is None and case.meta[BROUGHT_IN].get("held_for_owner")
+
+    sent: list[str] = []
+
+    async def notify_team(text: str, **kw: Any) -> None:
+        sent.append(text)
+
+    athena.dispatcher.notify_team = notify_team  # type: ignore[method-assign]
+    fake.calls.clear()
+    for step in ("sync", "poll", "sync"):
+        if step == "sync":
+            asyncio.run(sync(athena, pace=0))
+        else:
+            fake.convs[11]["updatedAt"] = fake.stamp()
+            poll(athena)
+        case = cases_by_ref(athena)["11"]
+        assert case.waiting_since is None and brought_in_quiet(case) and brought_in_wait(case), step
+    later = now() + timedelta(hours=athena.config.policy.stall_hours + 3)
+    asyncio.run(athena.supervisor.tick(later))
+    athena.config.features["owner_sla"] = True
+    asyncio.run(owner_sla.tick(athena, later))
+    case = cases_by_ref(athena)["11"]
+    assert [t for t in sent if case.id in t] == [] and not case.needs_attention
+    assert posted(fake) == [] and audits(athena, "sla.ack_drafted") == []  # no acknowledgment, no reply
+
+
+@pytest.mark.parametrize("then", ["a person approves an answer", "a teammate replies in FreeScout", "Athena approves an answer"])
+def test_after_a_background_resolve_a_persons_answer_lets_the_survey_and_follow_ups_go(tmp_path, monkeypatch, fake, then):
+    """F4: a background run resolved a quiet brought-in case, so its survey and follow-ups wait for a person to act. A
+    person approving an answer that goes out, or a teammate replying in FreeScout, is that person: from then on they go
+    as for any case resolved. An answer Athena approved on a person's behalf is not."""
+    desk(fake)
+    athena = build(tmp_path, monkeypatch)
+    athena.config.features.update({"csat_survey": True})
+    athena.config.policy.followups_require_approval = False  # follow-ups at L2: sent with nobody asked
+    bring(athena)
+    case = cases_by_ref(athena)["14"]
+    assert brought_in_quiet(case)
+    _resolve(athena, case.id, ToolContext(origin="proactive", case_id=case.id, extra={"background": True}))
+    assert cases_by_ref(athena)["14"].meta[BROUGHT_IN].get("resolved_unseen")
+    if then == "a teammate replies in FreeScout":  # as FreeScout's webhook for an agent's reply says it; the ticket stays pending
+        from athena.events import InboundEvent
+
+        asyncio.run(athena.ingest(InboundEvent(event_type="case.reply.sent", source="freescout", idempotency_key="reply:1404",
+                                               payload={"thread_ref": "14", "external_message_id": "1404", "at": at(-1), "by": SAM})))
+        assert cases_by_ref(athena)["14"].status == "resolved"
+    else:
+        d = athena.dispatcher.create_draft(kind="reply", body="Fixed in 2.1: update and it works again.", case_id=case.id)
+        d = asyncio.run(athena.dispatcher.submit(d))
+        via = "auto_send" if then == "Athena approves an answer" else "web"
+        d = asyncio.run(athena.dispatcher.approve(d.id, "alex", revision=d.revision, content_hash=d.content_hash, via=via))
+        assert d.status == "sent"
+    fake.calls.clear()
+    later = now() + timedelta(days=4)
+    surveys = asyncio.run(athena.feedback.send_surveys(now() + timedelta(hours=3)))
+    asyncio.run(athena.supervisor._run_due_jobs(later))
+    with athena.db.session() as s:
+        kinds = sorted(d.kind for d in s.scalars(select(Draft).where(Draft.case_id == case.id, Draft.kind.in_(("survey", "followup")))))
+    if then == "Athena approves an answer":
+        assert surveys == 0 and kinds == []
+    elif then == "a teammate replies in FreeScout":  # as for any case: the teammate who answered owns the follow-ups
+        assert surveys == 1 and kinds == ["survey"]
+    else:
+        assert surveys == 1 and kinds == ["followup", "followup", "survey"]
+
+
+def test_a_bring_in_whose_lease_was_taken_over_after_its_last_renewal_writes_nothing_over_the_new_holder(
+        tmp_path, monkeypatch, fake):
+    """F5 (A9's second renewal): the lease is taken over after the last renewal in the pass (here while it counts the
+    last mailbox's cases), with no read left to notice. The check before anything is written stops it."""
+    athena = taken_in(tmp_path, monkeypatch, fake)  # every ticket has a case: no read renews the lease
+    conn = next(iter(helpdesk_sync._bring_in_connectors(athena)))
+    real = helpdesk_sync._latest_cases
+    calls = [0]
+
+    def latest(athena_, name, refs):
+        calls[0] += 1
+        if calls[0] == 2:  # the count after mailbox 1, the only one this pass lists
+            athena.db.kv_set(helpdesk_sync.NS, helpdesk_sync.LEASE_KEY, {"by": "elsewhere:1", "at": time.time(), "since": time.time()})
+            athena.db.kv_set(helpdesk_sync.NS, f"open:{conn.name}", {"theirs": True})
+            athena.db.kv_set(helpdesk_sync.NS, f"passed:{conn.name}", {"seen": {"theirs": {}}, "unfinished": {}})
+        return real(athena_, name, refs)
+
+    monkeypatch.setattr(helpdesk_sync, "_latest_cases", latest)
+    result = bring(athena, only={conn.name: {"1"}})
+    assert calls[0] == 2 and result.errors == 1
+    assert athena.db.kv_get(helpdesk_sync.NS, f"open:{conn.name}") == {"theirs": True}
+    assert athena.db.kv_get(helpdesk_sync.NS, f"passed:{conn.name}") == {"seen": {"theirs": {}}, "unfinished": {}}
+    assert athena.db.kv_get(helpdesk_sync.NS, helpdesk_sync.LEASE_KEY)["by"] == "elsewhere:1"
+
+
+@pytest.mark.parametrize("held", [0, 50])
+def test_the_approval_quests_look_at_the_oldest_fifty_drafts_and_held_ones_dont_count(tmp_path, monkeypatch, fake, held):
+    """F6: the console's quests read the oldest 50 pending drafts, as before the bring-in (with no draft held, the same
+    quests as then): past those, a draft this person may approve gets no quest. A brought-in ticket's held draft gets
+    no quest and doesn't use up one of the 50."""
+    from athena import goals
+    from athena.identity import Principal
+
+    for cid in range(101, 101 + max(held, 1)):
+        conversation(fake, cid, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    bring(athena)
+    got = cases_by_ref(athena)
+    start = now() - timedelta(hours=5)
+    with athena.db.session() as s:
+        for i in range(held):  # the oldest: held for the day's notice
+            s.add(Draft(case_id=got[str(101 + i)].id, thread_key=f"held:{i}", kind="reply", body="Thanks for waiting.",
+                        status="pending", required_level=3, content_hash="0" * 64, meta={NOTICE_HELD: "brought_in"},
+                        created_at=start))
+        for i in range(56):  # then one this person may approve, 49 they may not, and six more they may
+            s.add(Draft(thread_key=f"note:{i}", kind="internal_note", body="A note.", status="pending",
+                        required_level=4 if 0 < i < 50 else 2, content_hash="0" * 64, created_at=start + timedelta(minutes=i + 1)))
+    engineer = Principal(id="sam", role="engineer", max_level=3)
+    found = goals._candidates(athena, engineer, now() + timedelta(hours=1), "UTC")
+    with athena.db.session() as s:
+        first = s.scalars(select(Draft.id).where(Draft.thread_key == "note:0")).one()
+    assert [ref for _, kind, ref, _ in found if kind == "approval"] == [first]
+
+
+def _mentions(things: Any, case_id: str) -> list[Any]:
+    return [x for x in things if case_id in repr(x)]
+
+
+@pytest.mark.parametrize("owner_sla", [False, True])
+def test_a_quiet_brought_in_ticket_shows_with_its_real_wait_and_nowhere_as_late_on_a_persons_own_views(
+        tmp_path, monkeypatch, fake, owner_sla):
+    """F2: a ticket brought in already waiting ten hours, assigned to Sam. Home, the bell and the inbox list it as no
+    one's overdue reply; "Waiting on us" lists it with its real wait and no target. Once the customer writes again it
+    is an ordinary ticket on each of them."""
+    from athena import morning, notifications
+    from athena import owner_sla as sla
+    from athena.inbox_stats import open_cases
+
+    conversation(fake, 11, minutes_ago=600)
+    set_status(fake, 11, "active", assignee=SAM)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    athena.config.features["owner_sla"] = owner_sla
+    bring(athena)
+    case = cases_by_ref(athena)["11"]
+    assert case.assignee == "sam" and brought_in_quiet(case) and case.first_response_at is None
+    sam, lou = athena.identity.get("sam"), athena.identity.get("lou")
+    at_ = now()
+
+    def views() -> dict[str, Any]:
+        rows = {r["id"]: r for r in open_cases(athena, sam, at=at_)[0]}
+        return {"home": _mentions(morning.needs_you(athena, sam, at_), case.id) + _mentions(morning.needs_you(athena, lou, at_), case.id),
+                "bell": _mentions(notifications._assigned(athena, sam, at_), case.id),
+                "inbox": rows.get(case.id), "queue": {r["id"]: r for r in sla.queue(athena, sam, at_)}.get(case.id)}
+
+    got = views()
+    assert got["home"] == [] and got["bell"] == []
+    assert got["inbox"]["wait"] == "Waiting 10 h" and got["inbox"]["wait_tone"] == ""
+    if owner_sla:
+        row = got["queue"]
+        assert (row["tone"], row["overdue"], row["left_min"], row["percent"]) == ("info", False, None, 0)
+        assert row["words"] == "waiting 10 h" and row["left_words"] == "brought in already waiting"
+        block = sla.shift_block(athena, sam, at_)
+        assert (block["waiting"], block["past"], block["due_soon"]) == (1, 0, 0)
+    else:
+        assert got["queue"] is None
+
+    thread(fake, 11, "customer", minutes_ago=-1)  # the customer writes again
+    fake.convs[11]["updatedAt"] = fake.stamp()
+    poll(athena)
+    case = cases_by_ref(athena)["11"]
+    assert not brought_in_quiet(case)
+    at_ = now() + timedelta(hours=1)  # the reply clocks run from when Athena made the case
+    got = views()
+    assert got["home"] != [] and got["bell"] != []
+    assert got["inbox"]["wait"].endswith("past target") if owner_sla else got["inbox"]["wait"].startswith("First reply overdue")
+    assert got["inbox"]["wait_tone"] == "bad"
+    if owner_sla:
+        assert got["queue"]["quiet"] is False and got["queue"]["left_min"] is not None
+
+
+def test_a_quiet_brought_in_ticket_is_nowhere_urgent_late_or_at_risk_for_the_team(tmp_path, monkeypatch, fake):
+    """F2: a sev1 ticket brought in already waiting ten hours, with an engineering issue past its update. The briefing,
+    the hand-off, Health, the product owner's report, the risk flags and the engineering-update check leave it alone
+    until the customer writes again; then it is urgent and late as any other."""
+    from athena import health_report, reports
+    from athena.db import DevIssue, TeamMember
+    from athena.db_flags import CaseFlag
+    from athena.techwatch.reports import product_health
+
+    conversation(fake, 11, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    bring(athena)
+    case_id = cases_by_ref(athena)["11"].id
+    with athena.db.session() as s:
+        case = s.get(Case, case_id)
+        case.severity, case.needs_attention = "sev1", False
+        product = case.product_id
+        s.add(DevIssue(case_id=case_id, url="https://github.com/acme/klasio/issues/7", title="Export breaks", state="open",
+                       owner="tom", next_update_due=now() - timedelta(hours=1)))
+    assert brought_in_quiet(cases_by_ref(athena)["11"])
+    lou = athena.identity.get("lou")
+    member = TeamMember(principal_id="lou", timezone="UTC")
+    klasio = next(p for p in athena.products.all() if p.id == product)
+    sent: list[str] = []
+
+    async def notify_team(text: str, **kw: Any) -> None:
+        sent.append(text)
+
+    athena.dispatcher.notify_team = notify_team  # type: ignore[method-assign]
+
+    def team_views(at_: Any = None) -> dict[str, Any]:
+        rows = {r["title"]: r for g in health.collect(athena)["groups"] for r in g["rows"]}
+        return {"briefing": reports.daily_briefing(athena), "handoff": athena.team.handoff(member, lou, at_ or now()),
+                "clocks": rows["Reply clocks"]["value"], "urgent": product_health(athena, klasio)["urgent_open_cases"],
+                "overdue": reports.metrics(athena, days=1)["engineering_updates_overdue"]}
+
+    got = team_views()
+    assert case_id not in got["briefing"] and "Engineering updates overdue" not in got["briefing"]
+    assert "0 SLA at risk" in got["handoff"]
+    assert got["clocks"] == "1 waiting · 0 late"
+    assert got["urgent"] == [] and got["overdue"] == 0
+    assert asyncio.run(athena.riskflags._long_waits(now())) == 0
+    assert asyncio.run(athena.supervisor._dev_issue_updates(now())) == 0 and sent == []
+    with athena.db.session() as s:
+        assert s.scalars(select(CaseFlag).where(CaseFlag.case_id == case_id)).all() == []
+    assert not cases_by_ref(athena)["11"].needs_attention
+
+    thread(fake, 11, "customer", minutes_ago=-1)  # the customer writes again
+    fake.convs[11]["updatedAt"] = fake.stamp()
+    poll(athena)
+    assert not brought_in_quiet(cases_by_ref(athena)["11"])
+    later = now() + timedelta(hours=1)  # the reply clocks run from when Athena made the case
+    monkeypatch.setattr(health_report, "now", lambda: later)
+    got = team_views(later)
+    assert f"Urgent: {case_id}" in got["briefing"] and "Engineering updates overdue: 1" in got["briefing"]
+    assert "1 SLA at risk" in got["handoff"] and got["clocks"] == "1 waiting · 1 late"
+    assert [c["id"] for c in got["urgent"]] == [case_id] and got["overdue"] == 1
+    assert asyncio.run(athena.supervisor._dev_issue_updates(now())) == 1

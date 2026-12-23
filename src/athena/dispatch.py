@@ -21,7 +21,7 @@ from .db import Approval, Case, Customer, Database, Draft, Message, Outbound, Pr
 from .db_inbound import has_reply_channel
 from .db_notices import Notice
 from .evidence import as_list
-from .helpdesk import ATHENA, brought_in_quiet, brought_in_wait, freescout_user_id, team_answered
+from .helpdesk import ATHENA, brought_in_quiet, brought_in_wait, clear_resolved_unseen, freescout_user_id, team_answered
 from .identity import ConfigIdentityProvider, IdentityProvider
 from .policy import Level, Policy
 from .redact import forget_known
@@ -346,6 +346,8 @@ class Dispatcher:
                 return None
             if not has_reply_channel(case.thread_ref, case.meta):
                 return None
+            if brought_in_quiet(case):
+                return None  # issue #180: a ticket brought in already waiting is left as it is in FreeScout until it wakes
             if case.status == "closed":
                 return None  # closed in the helpdesk: a draft there could reopen it or sit unseen
             wait = (case.waiting_since or case.last_inbound_at or case.created_at).isoformat()
@@ -805,6 +807,10 @@ class Dispatcher:
                     if case.waiting_since is not None:
                         waited = round((now() - case.waiting_since).total_seconds() / 60, 1)
                     case.waiting_since, case.last_reply_by = None, ATHENA
+                    approved = select(Approval.id).where(Approval.draft_id == draft_id, Approval.decision == "approve",
+                                                         Approval.via != AUTO_SEND).limit(1)
+                    if s.scalars(approved).first() is not None:
+                        clear_resolved_unseen(case)  # issue #180: a person approved this answer, so a person has acted
                 if kind == "info_request":
                     case.status = "awaiting_customer"
                 case.last_activity_at = now()

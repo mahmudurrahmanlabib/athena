@@ -38,7 +38,7 @@ from sqlalchemy import case as sa_case
 
 from .db import Case, Customer, Product, ScheduledJob, now
 from .events import OPEN_STATUSES
-from .helpdesk import BROUGHT_IN
+from .helpdesk import BROUGHT_IN, brought_in_quiet
 from .overview import zone_for
 from .policy import Policy
 from .scope import scope_for
@@ -409,7 +409,7 @@ def sla_words(athena: Athena, rows: list[dict[str, Any]], cases: list[Case], pro
             continue
         if not rated(c):
             r["severity_words"], r["severity_tone"] = "Unrated", "muted"
-        timer = clock(athena, c, at, products.get(c.product_id or ""))
+        timer = None if brought_in_quiet(c) else clock(athena, c, at, products.get(c.product_id or ""))  # issue #180: no target
         if timer is not None:
             r["wait"] = f"{timer.words().capitalize()} · {timer.left_words()}"
             r["wait_tone"] = {"bad": "bad", "warn": "warn"}.get(timer.tone, "")
@@ -422,7 +422,9 @@ def _row(c: Case, customer: Customer | None, product: Product | None, types: dic
     open_ = c.status not in ("resolved", "closed")
     their_turn = open_ and c.status != "awaiting_customer" and c.last_inbound_at is not None and (
         c.last_outbound_at is None or c.last_inbound_at > c.last_outbound_at)
-    if open_ and c.kind == "customer" and c.first_response_at is None and at - c.created_at > sla:
+    if open_ and brought_in_quiet(c):  # issue #180: brought in already waiting: its real wait, and nothing overdue or late
+        wait, wait_tone = f"Waiting {ago_words(c.waiting_since or c.last_inbound_at or c.created_at, at)}", ""
+    elif open_ and c.kind == "customer" and c.first_response_at is None and at - c.created_at > sla:
         wait, wait_tone = f"First reply overdue · {ago_words(c.created_at, at)}", "bad"
     elif their_turn:
         waited = at - c.last_inbound_at  # type: ignore[operator]

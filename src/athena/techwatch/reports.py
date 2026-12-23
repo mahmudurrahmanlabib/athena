@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from ..db import Case, Incident, Product, now
 from ..db_techwatch import VulnItem
 from ..events import OPEN_STATUSES
+from ..helpdesk import brought_in_at, brought_in_quiet
 from ..owner_sla import send_private
 from ..ownership import owner_now
 
@@ -77,6 +78,8 @@ def product_health(athena: Athena, product: Product, *, days: int = 7) -> dict[s
         incident_ids = {c.incident_id for c in open_cases if c.incident_id}
         incidents = list(s.scalars(select(Incident).where(Incident.id.in_(incident_ids), Incident.status != "resolved"))) if incident_ids else []
         vulns = list(s.scalars(select(VulnItem).where(VulnItem.product_id == product.id, VulnItem.status.in_(("applies", "needs_review")))))
+    # Issue #180: a ticket brought in from the helpdesk is no new case, and its wait didn't start at the bring-in
+    created = [c for c in created if brought_in_at(c) is None]
     due = [c for c in created if c.first_response_at or c.created_at <= now() - sla]
     hit = [c for c in due if c.first_response_at and c.first_response_at - c.created_at <= sla]
     backlog: dict[str, int] = {}
@@ -91,7 +94,7 @@ def product_health(athena: Athena, product: Product, *, days: int = 7) -> dict[s
         "window_days": days,
         "open_incidents": [{"id": i.id, "title": i.title, "status": i.status} for i in incidents],
         "urgent_open_cases": [{"id": c.id, "title": c.title, "severity": c.severity, "status": c.status}
-                              for c in open_cases if c.severity in ("sev1", "sev2")],
+                              for c in open_cases if c.severity in ("sev1", "sev2") and not brought_in_quiet(c)],  # issue #180
         "first_response_sla": {"due": len(due), "met": len(hit), "rate": round(len(hit) / len(due), 3) if due else None},
         "open_vulnerabilities": {"applies": sum(by_severity.values()), "by_severity": by_severity,
                                  "needs_review": sum(1 for v in vulns if v.status == "needs_review")},

@@ -891,17 +891,23 @@ def queue(athena: Athena, principal: Principal, at: datetime | None = None, *, l
         if holder and holder not in names:
             person = athena.identity.get(holder)
             names[holder] = (person.name or person.id) if person is not None else holder
+        # Brought in already waiting (issue #180): on the queue with its real wait, but no target, so nothing late or overdue
+        # until the customer writes again; it sorts after the tickets that have a clock
+        quiet = brought_in_quiet(case)
         rows.append({"id": case.id, "title": case.title or "Untitled", "number": case.external_number,
                      "link": athena.connectors.case_link(case), "product": product.name if product else case.product,
                      "product_id": case.product_id, "customer": _who(customers.get(case.customer_id or "")),
                      "severity": case.severity if rated(case) else None,
                      "severity_words": SEVERITY_WORDS.get(case.severity, case.severity) if rated(case) else "unrated",
-                     "percent": round(c.percent), "tone": c.tone, "left_min": round(c.left), "words": c.words(),
-                     "left_words": c.left_words(), "overdue": c.is_overdue, "holder": holder,
+                     "percent": 0 if quiet else round(c.percent), "tone": "info" if quiet else c.tone,
+                     "left_min": None if quiet else round(c.left), "quiet": quiet,
+                     "words": f"waiting {minutes_words(c.elapsed)}" if quiet else c.words(),
+                     "left_words": "brought in already waiting" if quiet else c.left_words(),
+                     "overdue": False if quiet else c.is_overdue, "holder": holder,
                      "holder_name": "you" if holder == principal.id else names.get(holder or ""),
                      "claimed": bool(found), "mine": holder == principal.id, "draft_ready": case.id in drafted,
                      "drafting_by": (case.meta or {}).get("helpdesk_draft_by"), "waiting_since": c.waiting_since})
-    rows.sort(key=lambda r: r["left_min"])
+    rows.sort(key=lambda r: (r["quiet"], r["left_min"] or 0))
     return rows[:limit]
 
 
@@ -915,9 +921,9 @@ def shift_block(athena: Athena, principal: Principal, at: datetime | None = None
         held = [h for h in box["held"] if _still_relevant(athena, h, principal.id)]
         if take_held:
             athena.db.kv_set(OUT_NS, principal.id, {**box, "held": []})
-    return {"waiting": len(rows), "due_soon": sum(1 for r in rows if 0 < r["left_min"] <= 60),
-            "past": sum(1 for r in rows if r["left_min"] <= 0), "unowned": sum(1 for r in rows if not r["holder"]),
-            "mine": sum(1 for r in rows if r["mine"]), "held": held}
+    timed = [r["left_min"] for r in rows if r["left_min"] is not None]  # issue #180: a quiet brought-in ticket has no target
+    return {"waiting": len(rows), "due_soon": sum(1 for m in timed if 0 < m <= 60), "past": sum(1 for m in timed if m <= 0),
+            "unowned": sum(1 for r in rows if not r["holder"]), "mine": sum(1 for r in rows if r["mine"]), "held": held}
 
 
 def shift_words(block: dict[str, Any]) -> str:

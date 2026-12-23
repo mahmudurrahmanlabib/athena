@@ -262,14 +262,13 @@ class RiskFlags:
                 CaseFlag.org_id == self.org_id, CaseFlag.type == "at_risk", CaseFlag.cleared_at.is_(None))))
         raised = 0
         for c in waiting:
-            if c.id in flagged:
-                continue
+            if c.id in flagged or brought_in_quiet(c):
+                continue  # issue #180: a customer who waits from before the bring-in is a person's to answer, not at risk
             hours = (at - c.waiting_since).total_seconds() / 3600
             _, created = await self.raise_flag(c.id, "at_risk", reason=f"{LONG_WAIT} {hours:.0f}h for our reply.",
                                                evidence=[f"waiting since {c.waiting_since:%Y-%m-%d %H:%M} UTC, no reply since"],
                                                source="rule", actor="riskflags")
-            # The flag goes up either way; a brought-in wait (issue #180) isn't counted in the team's notice of new ones.
-            raised += int(bool(created) and not brought_in_quiet(c))
+            raised += int(bool(created))
         return raised
 
     def _clear_finished_waits(self) -> int:

@@ -18,7 +18,7 @@
 {% if request.query_params.get('msg') %}<p class="note sla-said" role="status">{{ request.query_params.get('msg') }}</p>{% endif %}
 {% if sla %}
 <div class="panel sla-panel tone-{{ sla.tone }}">
-  <b>{{ 'Overdue' if sla.overdue else ('Missed the target' if sla.left_min <= 0 else 'Waiting on us') }}</b>
+  <b>{{ 'Overdue' if sla.overdue else ('Missed the target' if sla.left_min is not none and sla.left_min <= 0 else 'Waiting on us') }}</b>
   <span>{{ sla.words }} · {{ sla.left_words }}{% if sla.severity_words %} · {{ sla.severity_words }}{% endif %}</span>
   <span>{% if sla.holder %}{{ 'You have it' if sla.mine else sla.holder_name ~ (' is on it' if sla.claimed else ' owns it') }}{% else %}Nobody owns it{% endif %}{% if sla.drafting_by %} · {{ sla.drafting_by }} is drafting in the helpdesk{% endif %}</span>
   {% if not sla.mine %}<span class="cluster">

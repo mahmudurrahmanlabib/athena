@@ -21,6 +21,7 @@ from sqlalchemy import func, select
 
 from . import model_health, no_reply, permissions
 from .db import AgentRun, Case, Customer, Draft, Incident, Knowledge, Message, now
+from .helpdesk import brought_in_at
 from .identity import SEE_ALL_ROLES
 from .knowledge_coverage import coverage
 from .scope import Scope, scope_for
@@ -173,7 +174,8 @@ def overview(athena: Athena, principal: Principal, *, product_id: str | None = N
     pending = [d for d in athena.dispatcher.pending(scope=scope)
                if product is None or _draft_product(athena, d) == product.id]
 
-    customer_cases = [c for c in created if c.kind == "customer"]
+    # A ticket brought in from the helpdesk (issue #180) is no new case today, and its wait didn't start at the bring-in
+    customer_cases = [c for c in created if c.kind == "customer" and brought_in_at(c) is None]
     due = [c for c in customer_cases if c.first_response_at is not None or at - c.created_at > sla]
     inside = [c for c in due if c.first_response_at is not None and c.first_response_at - c.created_at <= sla]
     hats = {

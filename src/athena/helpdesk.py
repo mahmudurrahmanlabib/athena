@@ -188,6 +188,14 @@ def resolved_unseen(case: Any) -> bool:
     return isinstance(mark, dict) and bool(mark.get(RESOLVED_UNSEEN))
 
 
+def clear_resolved_unseen(case: Any) -> None:
+    """A person acted on the case (approved an answer that went out, or replied in the helpdesk): the survey and the
+    follow-ups go as for any case resolved, from here on."""
+    mark = (case.meta or {}).get(BROUGHT_IN)
+    if isinstance(mark, dict) and RESOLVED_UNSEEN in mark:
+        case.meta = {**case.meta, BROUGHT_IN: {k: v for k, v in mark.items() if k != RESOLVED_UNSEEN}}
+
+
 SYNC_NS = "helpdesk_sync"  # where the helpdesk check and the bring-in keep what they remember (helpdesk_sync.NS)
 
 

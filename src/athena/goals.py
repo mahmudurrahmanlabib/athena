@@ -438,15 +438,21 @@ def _candidates(athena: Athena, who: Principal, at: datetime, tz: str) -> list[t
     day_end = _utc(local_now(tz, at).date() + timedelta(days=1), tz)
     out: list[tuple[str, str, str, str]] = []
     with athena.db.session() as s:
-        drafts = s.scalars(select(Draft).where(Draft.status == "pending").order_by(Draft.created_at)).all()
-        for d in drafts:
+        # The oldest 50 pending drafts, as ever; a brought-in ticket's held draft (issue #180) gets no card anywhere (the
+        # day's one notice counts it), so it doesn't take one of the 50 either. Read in pages, so a big bring-in stays cheap.
+        examined = 0
+        for d in s.scalars(select(Draft).where(Draft.status == "pending").order_by(Draft.created_at)
+                           .execution_options(yield_per=50)):
+            if athena.dispatcher.card_held(d):
+                continue
+            examined += 1
+            if examined > 50:
+                break
             case = s.get(Case, d.case_id) if d.case_id else None
             if d.case_id and not scope.allows_case(case):
                 continue
             if not athena.policy.can_approve(who, d.required_level, case.product_id if case else None):
                 continue
-            if athena.dispatcher.card_held(d):
-                continue  # issue #180: a brought-in ticket's draft gets no card anywhere; the day's one notice counts it
             out.append((f"approval:{d.id}", "approval", d.id, ""))
             if len([o for o in out if o[1] == "approval"]) >= 5:
                 break

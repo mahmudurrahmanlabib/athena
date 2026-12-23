@@ -331,6 +331,9 @@ class Supervisor:
             due = s.scalars(select(DevIssue).where(DevIssue.next_update_due.is_not(None), DevIssue.next_update_due <= at,
                                                    DevIssue.state.not_in(("verified", "closed")))).all()
             due = [i for i in due if "dev_overdue" not in off.get(getattr(s.get(Case, i.case_id), "product_id", None) or "", ())]
+            # Issue #180: no overdue notice while the case's customer still waits from before the bring-in; it comes
+            # once they write again or the team answers, as for any case.
+            due = [i for i in due if (c := s.get(Case, i.case_id)) is None or not brought_in_quiet(c)]
             for issue in due:
                 issue.next_update_due = at + timedelta(hours=24)
                 case = s.get(Case, issue.case_id)

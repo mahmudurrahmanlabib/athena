@@ -683,9 +683,10 @@ class TeamDesk:
         with self.db.session() as s:
             waiting = s.scalar(scope.filter_cases(select(func.count()).select_from(Case).where(
                 Case.org_id == org, Case.status == "awaiting_customer"))) or 0
-            at_risk = s.scalar(scope.filter_cases(select(func.count()).select_from(Case).where(
+            risky = s.scalars(scope.filter_cases(select(Case).where(
                 Case.org_id == org, Case.kind == "customer", Case.status.in_(OPEN_STATUSES), Case.first_response_at.is_(None),
-                Case.created_at <= at - timedelta(minutes=policy.first_response_minutes / 2)))) or 0
+                Case.created_at <= at - timedelta(minutes=policy.first_response_minutes / 2)))).all()
+            at_risk = sum(1 for c in risky if not brought_in_quiet(c))  # issue #180: a quiet brought-in ticket is not at risk
             pending = s.scalar(_drafts_in(scope, select(func.count()).select_from(Draft).where(
                 Draft.status == "pending", Draft.required_level <= who.max_level))) or 0
             jobs = select(ScheduledJob.due_at).where(

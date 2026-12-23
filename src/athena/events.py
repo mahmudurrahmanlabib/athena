@@ -21,6 +21,7 @@ from .helpdesk import (
     HELD,
     WROTE_AFTER,
     brought_in_at,
+    clear_resolved_unseen,
     display_name,
     held_for_owner,
     note_wrote_after,
@@ -658,6 +659,8 @@ class Intake:
             case.last_outbound_at = max(filter(None, (case.last_outbound_at, at)))
             case.last_activity_at = max(filter(None, (case.last_activity_at, at)))
             case.last_reply_by = (person or name)[:200]
+            if (since := brought_in_at(case)) is not None and at > since:
+                clear_resolved_unseen(case)  # issue #180: a teammate answered after the bring-in, so a person has acted
             s.add(Message(case_id=case.id, direction="outbound", author=name, body="", connector=ev.source,
                           external_id=ext, created_at=at))
             answered = case.waiting_since is None or at >= case.waiting_since
@@ -769,7 +772,12 @@ class Intake:
                 changes["status"] = "investigating"
             elif target is not None:
                 case.status = changes["status"] = target
-            if "waiting_since" in p and case.status != "closed":
+            # Issue #180: a case the bring-in left to an owner the connection leaves out had its wait cleared then
+            # (HELD). The customer still waits from before for someone else: a later check or poll gives it no wait
+            # again, whatever either clock says, until the customer writes or the bring-in finishes the case.
+            held = isinstance(mark, dict) and bool(mark.get(HELD)) and not mark.get(WROTE_AFTER) and not p.get("bring_in") \
+                and case.waiting_since is None
+            if "waiting_since" in p and case.status != "closed" and not held:
                 waiting = parse_time(p.get("waiting_since"))
                 if old_wait and waiting is not None and mark_at is not None and waiting > mark_at:
                     waiting = case.waiting_since  # the wait from before the bring-in stays, as intake kept it

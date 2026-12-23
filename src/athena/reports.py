@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from .adoption import adoption, shows_adoption
 from .db import AgentRun, Case, DevIssue, Draft, Incident, ScheduledJob, now
 from .events import OPEN_STATUSES
-from .helpdesk import brought_in_at
+from .helpdesk import brought_in_at, brought_in_quiet
 from .scope import Scope
 
 if TYPE_CHECKING:
@@ -37,8 +37,10 @@ def metrics(athena: Athena, days: int = 7, *, scope: Scope | None = None) -> dic
         pending = s.scalar(only(select(func.count()).select_from(Draft).where(Draft.status == "pending"), Draft.case_id)) or 0
         incidents = s.scalars(select(Incident).where(Incident.org_id == org, Incident.status != "resolved")).all()
         runs = s.scalars(select(AgentRun).where(AgentRun.started_at >= since)).all()
-        dev_overdue = s.scalar(only(select(func.count()).select_from(DevIssue).where(
-            DevIssue.next_update_due <= now(), DevIssue.state.not_in(("verified", "closed"))), DevIssue.case_id)) or 0
+        overdue_for = s.scalars(only(select(DevIssue.case_id).where(
+            DevIssue.next_update_due <= now(), DevIssue.state.not_in(("verified", "closed"))), DevIssue.case_id)).all()
+        # A ticket brought in already waiting (issue #180) is nobody's late engineering update until it wakes
+        dev_overdue = sum(1 for cid in overdue_for if (c := s.get(Case, cid)) is None or not brought_in_quiet(c))
         followups_due = s.scalar(only(select(func.count()).select_from(ScheduledJob).where(
             ScheduledJob.status == "pending", ScheduledJob.kind.in_(("followup_1", "followup_2")),
             ScheduledJob.due_at <= now() + timedelta(days=1)), ScheduledJob.case_id)) or 0
@@ -95,11 +97,12 @@ def daily_briefing(athena: Athena, *, scope: Scope | None = None) -> str:
     scope = scope or Scope(None)
     with athena.db.session() as s:
         urgent = s.scalars(scope.filter_cases(select(Case).where(Case.org_id == org, Case.status.in_(OPEN_STATUSES),
-                                                                 Case.severity.in_(("sev1", "sev2")))).limit(10)).all()
+                                                                 Case.severity.in_(("sev1", "sev2"))))).all()
         waiting = s.scalars(scope.filter_cases(select(Case).where(Case.org_id == org, Case.status.in_(OPEN_STATUSES),
-                                                                  Case.needs_attention.is_(True))).limit(10)).all()
-    urgent = [c for c in urgent if scope.allows_case(c)]
-    waiting = [c for c in waiting if scope.allows_case(c)]
+                                                                  Case.needs_attention.is_(True)))).all()
+    # A ticket brought in already waiting (issue #180) is in the daily notice, not here: it is not urgent until it wakes
+    urgent = [c for c in urgent if scope.allows_case(c) and not brought_in_quiet(c)][:10]
+    waiting = [c for c in waiting if scope.allows_case(c) and not brought_in_quiet(c)][:10]
     lines = [f"Athena daily briefing — {now():%Y-%m-%d}"]
     lines.append(f"New cases (24h): {m['new_customer_cases']} · resolved: {m['resolved']} · "
                  f"pending approvals: {m['pending_approvals']} · follow-ups due: {m['followups_due_24h']}")

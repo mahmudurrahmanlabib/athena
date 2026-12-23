@@ -41,7 +41,7 @@ from sqlalchemy import func, or_, select
 from . import permissions
 from .db import Case, Customer, Draft, Incident, Knowledge, Outbound, now
 from .events import OPEN_STATUSES
-from .helpdesk import BROUGHT_IN
+from .helpdesk import BROUGHT_IN, brought_in_quiet
 from .inbox_stats import KINDS, NOUN, SLUG, ago_words, classify, connector_types, duration_words
 from .overview import KIND_WORDS
 from .policy import Policy
@@ -195,8 +195,9 @@ def _assigned(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]
     if athena.config.feature(FEATURE):  # round 10: the queue on their inboxes (owner_sla.py)
         out = []
         for r in queue(athena, p, at):
-            if not (r["mine"] or (not r["holder"] and r["percent"] >= 50)):
-                continue  # theirs, or nobody's and getting late; the rest of the queue is on the home page
+            if r["quiet"] or not (r["mine"] or (not r["holder"] and r["percent"] >= 50)):
+                continue  # theirs, or nobody's and getting late; the rest of the queue is on the home page (issue #180: a
+                # ticket brought in already waiting rings no bell until the customer writes again)
             title = f"{r['customer']} is waiting on your reply" if r["mine"] else f"Nobody owns this: {r['customer']} is waiting"
             bits = [f"“{r['title'][:80]}”", "assigned to you" if r["mine"] else "take it?", r["words"], r["left_words"]]
             if r["draft_ready"]:
@@ -215,7 +216,8 @@ def _assigned(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]
         cases = list(s.scalars(scope.filter_cases(select(Case).where(
             Case.org_id == athena.config.organization_id, Case.assignee == p.id, Case.kind == "customer",
             Case.status.in_(OPEN_STATUSES), Case.status != "awaiting_customer", Case.waiting_since.is_not(None),
-            Case.id.not_in(drafted))).order_by(Case.waiting_since.desc()).limit(PER_KIND)))
+            Case.id.not_in(drafted))).order_by(Case.waiting_since.desc()).limit(500)))
+        cases = [c for c in cases if not brought_in_quiet(c)][:PER_KIND]  # issue #180: no bell for a quiet brought-in ticket
         cids = {c.customer_id for c in cases if c.customer_id}
         customers = {c.id: c for c in s.scalars(select(Customer).where(Customer.id.in_(cids)))} if cids else {}
     owner_sla = athena.config.feature(FEATURE)

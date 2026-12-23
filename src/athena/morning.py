@@ -42,6 +42,7 @@ from sqlalchemy import func, or_, select
 from .db import Case, Customer, Draft, Incident, Knowledge, Product, QuestLog, ScheduledJob, now
 from .events import OPEN_STATUSES
 from .evidence import as_list
+from .helpdesk import brought_in_quiet
 from .permissions import triages_unassigned
 from .policy import Policy
 from .products import auto_send_mode
@@ -245,6 +246,8 @@ def needs_you(athena: Athena, principal: Principal, at: datetime | None = None) 
             product_id = case.product_id if case is not None else None
             if d.id in scheduled or not athena.policy.can_approve(principal, d.required_level, product_id):
                 continue
+            if athena.dispatcher.card_held(d):
+                continue  # issue #180: a brought-in ticket's draft waits for the customer; the day's one notice counts it
             items.append(_draft_item(d, case, customers.get(case.customer_id or "") if case else None, at, sla))
             if case is not None:  # round 10: the ticket or chat, opened where it lives
                 items[-1].extra["link"] = athena.connectors.case_link(case)
@@ -264,8 +267,8 @@ def needs_you(athena: Athena, principal: Principal, at: datetime | None = None) 
         )).order_by(Case.created_at).limit(200))) if scope.cases else []
         more = _customers(s, candidates)
         for c in candidates:
-            if c.id in drafted:
-                continue
+            if c.id in drafted or brought_in_quiet(c):
+                continue  # issue #180: a ticket brought in already waiting is no one's overdue reply until the customer writes
             item = _case_item(c, more.get(c.customer_id or ""), at, sla, principal.id, waiting, suggested)
             if item is not None:
                 item.extra["link"] = athena.connectors.case_link(c)
