@@ -462,6 +462,13 @@ class Athena:
                 stats["freescout_people"] = fs
         except Exception:
             log.exception("FreeScout access check failed")
+        try:  # features.first_reply: one person takes new tickets and chats, and the customer hears from them at once
+            from .first_reply import tick as first_reply_tick
+
+            if (first := await first_reply_tick(self)) is not None:
+                stats["first_reply"] = first
+        except Exception:
+            log.exception("first replies failed")
         try:  # owners for waiting tickets nobody owns (policy.auto_assign, per product); before the SLA, which nudges owners
             from .assign import tick as assign_tick
 

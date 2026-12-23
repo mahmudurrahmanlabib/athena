@@ -61,6 +61,7 @@ NOTICE_KINDS = (
     "approval",          # a draft waits for a reviewer
     "delivery_failed",   # an approved send failed
     "delivery_unknown",  # a send never confirmed
+    "new_message",       # a customer opened a ticket or chat, or wrote again after our reply (proactive.new_message_alerts)
     "sla_risk",          # first response is late
     "stalled",           # no activity for stall_hours
     "dev_overdue",       # an engineering update is overdue
@@ -127,6 +128,9 @@ def content_hash(*, body: str, subject: str | None, connector: str | None, desti
 
 
 NO_CHANNEL = "this case came from a webhook and has no reply channel, so nothing can be sent to the customer from it"
+
+
+FIRST = "first"  # an acknowledgment's meta.stage: the first reply in someone's name (first_reply.py)
 
 
 def on_hold(draft: Draft) -> bool:
@@ -631,7 +635,7 @@ class Dispatcher:
         it: must_confirm_unanswered)."""
         with self.db.session() as s:
             d = s.get(Draft, draft_id)
-            if d is None or not (d.kind in ANSWER_KINDS or on_hold(d)) or not d.case_id:
+            if d is None or not (d.kind in ANSWER_KINDS or on_hold(d) or (d.meta or {}).get("stage") == FIRST) or not d.case_id:
                 return None
             case = s.get(Case, d.case_id)
             if case is None or not has_reply_channel(case.thread_ref, case.meta):

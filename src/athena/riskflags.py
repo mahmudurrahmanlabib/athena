@@ -324,7 +324,10 @@ class RiskFlags:
     async def _reopens(self) -> int:
         n = self.config.risk_flags.reopen_threshold
         with self.db.session() as s:
-            counts = s.execute(select(AuditEvent.case_id, func.count(), func.max(AuditEvent.created_at)).where(
+            # Joined to the case: the audit log outlives a case deleted by the retention rules, and a flag on one that is
+            # gone would fail the whole round, every round.
+            counts = s.execute(select(AuditEvent.case_id, func.count(), func.max(AuditEvent.created_at)).join(
+                Case, Case.id == AuditEvent.case_id).where(
                 AuditEvent.org_id == self.org_id, AuditEvent.action == "case.reopened", AuditEvent.case_id.is_not(None))
                 .group_by(AuditEvent.case_id).having(func.count() >= n)).all()
             flagged = self._at_risk(s)

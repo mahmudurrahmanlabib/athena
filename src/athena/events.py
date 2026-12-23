@@ -16,7 +16,17 @@ from sqlalchemy.exc import IntegrityError
 from . import closing, jev_supervisor
 from .db import Case, Customer, Database, DevIssue, Draft, Event, Incident, IncidentResource, Message, Product, ScheduledJob, new_id, now
 from .followups import note_inbound
-from .helpdesk import BROUGHT_IN, brought_in_at, display_name, note_wrote_after, parse_time, person_for, read_in_before, status_after
+from .helpdesk import (
+    BROUGHT_IN,
+    WROTE_AFTER,
+    brought_in_at,
+    display_name,
+    note_wrote_after,
+    parse_time,
+    person_for,
+    read_in_before,
+    status_after,
+)
 from .products import ProductStore, product_for_repo
 from .redact import forget_known, redact
 
@@ -31,6 +41,7 @@ log = logging.getLogger("athena.intake")
 # first attempt), up to five times in all. After that Health shows it and a person decides.
 MAX_ATTEMPTS = 5
 RETRY_AFTER = timedelta(seconds=60)
+NEW_MESSAGE_AGE = timedelta(hours=24)  # an older message, met while catching up on a backlog, is no news
 # Only an email address is guarded against a silent change (a marketplace reply goes to the post it answers).
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -313,9 +324,14 @@ class Intake:
                             body=body, connector=ev.source, external_id=message_key, created_at=written)
             s.add(wrote)
             s.flush()
+            spoke_up = False  # issue #180: the customer's first word after the bring-in, which the team hasn't heard of yet
             if not created:  # issue #180: a message newer than anything the bring-in read in is the customer writing again
+                quiet = isinstance(mark := (case.meta or {}).get(BROUGHT_IN), dict) and not mark.get(WROTE_AFTER)
                 note_wrote_after(case, parse_time(p.get("at")), written, bring_in=bool(p.get("bring_in")), external_id=message_key)
+                spoke_up = quiet and bool(((case.meta or {}).get(BROUGHT_IN) or {}).get(WROTE_AFTER))
             case_id, product_id = case.id, case.product_id
+            title, product_name = case.title, case.product
+            waits_again = False
             if kept_closed is None:
                 if not created and self.config.feature("off_hours") and self.config.off_hours.enabled:
                     note_unjudged(case, wrote.id)  # callback.py judges every message since the last judgment, never only the newest
@@ -336,6 +352,7 @@ class Intake:
                 if case.kind == "customer" and case.waiting_since is None and (
                         case.last_outbound_at is None or written > case.last_outbound_at):
                     case.waiting_since = written
+                    waits_again = True
                     if created and p.get("bring_in") and (mark_at := brought_in_at(case)) is not None and written > mark_at:
                         # Issue #180: the bring-in read this before its mark, though intake's retry stores it later (no
                         # time from the helpdesk, or a helpdesk clock ahead of Athena's): the wait began before the mark.
@@ -377,6 +394,13 @@ class Intake:
             self._community_notice(result, where=where, title=str(p.get("subject") or "new activity"),
                                    author=str((p.get("customer") or {}).get("name") or ""), url=str(p.get("reply_to") or ""),
                                    body=body.rsplit("\n\n[", 1)[0])
+        elif self.config.proactive.new_message_alerts and now() - written <= NEW_MESSAGE_AGE and (created or reopened or waits_again or spoke_up) \
+                and not p.get("bring_in"):  # issue #180: what the bring-in reads is old news, however recently it was stored
+            what = "New" if created else ("Customer came back" if reopened else "Customer replied")
+            excerpt = " ".join(body.split())
+            excerpt = excerpt[:300] + ("…" if len(excerpt) > 300 else "")
+            text = f"📩 {what} · {product_name or 'no product yet'}: {title}" + (f"\n> {excerpt}" if excerpt else "")
+            result.then.append(lambda: self.dispatcher.notify_team(text, case=case_id, kind="new_message"))
         return result
 
     async def _on_voice_call(self, ev: InboundEvent) -> IngestResult:
