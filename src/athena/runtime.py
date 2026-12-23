@@ -28,6 +28,7 @@ from . import (
     person_tools,
     product_voice,
     scope,
+    ticket_changes,
 )
 from . import connectors as _connectors  # noqa: F401  (registers connector types)
 from .access import Access
@@ -774,6 +775,8 @@ class Athena:
                 return None
             case.needs_attention = False  # claim it; new activity will raise the flag again
             learning = bool((case.meta or {}).get("learning_pending"))
+        run_ctx = ctx or ToolContext(origin="proactive", case_id=case_id)
+        ticket_changes.read_case(run_ctx.extra, self.db, case_id)  # issue 178: what this run read, for a close on send
         snapshot = case_snapshot(self, case_id)
         if learning:
             reason = "This case is closed. Put on the knowledge hat: capture anything reusable it taught, then stop."
@@ -794,7 +797,6 @@ class Athena:
                     return adapted  # the answer waits for a person like any draft
                 reason += f" A verified knowledge entry ({route.knowledge_id}) may answer this: check it, and draft from it if it does."
         task = self._case_task(case_id, reason, snapshot=snapshot)
-        run_ctx = ctx or ToolContext(origin="proactive", case_id=case_id)
         routed = self._route(run_ctx, "draft", case_id, deep_triage=route is not None and route.model == "deep")
         result = await self._guarded_run(f"case:{case_id}", task, run_ctx, listener=listener, case_id=case_id, model_id=routed)
         self.triage.after_run(case_id, started)
@@ -873,6 +875,7 @@ class Athena:
         else:
             reason = f"{name} asked for a draft reply on this case. " + self.draft_steps(ctx)
             work = f"Draft requested by {name}"
+        ticket_changes.read_case(ctx.extra, self.db, case_id)  # issue 178: what this run read, for a close on send
         task = self._case_task(case_id, reason, work=work)
         if run_env is None:  # the team's AI: Sonnet drafts, Opus takes heavy cases (features.model_routing)
             model_id = self._route(ctx, "draft", case_id, current=model_id) or model_id

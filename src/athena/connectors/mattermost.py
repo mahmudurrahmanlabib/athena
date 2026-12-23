@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from .base import WebhookReply, register
-from .chat_bot import Button, ChatBot, ChatMessage, Field, Posted, Row, approval_key
+from .chat_bot import TICKET_TOO_LONG, Button, ChatBot, ChatMessage, Field, Posted, Row, approval_key
 
 log = logging.getLogger("athena.mattermost")
 
@@ -94,10 +94,14 @@ class Mattermost(ChatBot):
             attachment["text"] += f"\n\n{outcome}"
         else:
             value = approval_key(draft)
-            attachment["actions"] = [
-                {"id": "approve", "name": draft.get("approve_label") or "Approve", "style": "primary", "integration": self._integration(APPROVE, value)},
-                {"id": "reject", "name": "Reject", "style": "danger", "integration": self._integration(REJECT, value)},
-            ]
+            approve = {"id": "approve", "name": draft.get("approve_label") or "Approve", "style": "primary",
+                       "integration": self._integration(APPROVE, value)}
+            if not self.ticket_fits(attachment["text"], draft):  # issue 178: no Approve for a ticket change the card cuts off
+                approve = None
+                note = TICKET_TOO_LONG + (f" [Open the draft]({draft['console_url']})" if draft.get("console_url") else "")
+                attachment["text"] = f"{note}\n\n{text}"[:7000]
+            attachment["actions"] = [a for a in (approve, {"id": "reject", "name": "Reject", "style": "danger",
+                                                           "integration": self._integration(REJECT, value)}) if a]
         return [attachment]
 
     def attachments(self, rows: list[Row]) -> list[dict[str, Any]]:

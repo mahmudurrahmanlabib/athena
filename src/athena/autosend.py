@@ -252,8 +252,8 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
 
     # issue 178: a per-draft ticket change (a close or tags) always has a person approve it. A customer's message could
     # talk the model into adding or removing a routing tag, and the reviewer is the one who sees the change.
-    if (ticket := (draft.meta or {}).get(ticket_changes.KEY)) and any(ticket.get(k) for k in ("close", "tags_add", "tags_remove")):
-        return held("changes_ticket", f"A reply that changes the ticket waits for a person: {ticket_changes.line({'ticket': ticket})}.")
+    if changes := ticket_changes.change_line(draft.meta):  # the same rule as dispatch.submit, so the two can't drift
+        return held("changes_ticket", f"A reply that changes the ticket waits for a person: {changes}.")
     if paused(db):  # the run-time off switch (pause/resume below), read every time
         return held("paused")
     policy = Policy(config)

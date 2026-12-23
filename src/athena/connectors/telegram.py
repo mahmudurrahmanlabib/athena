@@ -57,7 +57,7 @@ class Telegram(Connector):
                      kind: str | None = None) -> None:
         """Every team chat (or the routed one) hears it. A chat that refuses it doesn't stop the others; only when every
         chat refused it does this raise, so the dispatcher keeps the notice and tries again later."""
-        from .chat_bot import CLOSE_KINDS, private
+        from .chat_bot import CLOSE_KINDS, TICKET_TOO_LONG, private
 
         # Like Slack and Mattermost: the team chat sees the case, not the customer's email address or phone number.
         if draft is None and case and case.get("judgments"):  # features.jev_supervisor
@@ -84,10 +84,11 @@ class Telegram(Connector):
             from .chat_bot import approval_key
 
             key = approval_key(draft)  # a:drf_…:rev:hash16 stays inside Telegram's 64 bytes
-            markup = {"inline_keyboard": [[
-                {"text": f"✅ {draft.get('approve_label') or 'Approve'}", "callback_data": f"a:{key}"},
-                {"text": "✖️ Reject", "callback_data": f"r:{key}"},
-            ]]}
+            approve = {"text": f"✅ {draft.get('approve_label') or 'Approve'}", "callback_data": f"a:{key}"}
+            if ticket and ticket.rstrip("\n") not in text[:4000]:  # issue 178: no Approve for a ticket change the cut hides
+                approve = None
+                text = f"{TICKET_TOO_LONG} {draft['console_url']}\n\n{text}"
+            markup = {"inline_keyboard": [[b for b in (approve, {"text": "✖️ Reject", "callback_data": f"r:{key}"}) if b]]}
             if web_address(draft["console_url"]):  # as on Slack's card: editing happens in the console
                 markup["inline_keyboard"].append([{"text": "✏️ Edit in console", "url": draft["console_url"]}])
         elif case and (link := case.get("link")) and str(link.get("url") or "").startswith("http"):  # round 10

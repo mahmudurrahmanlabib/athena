@@ -160,6 +160,12 @@ class Dispatcher:
         created_by: str = "athena",
         thread_key: str | None = None,
     ) -> Draft:
+        if case_id and kind in ticket_changes.CLOSE_KINDS and ticket_changes.SEEN not in (meta or {}) \
+                and not (meta or {}).get("edited_from"):
+            # Issue 178: a draft that may close its ticket once a reviewer asks for it knows which helpdesk threads it was
+            # written from. A run's draft brings its own record (tools.draft_reply); this is what is stored now. An edit
+            # keeps its first revision's record, or has none, and then never closes.
+            meta = {**(meta or {}), ticket_changes.SEEN: ticket_changes.seen_threads(self.db, case_id)}
         with self.db.session() as s:
             case = s.get(Case, case_id) if case_id else None
             if case_id and case is None:
@@ -198,8 +204,13 @@ class Dispatcher:
         return draft
 
     async def submit(self, draft: Draft) -> Draft:
-        """Auto-execute what policy allows; route the rest to reviewers."""
-        if not self.policy.needs_human(draft.required_level):
+        """Auto-execute what policy allows; route the rest to reviewers. A draft that changes its ticket (issue 178: a
+        close, tags added or removed) always goes to a person, whatever the policy allows."""
+        changes = ticket_changes.change_line(draft.meta)
+        if changes and not self.policy.needs_human(draft.required_level):
+            self.db.audit(self.org_id, "policy", "draft.held_for_person", draft.case_id, draft_id=draft.id,
+                          reason="changes_ticket", detail=f"A reply that changes the ticket waits for a person: {changes}.")
+        if not changes and not self.policy.needs_human(draft.required_level):
             try:
                 actor = (self.auto_actor(draft) if self.auto_actor is not None else None) or "policy"
                 await self.execute(draft.id, actor=actor, strict_helpdesk_check=on_hold(draft))
@@ -733,9 +744,6 @@ class Dispatcher:
                                                             Approval.decision == "approve").order_by(Approval.created_at.desc()))
         if approver:
             extra["approved_by"] = approver
-        if ((d.meta or {}).get(ticket_changes.KEY) or {}).get("close"):
-            # issue 178: a send that closes looks for messages since the reply was first written, before any edit
-            extra["draft_written_at"] = self._first_written(s, d).isoformat()
         if self.config.feature("helpdesk_send_guard"):
             drafts = select(Draft.id).where(Draft.case_id == d.case_id) if d.case_id else select(Draft.id).where(Draft.id == d.id)
             first = s.scalar(select(func.min(Outbound.created_at)).where(
@@ -745,17 +753,6 @@ class Dispatcher:
             if first is not None:
                 extra["resend_since"] = first.isoformat()
         return extra
-
-    @staticmethod
-    def _first_written(s: Any, d: Draft) -> datetime:
-        """When the first revision of this draft was written: an edit is a new draft that points back (`edited_from`)."""
-        first, seen = d, {d.id}
-        while (back := (first.meta or {}).get("edited_from")) and back not in seen and len(seen) < 100:
-            seen.add(back)
-            if (older := s.get(Draft, back)) is None:
-                break
-            first = older
-        return first.created_at
 
     def _tag_step(self, connector_name: str) -> Any:
         try:
@@ -841,7 +838,9 @@ class Dispatcher:
         raise DispatchError(reason)
 
     def _verify_authorization(self, s: Any, d: Draft) -> None:
-        if not self.policy.needs_human(d.required_level):
+        """The revision being sent has the approvals its level needs. A ticket change (issue 178) needs a person's
+        approval of this revision whatever the level, so no path sends one on the policy alone."""
+        if not self.policy.needs_human(d.required_level) and not ticket_changes.change_line(d.meta):
             return
         valid = set()
         product_id = self._product_of(s, d)
@@ -856,6 +855,8 @@ class Dispatcher:
             if self.policy.can_approve(person, d.required_level, product_id):
                 valid.add(a.approver)
         if len(valid) < self.policy.approvals_required(d.required_level):
+            if not self.policy.needs_human(d.required_level):
+                raise DispatchError(f"draft {d.id} r{d.revision} changes the ticket and lacks a person's approval")
             raise DispatchError(f"draft {d.id} r{d.revision} lacks a valid approval for L{d.required_level}")
 
     # ----- queries and notifications ------------------------------------------------

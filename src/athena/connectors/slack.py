@@ -20,7 +20,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from .base import WebhookReply, register
-from .chat_bot import SLASH_COMMANDS, Button, ChatBot, ChatMessage, Field, Posted, Row, approval_key
+from .chat_bot import SLASH_COMMANDS, TICKET_TOO_LONG, Button, ChatBot, ChatMessage, Field, Posted, Row, approval_key
 
 log = logging.getLogger("athena.slack")
 
@@ -121,12 +121,15 @@ class Slack(ChatBot):
             blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": outcome[:2900]}]})
             return blocks
         value = approval_key(draft)
+        fits = self.ticket_fits(summary[:2900], draft)  # issue 178: no Approve for a ticket change the card cuts off
+        if not fits:
+            blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": TICKET_TOO_LONG}]})
         buttons: list[dict[str, Any]] = [
             {"type": "button", "action_id": APPROVE, "style": "primary", "value": value,
              "text": {"type": "plain_text", "text": draft.get("approve_label") or "Approve"}},
-            {"type": "button", "action_id": REJECT, "style": "danger", "value": value,
-             "text": {"type": "plain_text", "text": "Reject"}},
-        ]
+        ] if fits else []
+        buttons.append({"type": "button", "action_id": REJECT, "style": "danger", "value": value,
+                        "text": {"type": "plain_text", "text": "Reject"}})
         if draft.get("console_url"):
             buttons.append({"type": "button", "action_id": CONSOLE, "url": draft["console_url"],
                             "text": {"type": "plain_text", "text": "Edit in console"}})

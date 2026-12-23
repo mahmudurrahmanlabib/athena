@@ -19,7 +19,7 @@ import httpx
 from sqlalchemy import select
 
 from ..config import McpServerConfig
-from ..db import Case, Draft, Message, Outbound
+from ..db import Case, Draft, Outbound
 from ..events import InboundEvent
 from ..tooling import Tool, ToolContext, schema
 from .base import Connector, Delivery, DeliveryUnknown, SendRefused, register
@@ -45,6 +45,26 @@ ALL_STATUSES = "active,pending,closed"  # FreeScout's status filter takes severa
 CLOCK_SKEW = timedelta(minutes=2)  # FreeScout's clock and Athena's may differ a little when matching a reply to a send
 # A send that failed this way may have reached FreeScout before the answer was lost (features.helpdesk_send_guard).
 AMBIGUOUS = (httpx.ReadTimeout, httpx.WriteTimeout, httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError)
+# Errors that prove a request never reached FreeScout: no connection was made.
+NEVER_LEFT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol, httpx.InvalidURL)
+TAGS_UNKNOWN = "FreeScout didn't say which tags are on the ticket"
+
+
+class TagsUnknown(ValueError):
+    """FreeScout's answer about a conversation didn't say which tags it has (issue 178)."""
+
+
+def may_have_landed(e: BaseException) -> bool:
+    """A write that failed this way may still have been applied: only an error that proves the request never left, or
+    a 4xx (refused; a 3xx isn't followed), says it wasn't. Everything else, AMBIGUOUS and any 5xx included, may have."""
+    if isinstance(e, httpx.HTTPStatusError):
+        return e.response.status_code >= 500
+    return not isinstance(e, NEVER_LEFT)
+
+
+def failure(e: BaseException) -> str:
+    """An error in a word or two for a record: the HTTP status, or the error's type."""
+    return f"HTTP {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else type(e).__name__
 
 
 def _num(value: Any) -> tuple[int, str]:
@@ -879,21 +899,22 @@ class FreeScout(Connector):
 
     async def status_to_send(self, d: Delivery) -> str:
         """`status_after`, and for a reply that would close the ticket, a live look at the conversation first: a message
-        the poll hasn't brought in yet would be buried under a closed ticket. A message Athena hasn't seen, any message
-        about the time the draft was first written or later, or a look that fails, sends the reply without the close;
-        Athena never closes on a guess."""
+        the reply wasn't written from would be buried under a closed ticket. A customer message or a teammate's reply
+        that the draft's writer hadn't read, a draft that doesn't say what it was written from, or a look that fails,
+        sends the reply without the close; Athena never closes on a guess."""
+        from ..ticket_changes import SEEN
+
         status = self.status_after(d)
         if status != "closed":
             return status
-        from ..helpdesk import parse_time
-
-        since = parse_time(d.meta.get("draft_written_at"))
-        try:
-            if since is None:
-                raise ValueError("the draft's time is missing")
-            why = await self.unseen_before_close(str(d.thread_ref), since)
-        except Exception as e:  # noqa: BLE001 - can't tell, so don't close
-            why = f"Athena couldn't check FreeScout for new messages before closing ({type(e).__name__})"
+        seen = d.meta.get(SEEN)
+        if not isinstance(seen, list):
+            why = "Athena doesn't know which messages this reply was written from"
+        else:
+            try:
+                why = await self.unread_before_close(str(d.thread_ref), {str(x) for x in seen})
+            except Exception as e:  # noqa: BLE001 - can't tell, so don't close
+                why = f"Athena couldn't read the ticket in FreeScout before closing it ({type(e).__name__})"
         if why:
             self.skip_close(d, why)
             return self.open_status()
@@ -922,19 +943,32 @@ class FreeScout(Connector):
         raise ValueError(f"FreeScout lists more than {TAG_PAGES} pages of tags")
 
     async def conversation_tags(self, thread_ref: str, *, timeout: float = 10) -> list[str]:
-        """The conversation's tags now. A conversation with no tags may come back without `_embedded.tags` (FreeScout's
-        docs don't say), so a missing list is an empty one. Raises when the answer isn't the conversation, or its tags
-        aren't a list: sending a list built on a wrong read would remove tags already on the ticket."""
+        """The conversation's tags now. Only a list FreeScout gives is trusted, an empty one included. An answer without
+        `_embedded.tags` asks GET /api/tags?conversationId=<id>, and only a count of exactly 0 there means "no tags".
+        Anything else raises (TagsUnknown when FreeScout didn't say): the PUT replaces the whole list, so a list built on
+        a guess would remove tags already on the ticket."""
         r = await self.http.get(f"{self.base}/api/conversations/{quote(str(thread_ref), safe='')}", params={"embed": "tags"},
                                 headers=self.headers, timeout=timeout, follow_redirects=False)
         r.raise_for_status()
         data = r.json()
         if not isinstance(data, dict) or str(data.get("id", "")) != str(thread_ref):
             raise ValueError("FreeScout's answer wasn't the conversation")
-        tags = (data.get("_embedded") or {}).get("tags", [])
-        if not isinstance(tags, list):
-            raise ValueError("FreeScout didn't list the conversation's tags")
-        return [str(t["name"]) for t in tags if isinstance(t, dict) and t.get("name")]
+        embedded = data.get("_embedded")
+        if isinstance(embedded, dict) and "tags" in embedded:
+            if not isinstance(embedded["tags"], list):
+                raise TagsUnknown(TAGS_UNKNOWN)
+            return [str(t["name"]) for t in embedded["tags"] if isinstance(t, dict) and t.get("name")]
+        try:
+            r = await self.http.get(f"{self.base}/api/tags", params={"conversationId": str(thread_ref), "pageSize": PAGE_SIZE},
+                                    headers=self.headers, timeout=timeout, follow_redirects=False)
+            r.raise_for_status()
+            page = (r.json() or {}).get("page")
+        except Exception as e:  # noqa: BLE001 - no answer is no answer
+            raise TagsUnknown(TAGS_UNKNOWN) from e
+        total = page.get("totalElements") if isinstance(page, dict) else None
+        if total is not None and not isinstance(total, bool) and str(total).strip() == "0":
+            return []
+        raise TagsUnknown(TAGS_UNKNOWN)
 
     async def put_tags(self, thread_ref: str, names: list[str]) -> None:
         """Set the conversation's whole tag list."""
@@ -976,40 +1010,44 @@ class FreeScout(Connector):
                 if added or removed:
                     written = [t for t in current if t.lower() not in drop] + added
                     d.meta["ticket_tags_read"], d.meta["ticket_tags_written"] = current, written
-                    before = current
+                    before = current  # from here on, FreeScout may have the new list whatever the error says
                     await self.put_tags(str(d.thread_ref), written)
             d.meta["ticket_tags"] = {"added": added, "removed": removed}
-        except (TimeoutError, httpx.TimeoutException) as e:
-            if before is None:  # nothing was written yet
-                why = f"the tag step took longer than {TAG_STEP_SECONDS} s" if isinstance(e, TimeoutError) else str(e)[:300]
-                d.meta["ticket_tags_error"] = forget_known(f"{type(e).__name__}: {why}")
-            else:
-                await self.tags_after_timeout(d, before, added, removed, e)
         except Exception as e:  # noqa: BLE001 - the reply is out; a tag problem is shown, never raised
-            d.meta["ticket_tags_error"] = forget_known(f"{type(e).__name__}: {str(e)[:300]}")
+            if before is not None and may_have_landed(e):
+                await self.tags_after_put_error(d, before, added, removed, e)
+            elif isinstance(e, TagsUnknown):
+                d.meta["ticket_tags_error"] = str(e)
+            elif isinstance(e, TimeoutError):  # the step's own limit, before anything was written
+                d.meta["ticket_tags_error"] = f"TimeoutError: the tag step took longer than {TAG_STEP_SECONDS} s"
+            else:
+                d.meta["ticket_tags_error"] = forget_known(f"{failure(e)}: {str(e)[:300]}")
 
-    async def tags_after_timeout(self, d: Delivery, before: list[str], added: list[str], removed: list[str], e: BaseException) -> None:
-        """The tag PUT timed out, and FreeScout may have applied it anyway: read the ticket's tags once more and record
-        what is true. If that read fails too, the tags may not have been changed, and the record says exactly that."""
+    async def tags_after_put_error(self, d: Delivery, before: list[str], added: list[str], removed: list[str],
+                                   e: BaseException) -> None:
+        """The tag PUT failed in a way that doesn't prove FreeScout never applied it (a timeout, a dropped connection, a
+        5xx): read the ticket's tags once more and record what is true. If that read fails too, or doesn't say, the tags
+        may not have been changed, and the record says exactly that."""
         from ..redact import forget_known
 
+        what = failure(e)
+        said = what if isinstance(e, httpx.HTTPStatusError) or not str(e) else f"{what}: {str(e)[:300]}"
         try:
             now_on = {t.lower() for t in await self.conversation_tags(str(d.thread_ref), timeout=10)}
         except Exception as again:  # noqa: BLE001
             d.meta["ticket_tags_unsure"] = True
-            d.meta["ticket_tags_error"] = forget_known(
-                f"{type(e).__name__}, and the ticket's tags couldn't be read again ({type(again).__name__})")
+            d.meta["ticket_tags_error"] = forget_known(f"{said}, and the ticket's tags couldn't be read again ({failure(again)})")
             return
         had = {t.lower() for t in before}
         got_added = [t for t in added if t.lower() in now_on and t.lower() not in had]
         got_removed = [t for t in removed if t.lower() not in now_on]
         if (got_added, got_removed) == (added, removed):  # it landed: say so, and that the answer was lost
-            d.meta["ticket_tags"] = {"added": added, "removed": removed, "confirmed_after": type(e).__name__}
+            d.meta["ticket_tags"] = {"added": added, "removed": removed, "confirmed_after": what}
         elif not got_added and not got_removed:
-            d.meta["ticket_tags_error"] = forget_known(f"{type(e).__name__}; FreeScout shows the tags as they were")
+            d.meta["ticket_tags_error"] = forget_known(f"{said}; FreeScout shows the tags as they were")
         else:
-            d.meta["ticket_tags"] = {"added": got_added, "removed": got_removed, "confirmed_after": type(e).__name__}
-            d.meta["ticket_tags_error"] = forget_known(f"{type(e).__name__}; only part of the change is on the ticket")
+            d.meta["ticket_tags"] = {"added": got_added, "removed": got_removed, "confirmed_after": what}
+            d.meta["ticket_tags_error"] = forget_known(f"{said}; only part of the change is on the ticket")
 
     async def activity_since(self, thread_ref: str, since: datetime) -> str | None:
         """Right before closing without a reply: did the customer or a teammate write in FreeScout after `since`? Says
@@ -1025,33 +1063,23 @@ class FreeScout(Connector):
                 return "the customer wrote again in FreeScout" if t.who == "customer" else "someone replied in FreeScout"
         return None
 
-    async def unseen_before_close(self, thread_ref: str, since: datetime) -> str | None:
-        """Right before a reply closes the ticket: is there anything in FreeScout the draft may not have answered? Says
-        what, or None. Read live, because the poll can be minutes behind; a failed read raises.
-
-        Two nets. First, a customer message whose thread Athena hasn't stored on the case: the model never saw it,
-        whenever it was written. Second, a message from the customer or a teammate written about the time the draft was
-        first written or later: `since` less CLOCK_SKEW (the two clocks may differ), and FreeScout's times are whole
-        seconds, so the same second counts. Athena's own replies on the conversation are neither."""
-        from ..helpdesk import parse_time
-
+    async def unread_before_close(self, thread_ref: str, seen: set[str]) -> str | None:
+        """Right before a reply closes the ticket: does the conversation hold a customer message or a teammate's reply
+        whose thread isn't among those the draft's writer had read (`seen`)? Says which, or None. Read live, because the
+        poll can be minutes behind; a failed read raises. Athena's own replies on the conversation are neither. No clock
+        is compared: a thread is read or it isn't."""
         conv = await self.read_conversation(thread_ref)
         if conv is None:
             return "the conversation is gone from FreeScout"
         with self.ctx.db.session() as s:
             on_case = select(Case.id).where(Case.source == self.name, Case.thread_ref == str(thread_ref))
-            stored = {str(x) for x in s.scalars(select(Message.external_id).where(
-                Message.case_id.in_(on_case), Message.direction == "inbound", Message.external_id.is_not(None)))}
             own = {str(x) for x in s.scalars(select(Outbound.provider_ref).join(Draft, Draft.id == Outbound.draft_id)
                                              .where(Draft.case_id.in_(on_case), Outbound.provider_ref.is_not(None)))}
-        floor = since.replace(microsecond=0) - CLOCK_SKEW
-        for t in rest_turns(conv, own):  # Athena's own replies, like her acknowledgments, are "other"
-            if t.who == "customer" and str(t.id) not in stored:
-                return "the customer wrote in FreeScout and Athena hasn't seen it yet"
-        for t in rest_turns(conv, own):
-            at = parse_time(t.at)
-            if t.who in ("customer", "team") and at is not None and at >= floor:
-                return "the customer wrote again in FreeScout" if t.who == "customer" else "someone replied in FreeScout"
+        unread = [t for t in rest_turns(conv, own) if t.who in ("customer", "team") and str(t.id) not in seen]
+        if any(t.who == "customer" for t in unread):
+            return "the customer wrote after this reply's writer read the ticket"
+        if unread:
+            return "someone replied in FreeScout after this reply's writer read the ticket"
         return None
 
     async def save_draft(self, thread_ref: str, body: str, *, user: int | None) -> str | None:

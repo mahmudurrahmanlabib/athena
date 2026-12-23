@@ -77,6 +77,9 @@ _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _PHONE = re.compile(r"(?<![\w+])(?:\+\d[\d\s().-]{7,16}\d|\(?\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}|0\d{9,10})(?![\w])")
 
 
+TICKET_TOO_LONG = "What this reply does to the ticket is too long to show here in full: approve it in the console."
+
+
 def approval_key(draft: dict[str, Any]) -> str:
     """What an Approve button carries: the draft, the revision and the start of the hash the card showed."""
     return f"{draft['id']}:{draft['revision']}:{str(draft.get('content_hash') or '')[:16]}"
@@ -397,6 +400,12 @@ class ChatBot(Connector):
     def headline(draft: dict[str, Any]) -> str:
         where = f" on {draft['case_id']}" if draft.get("case_id") else ""
         return f"Approval needed (L{draft.get('level')}): {draft.get('kind')}{where}, draft {draft['id']} r{draft['revision']}"
+
+    def ticket_fits(self, shown: str, draft: dict[str, Any]) -> bool:
+        """Issue 178: whether the card's text, as the chat will show it (`shown`, after its cut), holds the whole ticket
+        line. Approve does what that line says, so a card that can't show all of it doesn't offer Approve."""
+        said = draft.get("ticket_line")
+        return not said or self.markup(f"Ticket: {self.escape(str(said))}") in shown
 
     def card_text(self, draft: dict[str, Any]) -> tuple[str, str]:
         """(summary, body) of an approval card, made safe for a team channel."""

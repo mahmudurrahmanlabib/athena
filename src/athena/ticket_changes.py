@@ -13,9 +13,12 @@ from typing import Any
 
 KEY = "ticket"
 NOTES = "ticket_notes"  # why part of the request was left out, shown on the draft card
+# The helpdesk threads (Message.external_id) the draft's writer had read: a close on send skips when the conversation
+# holds a customer message or a teammate's reply that isn't in this list. Kept through edits; not part of the hash.
+SEEN = "ticket_seen"
 CLOSE_KINDS = ("reply", "followup", "resolution")  # the kinds whose send may close the ticket (FreeScout.status_after)
 TAG_KINDS = ("reply", "info_request", "followup", "resolution")  # the kinds whose send changes tags (FreeScout.apply_tags)
-MAX_TAGS = 50  # per list: a reply that changes more tags than this is not a reply's job
+MAX_TAGS = 10  # per list: more is not a reply's job, and every name has to fit on a chat card next to Approve
 MAX_TAG_LENGTH = 100
 HINTS = 3  # unknown tags that get "closest" names; the rest are only named
 
@@ -79,6 +82,38 @@ def tags_allowed(conn: Any) -> bool:
 def _on(conn: Any, name: str) -> bool:
     value = conn.setting(name) if conn is not None else None
     return value is True or str(value).strip().lower() in ("true", "yes", "on", "1")
+
+
+def change_line(meta: dict[str, Any] | None) -> str | None:
+    """The ticket change a draft carries (a close, tags added or removed) in words, or None when it changes nothing.
+    Such a draft always waits for a person, whatever the policy says (dispatch.submit, autosend): one rule, used by both.
+    The connection's own `status_after_reply` isn't a change a draft carries."""
+    ticket = (meta or {}).get(KEY) or {}
+    if not any(ticket.get(k) for k in ("close", "tags_add", "tags_remove")):
+        return None
+    return line({KEY: ticket})
+
+
+def seen_threads(db: Any, case_id: str | None) -> list[str]:
+    """The helpdesk thread ids stored on a case now: its customer messages, teammates' replies, notes and Athena's own
+    sends. What a run had read when it took its snapshot of the case (SEEN)."""
+    if not case_id:
+        return []
+    from sqlalchemy import select
+
+    from .db import Message
+
+    with db.session() as s:
+        return sorted({str(x) for x in s.scalars(select(Message.external_id).where(
+            Message.case_id == case_id, Message.external_id.is_not(None))) if str(x)})
+
+
+def read_case(extra: dict[str, Any], db: Any, case_id: str | None) -> None:
+    """A run read this case (its snapshot, or get_case): add what was stored at that moment to what the run has seen.
+    Taken before the read, so a message stored while it is being read counts as unread."""
+    if case_id:
+        seen = extra.setdefault("seen_threads", {})
+        seen[case_id] = sorted(set(seen.get(case_id) or []) | set(seen_threads(db, case_id)))
 
 
 def asks_tags(meta: dict[str, Any] | None) -> bool:

@@ -503,6 +503,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                      "needs_attention": c.needs_attention} for c in rows]
 
     async def get_case(i: dict[str, Any], ctx: ToolContext) -> Any:
+        ticket_changes.read_case(ctx.extra, db, i["case_id"])  # issue 178: the run has read these now
         record = case_snapshot(athena, i["case_id"])
         # A chat or an MCP client has no case task: the product's tone, sign-off and brief come with the record.
         voice = product_voice.for_case(athena, record["case"])
@@ -602,11 +603,20 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
             confidence=i.get("confidence"), required_level=Level.CUSTOMER, created_by=ctx.actor,
             meta={**asked, **investigations.carried(athena, ctx), **written_by(ctx),  # an external agent's hand-over keeps its mark
                   **({"ticket": ticket} if ticket else {}), **({"ticket_notes": notes} if notes else {}),
-                  **({"needs_person": True} if ticket.get("close") else {})},  # closing the ticket is always a person's call
+                  **({"needs_person": True} if ticket.get("close") else {}),  # closing the ticket is always a person's call
+                  **read_by(ctx, i["case_id"], kind)},
         )
         await athena.dispatcher.submit(draft)
         return (f"Draft {draft.id} r{draft.revision} is waiting for human approval. It has NOT been sent. "
                 f"Don't tell anyone it was sent." + "".join(f" Note: {n}." for n in notes))
+
+    def read_by(ctx: ToolContext, case_id: str, kind: str) -> dict[str, Any]:
+        """Issue 178: the helpdesk threads this draft was written from, for a close on send. A run records what its
+        snapshot and get_case held; a draft written by hand (MCP, the console) has what is stored on the case now."""
+        if kind not in ticket_changes.CLOSE_KINDS:
+            return {}
+        seen = (ctx.extra.get("seen_threads") or {}).get(case_id)
+        return {ticket_changes.SEEN: list(seen) if seen is not None else ticket_changes.seen_threads(db, case_id)}
 
     async def ticket_change(i: dict[str, Any], kind: str) -> tuple[dict[str, Any], list[str]]:
         """Issue 178: the ticket change a reply asks for (close, tags), checked against its case's connection."""
