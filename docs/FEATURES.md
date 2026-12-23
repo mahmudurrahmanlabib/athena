@@ -106,6 +106,15 @@ Behind `features: {auto_send: true}` (and accounts). A person can let Athena sen
 - **What qualifies.** Only an L3 reply, question or follow-up that Athena wrote, that the person could approve themselves. Never L4+, resolutions or community posts. A model's reply also needs the claim check (`features: {draft_verification: true}`) to have checked that exact revision and found no unsupported claim; with no check, or a failed one, it waits for a person. Only the supervisor's own follow-up templates skip that. It must not touch a flagged case or customer, a VIP, a security matter, a customer asking for a refund, cancellation or legal action, or internal knowledge, and must not mention a refund, credit or discount or promise a date. *Routine* also needs every cited knowledge entry verified and public, no uncited evidence, and at most 1,200 characters. Each person has a daily cap (default 50).
 - **How it goes.** It is scheduled 60 seconds out and can be cancelled until then (`GET /api/me/auto-sends`, `POST /api/me/auto-sends/{draft_id}/cancel`). The supervisor then checks everything again and approves that exact revision *as the person* through the normal approval (via `auto_send`), so policy, scope, the audit log and idempotent delivery apply. Anything that changed or no longer qualifies waits for a person as usual. A flag still never changes what's sent: it only keeps a reply from going out on its own.
 
+### The first reply
+
+Behind `features: {first_reply: true}` (`src/athena/first_reply.py`). A new ticket or chat of `first_reply.products` that nobody owns goes to `first_reply.person`, and the customer gets a first reply in their name:
+
+- **An easy question** is answered: a draft auto-send clears goes out as the first reply. With `auto_send: {first_reply_only: true}`, every later message waits for approval, whatever it says.
+- **Anything else** gets a short fixed text (`ticket_text`, `chat_text`) after `ticket_wait_minutes` (10) or `chat_wait_minutes` (2), or as soon as the draft turns out to need a person. The customer's wait goes on, and the real answer waits for approval.
+- **Limits.** It needs the person's own auto-send to be on, stops while auto-send is paused, and leaves alone other people's tickets, automated senders, public threads, conversations a teammate answered, and cases from before it was turned on.
+- **In Crisp** a reply shows the first name and photo of the operator the approver confirmed as theirs.
+
 ### No reply needed
 
 Behind `features: {no_reply_needed: true}` (`src/athena/no_reply.py`, plan 034). Some messages need no answer: spam, marketing, bounces, automatic replies, a customer who said "thanks, all sorted". Athena can propose closing such a conversation without a reply instead of drafting one.

@@ -2,7 +2,9 @@
 
 With `features: {crisp_history: true}` the connector also:
 - polls every `poll_seconds` (default 300) for conversations with unread visitor messages and ingests any message the
-  webhook missed. Both use the key `<session>:<fingerprint>`, so the intake never takes a message twice;
+  webhook missed. It also follows what people do in Crisp: a teammate's reply (who and when, never the text), a resolved
+  chat, and a chat somebody opened without answering. Webhook and poll use the key `<session>:<fingerprint>`, so the
+  intake never takes a message twice;
 - gives Athena `<name>_get_conversation` (L0: recent messages and private notes) and `<name>_add_note` (L1).
 
 Crisp is reached through its REST API (`CrispRest`). Another backend, such as an MCP server, only has to offer the same
@@ -22,6 +24,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -34,6 +37,7 @@ from ..tooling import Tool, ToolContext, schema
 from .base import Connector, Delivery, register
 
 API = "https://api.crisp.chat/v1"
+log = logging.getLogger("athena.crisp")
 
 
 # How far a webhook's timestamp may be from now, so a captured request can't be sent again later (as Chatwoot and Slack).
@@ -51,6 +55,19 @@ def _when(ms: Any) -> str | None:
         return datetime.fromtimestamp(float(ms) / 1000, UTC).isoformat(timespec="minutes")
     except (TypeError, ValueError, OSError):
         return None
+
+
+def _at(msg: dict[str, Any]) -> str | None:
+    """When a message was written, to the second: replies are ordered against the visitor's messages."""
+    try:
+        return datetime.fromtimestamp(float(msg["timestamp"]) / 1000, UTC).isoformat(timespec="seconds")
+    except (KeyError, TypeError, ValueError, OSError):
+        return None
+
+
+# Not something said to the visitor: a private note, "Tyler resolved the chat", a scripted set of choices.
+NOT_WRITTEN = ("note", "event", "picker")
+FOLLOW_PER_POLL = 10  # chats read per poll to follow what the team did in them
 
 
 class CrispRest:
@@ -76,12 +93,20 @@ class CrispRest:
         rows = await self._data("GET", "/conversations/1", params={"filter_unread": 1, "order_date_updated": 1}) or []
         return [c for c in rows if int((c.get("unread") or {}).get("operator") or 0) > 0]
 
+    async def recent_conversations(self) -> list[dict[str, Any]]:
+        """The conversations that changed last, read or not (first page, newest first)."""
+        return await self._data("GET", "/conversations/1", params={"order_date_updated": 1}) or []
+
+    async def conversation(self, session_id: str) -> dict[str, Any]:
+        return await self._data("GET", f"/conversation/{quote(session_id, safe='')}") or {}
+
     async def messages(self, session_id: str) -> list[dict[str, Any]]:
         return await self._data("GET", f"/conversation/{quote(session_id, safe='')}/messages") or []
 
-    async def send(self, session_id: str, content: str, *, note: bool = False) -> dict[str, Any]:
+    async def send(self, session_id: str, content: str, *, note: bool = False, user: dict[str, str] | None = None) -> dict[str, Any]:
         return await self._data("POST", f"/conversation/{quote(session_id, safe='')}/message", json={
-            "type": "note" if note else "text", "from": "operator", "origin": "chat", "content": content}) or {}
+            "type": "note" if note else "text", "from": "operator", "origin": "chat", "content": content,
+            **({"user": user} if user else {})}) or {}
 
     async def resolve(self, session_id: str) -> None:
         """Mark the chat resolved. Sends the visitor nothing; the token needs the scope website:conversation:states."""
@@ -112,6 +137,7 @@ class Crisp(Connector):
             self.capabilities = frozenset({"deliver", "webhook", "intake", "tools"})  # type: ignore[misc]
             self.poll_seconds = float(self.settings.get("poll_seconds", 300))
         self.api = CrispRest(self)
+        self._operators: list[dict[str, Any]] | None = None
 
     def url_for(self, thread_ref: str) -> str | None:
         """The chat in Crisp's operator inbox (round 10, D5): the address the Crisp app itself uses."""
@@ -136,7 +162,7 @@ class Crisp(Connector):
             event_type="case.message.received", source=self.name,
             idempotency_key=f"{session}:{msg.get('fingerprint') or msg.get('timestamp')}",
             payload={"thread_ref": session, "body": msg.get("content", ""), "subject": None,
-                     "external_message_id": str(msg.get("fingerprint", "")),
+                     "external_message_id": str(msg.get("fingerprint", "")), "at": _at(msg),
                      "customer": {"name": user.get("nickname"), "email": user.get("email"), "external_id": user.get("user_id")}},
         )
 
@@ -305,11 +331,105 @@ class Crisp(Connector):
                 ev = self.event(msg, session)
                 if ev:
                     events.append(ev)
+        return events + await self._follow(since_ms, hugo=hugo)
+
+    async def _follow(self, since_ms: float, *, hugo: bool) -> list[InboundEvent]:
+        """What happened in Crisp itself: a teammate's reply, a resolved chat, and a chat somebody opened (so it is no
+        longer unread) without answering. Reads the chats that changed since the last look, then a few open cases it never
+        looked at, so an old backlog is worked off over some polls."""
+        from sqlalchemy import select
+
+        from ..db import Case, Draft, Outbound
+        from ..dispatch import HOLDING_KINDS
+        from ..events import OPEN_STATUSES
+
+        with self.ctx.db.session() as s:
+            # Athena's own "I'm on it" holds the visitor without answering: it is no reply, so the wait goes on.
+            holding = {str(r) for r in s.scalars(select(Outbound.provider_ref).join(Draft, Draft.id == Outbound.draft_id).where(
+                Draft.kind.in_(HOLDING_KINDS), Outbound.connector == self.name, Outbound.provider_ref.is_not(None)))}
+            known = {ref: status for ref, status in s.execute(select(Case.thread_ref, Case.status).where(
+                Case.source == self.name, Case.thread_ref.is_not(None)).order_by(Case.created_at))}
+        waiting = [ref for ref, status in known.items() if status in OPEN_STATUSES]
+        seen = dict(self.cursor("followed", {}) or {})
+        rows = [c for c in await self.api.recent_conversations() if c.get("session_id")]
+        todo = [(str(c["session_id"]), c) for c in rows if seen.get(str(c["session_id"])) != c.get("updated_at")
+                and (str(c["session_id"]) in waiting or (not hugo and str(c["session_id"]) not in known
+                                                         and float(c.get("updated_at") or 0) >= since_ms))]
+        listed = {str(c["session_id"]) for c in rows}
+        todo += [(ref, None) for ref in waiting if ref not in seen and ref not in listed]
+        events: list[InboundEvent] = []
+        for session, conv in todo[:FOLLOW_PER_POLL]:
+            try:
+                conv = conv if conv is not None else await self.api.conversation(session)
+                msgs = await self.api.messages(session)
+            except Exception as e:  # noqa: BLE001 - one chat that can't be read leaves the others
+                log.warning("%s: could not follow chat %s: %s", self.name, session, type(e).__name__)
+                seen[session] = seen.get(session) or 0  # a deleted chat isn't asked for again until it changes
+                continue
+            msgs = [m for m in msgs if str(m.get("fingerprint")) not in holding]
+            events += self._followed(session, conv, msgs, since_ms, has_case=session in known)
+            seen[session] = conv.get("updated_at") or 0
+        keep = listed | set(waiting)
+        self.save_cursor("followed", {k: v for k, v in seen.items() if k in keep})
+        return events
+
+    def _followed(self, session: str, conv: dict[str, Any], msgs: list[dict[str, Any]], since_ms: float, *,
+                  has_case: bool) -> list[InboundEvent]:
+        msgs = sorted((m for m in msgs if m.get("type") not in NOT_WRITTEN), key=lambda m: float(m.get("timestamp") or 0))
+        waits, replies = None, []
+        for m in msgs:
+            if self.is_person_reply(m):
+                waits = None
+                replies.append(m)
+            elif m.get("from") == "user":
+                waits = waits or _at(m)
+        resolved = conv.get("state") == "resolved"
+        events = []
+        if not has_case:
+            if waits is None or resolved:
+                return []  # answered, or done, before Athena saw it
+        events += [ev for m in msgs if float(m.get("timestamp") or 0) >= since_ms and (ev := self.event(m, session))]
+        for m in replies:
+            who = m.get("user") or {}
+            events.append(InboundEvent(
+                event_type="case.reply.sent", source=self.name, idempotency_key=f"reply:{session}:{m.get('fingerprint')}",
+                payload={"thread_ref": session, "external_message_id": str(m.get("fingerprint") or ""), "at": _at(m),
+                         "by": {"external_user_id": None, "name": who.get("nickname"), "email": None}}))
+        # Last: how the chat stands now. An old reply above may have stopped a wait that a later message started again.
+        payload = {"thread_ref": session, "status": "closed" if resolved else None, "waiting_since": None if resolved else waits}
+        last = msgs[-1].get("fingerprint") if msgs else ""
+        events.append(InboundEvent(event_type="case.status.changed", source=self.name,
+                                   idempotency_key=f"status:{session}:{last}:{'resolved' if resolved else waits or 'answered'}",
+                                   payload=payload))
         return events
 
     async def deliver(self, d: Delivery) -> str:
-        data = await self.api.send(d.thread_ref or "", d.body)
+        user = await self._operator(str(d.meta.get("act_as") or d.meta.get("approved_by") or ""))
+        data = await self.api.send(d.thread_ref or "", d.body, user=user)
+        if user:
+            d.meta["sent_as"] = user["nickname"]
         return str(data.get("fingerprint") or "sent")
+
+    async def _operator(self, person: str) -> dict[str, str] | None:
+        """The name and photo the visitor sees: the Crisp operator this person confirmed as theirs (agent_setup.py), by
+        first name as Crisp shows its own operators. None (the website's own name) when they confirmed none."""
+        if not person:
+            return None
+        from ..agent_setup import links
+
+        link = links(self.ctx.db, person, "crisp").get(self.name)
+        if link is None or not link.mine or not link.verified_at or not link.name.strip():
+            return None
+        user = {"nickname": link.name.split()[0]}
+        try:
+            if self._operators is None:
+                self._operators = await self.api.operators()
+            photo = next((o.get("avatar") for o in self._operators if str(o.get("user_id")) == link.external_id), None)
+            if photo:
+                user["avatar"] = str(photo)
+        except Exception as e:  # noqa: BLE001 - the reply matters more than the photo
+            log.warning("%s: could not read the operators' photos: %s", self.name, type(e).__name__)
+        return user
 
     async def close_conversation(self, thread_ref: str, *, by: str | None = None) -> None:
         """Resolve the chat without a message (features.no_reply_needed, after a person approved)."""
