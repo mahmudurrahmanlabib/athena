@@ -26,9 +26,11 @@ KLASIO = {"tone": "Warm and patient. Teachers are not technical.", "signature": 
           "brief": "## What it is\n- Klasio runs online classrooms. [kb_ba9876543210]"}
 
 
-def build(tmp_path: Any, *, runs: int = 1, desk: dict[str, Any] | None = None, **settings: dict[str, str]) -> Athena:
+def build(tmp_path: Any, *, runs: int = 1, desk: dict[str, Any] | None = None, rules_on: bool = True,
+          **settings: dict[str, str]) -> Athena:
     """FlyWP and Klasio, each with the settings given (`flywp=FLYWP`). `desk` is the customer channel's settings."""
-    cfg = make_config(tmp_path, products=["FlyWP", "Klasio"], connectors=[ConnectorConfig(type="fake", name="desk", **(desk or {}))])
+    cfg = make_config(tmp_path, products=["FlyWP", "Klasio"], connectors=[ConnectorConfig(type="fake", name="desk", **(desk or {}))],
+                      features={"product_reply_rules": rules_on})  # the rules reach the prompts only with the flag
     athena = Athena(cfg, client=FakeClient([response(text_block("Done.")) for _ in range(runs)]))
     with athena.db.session() as s:
         for slug, values in settings.items():
@@ -302,6 +304,20 @@ async def test_a_product_without_rules_reads_exactly_as_before(tmp_path):
     assert "Rules (" not in voice and "approved for customers" not in voice
     record = await athena.toolbox.tools["get_case"].handler({"case_id": case_id}, ToolContext(origin="acp"))
     assert "rules" not in record["product_voice"]
+
+
+async def test_with_reply_rules_off_saved_rules_reach_no_prompt(tmp_path):
+    with_rules = build(tmp_path / "rules", rules_on=False, flywp=FLYWP)
+    set_rules(with_rules, "FlyWP", RULES)
+    plain = build(tmp_path / "plain", rules_on=False, flywp=FLYWP)
+    tasks = []
+    for athena in (with_rules, plain):
+        case_id = await case(athena)
+        await athena.work_case(case_id)
+        tasks.append(block(sent(athena)))
+        record = await athena.toolbox.tools["get_case"].handler({"case_id": case_id}, ToolContext(origin="acp"))
+        assert "rules" not in record["product_voice"] and "approved for customers" not in record["product_voice"].get("about", "")
+    assert tasks[0] == tasks[1] and "Never apologise" not in tasks[0]
 
 
 async def test_rules_cannot_close_their_block(tmp_path):

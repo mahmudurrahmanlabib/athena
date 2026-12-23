@@ -359,7 +359,8 @@ class Verifier:
                 select(Message).where(Message.case_id == row.case_id, Message.direction == "inbound")
                 .order_by(Message.created_at.desc()).limit(CUSTOMER_MESSAGES))][::-1] if row.case_id else []
             case = s.get(Case, row.case_id) if row.case_id else None
-            rules = product_voice.rules_of(s.get(Product, case.product_id) if case is not None and case.product_id else None)
+            rules = product_voice.rules_of(s.get(Product, case.product_id) if case is not None and case.product_id else None) \
+                if self.athena.config.feature("product_reply_rules") else ""
             task = build_task(body=row.body or "", subject=row.subject, evidence=evidence, note=row.internal_summary or "",
                               customer=customer, rules=rules)
             draft_id, case_id, revision, written = row.id, row.case_id, row.revision, row.created_at
@@ -635,8 +636,20 @@ def of(draft: Any) -> dict[str, Any] | None:
     return found
 
 
-def view(draft: Any) -> dict[str, Any] | None:
-    """The check as the console and the chat app show it, bounded: status, reason in words, counts, warning, claims."""
+def current_rules(config: Any, db: Any, case_id: str | None) -> str | None:
+    """The reply rules of a case's product as they are now ("" for none), to hold against the rules a check read; None
+    when reply rules are off (features.product_reply_rules), so nothing is said about them."""
+    if not config.feature("product_reply_rules"):
+        return None
+    with db.session() as s:
+        case = s.get(Case, case_id) if case_id else None
+        return product_voice.rules_of(s.get(Product, case.product_id) if case is not None and case.product_id else None)
+
+
+def view(draft: Any, rules_now: str | None = None) -> dict[str, Any] | None:
+    """The check as the console and the chat app show it, bounded: status, reason in words, counts, warning, claims.
+    `rules_now`: the product's reply rules today (current_rules). The check says the rules were kept only when they are
+    still the ones it read; when they changed since, it says so instead (rules_changed). Without them, it says neither."""
     found = of(draft)
     if found is None:
         return None
@@ -645,6 +658,8 @@ def view(draft: Any) -> dict[str, Any] | None:
         found = {**found, "status": "not_verified", "reason": "lost"}
         status = "not_verified"
     claims = [c for c in found.get("claims") or [] if isinstance(c, dict)][:MAX_CLAIMS] if status == "verified" else []
+    read_rules = status == "verified" and bool(found.get("rules_checked"))
+    changed = read_rules and rules_now is not None and found.get("rules_hash") != product_voice.rules_hash(rules_now)
     return {
         "status": status,
         "reason": REASONS.get(str(found.get("reason") or ""), "") if status == "not_verified" else "",
@@ -659,7 +674,8 @@ def view(draft: Any) -> dict[str, Any] | None:
         "by": by_words(found),
         "same_as_writer": bool(found.get("same_as_writer")),
         "fallback": REASONS.get(str(found.get("fallback") or ""), "") if found.get("fallback") else "",
-        "rules_checked": bool(found.get("rules_checked")) if status == "verified" else False,
+        "rules_checked": read_rules and rules_now is not None and not changed,
+        "rules_changed": changed,
         "rule_violations": [{k: str(x.get(k) or "")[:MAX_RULE] for k in ("rule", "quote", "note")}
                             for x in found.get("rule_violations") or [] if isinstance(x, dict)][:MAX_VIOLATIONS]
         if status == "verified" else [],
@@ -700,6 +716,8 @@ def card_line(draft: Any) -> str | None:
     broken = [" ".join(x["rule"].split())[:200].replace("](", "] (") for x in v.get("rule_violations") or []][:ON_CARDS]
     if broken:
         line += " Breaks the team's rules: " + "; ".join(f"“{x}”" for x in broken)
+    if v.get("rules_changed"):
+        line += " The reply rules changed since this check."
     if v.get("same_as_writer"):
         line += " The model that wrote it also checked it."
     return line

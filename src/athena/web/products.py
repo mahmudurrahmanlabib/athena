@@ -182,6 +182,13 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         if not on():
             raise HTTPException(404, "products are off (features: {product_onboarding: true})")
 
+    def rules_on() -> bool:
+        return athena.config.feature("product_reply_rules")
+
+    def rules_enabled() -> None:
+        if not rules_on():
+            raise HTTPException(404, "reply rules are off (features: {product_reply_rules: true})")
+
     def principal(r: Reviewer) -> Any:
         return athena.identity.get(r.id) or r
 
@@ -238,7 +245,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
             **summary(p, entry_counts()),
             "tone": p.tone or "", "signature": p.signature or "", "categories": p.categories or [],
             "settings": p.settings or {}, "brief": p.brief or "", "brief_meta": p.brief_meta or {},
-            "reply_rules": product_voice.rules_record(p, name_of),
+            **({"reply_rules": product_voice.rules_record(p, name_of)} if rules_on() else {}),
             "sources": source_rows(athena.sources.list(p.id), athena.sources.page_counts(p.id)),
             "proposal": None if prp is None else {"id": prp.id, "draft_id": prp.draft_id, "settings": prp.settings,
                                                   "note": prp.note, "created_by": prp.created_by,
@@ -729,13 +736,13 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         except product_voice.VoiceError as e:
             raise HTTPException(400, str(e)) from e
 
-    @app.get("/api/products/{product_id}/rules")
+    @app.get("/api/products/{product_id}/rules", dependencies=[Depends(rules_enabled)])
     async def api_rules(product_id: str, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
         """A product's reply rules, who saved them, and the versions they replaced (newest first)."""
         p = visible(product_id, r)
         return {"product_id": p.id, **product_voice.rules_record(athena.products.get(p.id) or p, name_of)}
 
-    @app.put("/api/products/{product_id}/rules")
+    @app.put("/api/products/{product_id}/rules", dependencies=[Depends(rules_enabled)])
     async def api_save_rules(product_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
         p = visible(product_id, r)
         lead(r)
@@ -744,7 +751,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         changed = save_rules(p, payload["rules"], r.id, "api")
         return {"product_id": p.id, "changed": changed, **product_voice.rules_record(athena.products.get(p.id) or p, name_of)}
 
-    @app.put("/api/products/{product_id}/voice")
+    @app.put("/api/products/{product_id}/voice", dependencies=[Depends(rules_enabled)])
     async def api_save_voice(product_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
         """Tone and sign-off, saved directly. A field left out stays as it is; one that is sent must be text."""
         p = visible(product_id, r)
@@ -753,9 +760,10 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         now_p = athena.products.get(p.id) or p
         return {"product_id": p.id, "changed": changed, "tone": now_p.tone or "", "signature": now_p.signature or ""}
 
-    @app.post("/products/{product_id}/rules", include_in_schema=False)
+    @app.post("/products/{product_id}/rules", include_in_schema=False, dependencies=[Depends(rules_enabled)])
     async def form_rules(product_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> RedirectResponse:
-        """Save the rules typed on the product's page, or put back an earlier version (`restore`: its place, 0 newest)."""
+        """Save the rules typed on the product's page, or put back an earlier version (`restore`: its place, 0 newest, and
+        `hash`: its fingerprint, which must still match)."""
         form = await request.form()
         check_csrf(r, str(form.get("token") or ""))
         p = visible(product_id, r)
@@ -764,8 +772,11 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         restore = str(form.get("restore") or "")
         if restore:
             earlier = product_voice.rules_record(p)["previous"]
-            if not (restore.isascii() and restore.isdigit() and len(restore) <= 4) or int(restore) >= len(earlier):
-                return go(back, error="That earlier version isn't kept any more.")
+            # The place alone could name another version by now (a save since the page loaded shifts them): the hash
+            # the page showed says which one the person chose.
+            if (not (restore.isascii() and restore.isdigit() and len(restore) <= 4) or int(restore) >= len(earlier)
+                    or earlier[int(restore)]["hash"] != str(form.get("hash") or "")):
+                return go(back, error="That earlier version isn't where it was: the rules were saved since. Choose it again.")
             text, via, done = earlier[int(restore)]["text"], "console (put back)", "Put back the earlier reply rules."
         else:
             text, via, done = str(form.get("rules") or ""), "console", "Saved the reply rules."
@@ -776,7 +787,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         warning = product_voice.code_block_problem(text) if changed else ""
         return go(back, notice=f"{done} {warning}".strip() if changed else "The reply rules were already that text.")
 
-    @app.post("/products/{product_id}/voice", include_in_schema=False)
+    @app.post("/products/{product_id}/voice", include_in_schema=False, dependencies=[Depends(rules_enabled)])
     async def form_voice(product_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> RedirectResponse:
         form = await request.form()
         check_csrf(r, str(form.get("token") or ""))
@@ -837,7 +848,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
     # ----- Settings → Projects, and the Projects page -------------------------------------------------------------
 
     def list_page(request: Request, r: Reviewer, layout: str) -> HTMLResponse:
-        return page(request, "projects.html", r, layout=layout, cards=cards(r), learning_on=on(), is_lead=is_lead(r),
+        return page(request, "projects.html", r, layout=layout, cards=cards(r), learning_on=on(), rules_on=rules_on(), is_lead=is_lead(r),
                     is_admin=is_admin(r), reach=reach(r, str(request.query_params.get("as") or "")) if is_admin(r) else None,
                     notice=request.query_params.get("notice") or "", team_scope=athena.access is not None,
                     all_count=len(athena.products.all()))
@@ -1306,14 +1317,17 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
 
     # ----- one project -------------------------------------------------------------------------------------------
 
-    # Open with features.product_onboarding off too: its reply rules, tone, logo and access work without learning.
+    # Open with features.product_onboarding or features.product_reply_rules: with only the second, the page holds the
+    # reply rules, tone, logo and access, and nothing of learning.
     @app.get("/products/{product_id}", response_class=HTMLResponse)
     async def product_page(product_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
+        if not rules_on():
+            enabled()
         p = visible(product_id, r)
         d = detail(p)
         all_inboxes = inboxes()
         return page(request, "product.html", r, p=d, product=p, logo=logo_url(p), is_lead=is_lead(r), is_admin=is_admin(r),
-                    learning_on=on(),
+                    learning_on=on(), rules_on=rules_on(),
                     proposal_json=json.dumps(d["proposal"]["settings"], indent=2) if d["proposal"] else "",
                     members=members_of(p.id), people=people(), teams=teams(), inboxes=all_inboxes,
                     attached=[i for i in all_inboxes if i["product_id"] == p.id], channels=known_channels(),

@@ -65,7 +65,7 @@ def _bare_link(token: str) -> bool:
 def _pieces(text_: str) -> list[tuple[str, str]]:
     """A text as ("w", word) and ("u", link) pieces in order. A link is lower-cased without its trailing slash."""
     out: list[tuple[str, str]] = []
-    for token in text_.split():
+    for token in _plain(text_).split():
         found = _LINK_START.search(token)
         if found is not None:
             before, link = token[:found.start()], token[found.start():]
@@ -119,15 +119,20 @@ def _text_grams(body: str, shared: set[str]) -> set[str]:
 
 # A list of labels (issue #179). A reply that names the fields of a settings form in the order the panel shows them
 # repeats any internal note that lists them the same way, yet quotes nothing: they are words the customer sees on their
-# own screen. A matched run is let through only when it is such a list in the reply and in the internal entry alike,
-# and only for a reply a person approves: auto-send never uses this exception (autosend.evaluate, lists=False).
-# - In the reply, the run is on one line and each gap in it is spaces (inside an item) or one comma (between items).
-# - In the entry, each gap is spaces, or exactly one separator: a comma, a semicolon, a pipe, or a line break followed
-#   by a bullet ("- ", "* ", "+ ", "\u2022 "). A bare line break, sentence punctuation or a table row boundary
-#   means it is not a list. The entry splits at least where the reply splits.
-# - Items are whole: the first and last are measured past the run's ends, and no item on either side is longer than
-#   LIST_ITEM_WORDS words ("and"/"or" may open an item).
-# - No item holds a word of _NOT_A_LABEL.
+# own screen. Whether such a run of words is a list is decided on the internal entry's side only, from the run of words
+# the reply and the entry have in common, taken as far as it goes both ways (the maximal run). The run is let through
+# when every word of it lies inside one list of the entry; what the reply puts around or between the labels (its own
+# words, a colon, backticks, bold, bullets, "and") is the reply's own text and doesn't matter.
+# - In the entry a list is a stretch whose gaps are spaces (inside an item) or exactly one separator: a comma, a
+#   semicolon, a pipe, or a line break followed by a bullet ("- ", "* ", "+ ", "\u2022 ", indented or not). Anything else
+#   (sentence punctuation, a bare line break, a table row boundary) ends the stretch.
+# - Its items are labels: at most LIST_ITEM_WORDS words ("and"/"or" may open one), none of them a word of _NOT_A_LABEL
+#   or _SECRET_WORDS, and no digit. The first and last items may follow or run into prose with no punctuation between
+#   ("The form has memory limit, ..."): only the label words next to the list count as the item, so a run that reaches
+#   one word further is into the entry's prose and is refused.
+# - The exception is off by default (KnowledgeStore.check, a_person_reads=False) and only with
+#   features.internal_quote_lists does a caller turn it on (reply_check): a reply that passes only through it always
+#   waits for a person, who sees "Repeats a list from an internal note" on the draft. Auto-send never uses it.
 LIST_ITEM_WORDS = 3
 _LIST_JOINERS = frozenset(("and", "or"))
 # A second line of defence, not the rule (the shapes above are): articles, pronouns, auxiliaries and negations make
@@ -136,79 +141,167 @@ _NOT_A_LABEL = frozenset((
     "a an the it its this that these those i me my mine we us our ours you your yours he him his she her hers they "
     "them their theirs who whom whose which what is are was were be been being am has have had do does did will "
     "would can could should shall must not never because until unless").split())
+# Words that make an item a credential, not a label, matched as whole words; a digit anywhere in an item does the same.
+# Underscores stay: setting names such as upload_max_filesize are what the exception is for.
+_SECRET_WORDS = frozenset((
+    "password passwords passwd pass pin pins token tokens secret secrets key keys login logins credential credentials "
+    "auth").split())
 _IN_ITEM = re.compile(r"[ \t]+")
-_DRAFT_SEPARATOR = re.compile(r"[ \t]*,[ \t]*")
 _ENTRY_SEPARATOR = re.compile(r"[ \t]*[,;|][ \t]*|[ \t]*\r?\n[ \t]*[-*+\u2022][ \t]+")
+# Bare HTML tags (<b>, </code>, <li>, <br/>) are layout, not words: both texts read each as a space, so a reply in HTML
+# and the same reply in markdown are checked alike. A tag with attributes stays text: its words could hide wording.
+_BARE_TAG = re.compile(r"</?[A-Za-z][A-Za-z0-9]{0,9}[ \t]*/?>")
+# How much work the list check may do, per word of the reply and the entry together. Real lists need about two; a
+# text that repeats itself over and over runs out and is read as a quote, so the check stays linear.
+LIST_WORK = 4
+# How a refused run repeats its entry, for the refusal (InternalQuote.how). Never the entry's words.
+HOW = {
+    "prose": "word for word",
+    "past_list": "as a list that runs on into the note's own words",
+    "secret": "as a list whose items hold numbers or words such as password, key or token",
+}
+
+
+def _plain(text_: str) -> str:
+    return _BARE_TAG.sub(" ", text_)
 
 
 class _Words:
-    """A text's words, lower-cased, what stands between each word and the next, and where each run of words starts."""
+    """A text's words (lower-cased, and as written), what stands between each word and the next, and where each run of
+    INTERNAL_QUOTE_WORDS words starts."""
 
     def __init__(self, text_: str) -> None:
-        found = list(_WORD.finditer(text_))
-        self.words = [m.group().lower() for m in found]
-        self.gaps = [text_[a.end():b.start()] for a, b in zip(found, found[1:], strict=False)]
+        plain = _plain(text_)
+        found = list(_WORD.finditer(plain))
+        self.written = [m.group() for m in found]
+        self.words = [w.lower() for w in self.written]
+        self.gaps = [plain[a.end():b.start()] for a, b in zip(found, found[1:], strict=False)]
         self.at: dict[str, list[int]] = {}
         n = INTERNAL_QUOTE_WORDS
         for i in range(len(self.words) - n + 1):
             self.at.setdefault(" ".join(self.words[i:i + n]), []).append(i)
 
 
-def _label(item: list[str]) -> bool:
-    words = item[1:] if len(item) > 1 and item[0] in _LIST_JOINERS else item
-    return 0 < len(words) <= LIST_ITEM_WORDS and not _NOT_A_LABEL.intersection(item)
+def _secret(word: str) -> bool:
+    return word in _SECRET_WORDS or any(c.isdigit() for c in word)
 
 
-def _list_cuts(text_: _Words, start: int, separator: re.Pattern[str]) -> frozenset[int] | None:
-    """Where the run of words at `start` splits into items (the offsets of the gaps that split it), when the run is
-    a list of short labels with its first and last items read whole; None when it isn't."""
-    n, gaps, words = INTERNAL_QUOTE_WORDS, text_.gaps, text_.words
-    cuts = set()
-    for k in range(n - 1):
-        if separator.fullmatch(gaps[start + k]):
-            cuts.add(k)
-        elif not _IN_ITEM.fullmatch(gaps[start + k]):
-            return None
-    if not cuts:
-        return None
-    # The run may start or end inside an item: read past its ends while the words stay in one item, at most one word
-    # more than an item may have, so prose around a short list can't hide in its first or last item.
-    first, last = start, start + n - 1
-    while first > max(0, start - LIST_ITEM_WORDS - 1) and _IN_ITEM.fullmatch(gaps[first - 1]):
-        first -= 1
-    while last < min(len(words) - 1, start + n + LIST_ITEM_WORDS) and _IN_ITEM.fullmatch(gaps[last]):
-        last += 1
-    items: list[list[str]] = [[]]
-    for k, word in enumerate(words[first:last + 1], start=first - start):
-        items[-1].append(word)
-        if k in cuts:
-            items.append([])
-    return frozenset(cuts) if all(_label(item) for item in items) else None
+def _usable(word: str) -> bool:
+    """A word an item at the edge of a list may take: not a clause word or a joiner."""
+    return word not in _NOT_A_LABEL and word not in _LIST_JOINERS
 
 
-def _draft_cuts(draft: _Words, gram: str) -> frozenset[int] | None:
-    """Every place the draft splits a matched run into list items, taken together; None unless every place the draft
-    has the run is a list of short labels."""
-    union: set[int] = set()
-    for start in draft.at.get(gram) or ():
-        cuts = _list_cuts(draft, start, _DRAFT_SEPARATOR)
-        if cuts is None:
-            return None
-        union |= cuts
-    return frozenset(union) or None
+def _item_spans(words: list[str], items: list[tuple[int, int]]) -> list[tuple[int, int, bool]]:
+    """The label each item of one stretch could be, as (first word, last word, is a label). The first item is its
+    label words next to the list (prose may come before them), the last its label words next to the list (prose may
+    follow, and an "and"/"or" in it starts one more item); every item in between is whole."""
+    spans: list[tuple[int, int, bool]] = []
+    for t, (a, b) in enumerate(items):
+        if t == 0:
+            c = b
+            while c >= a and b - c < LIST_ITEM_WORDS and _usable(words[c]):
+                c -= 1
+            spans.append((c + 1, b, c < b))
+        elif t < len(items) - 1:
+            item = words[a:b + 1]
+            body = item[1:] if len(item) > 1 and item[0] in _LIST_JOINERS else item
+            spans.append((a, b, 0 < len(body) <= LIST_ITEM_WORDS and not _NOT_A_LABEL.intersection(item)))
+        else:
+            c = a
+            while True:  # an item, then one more for each "and"/"or" right after it
+                start = c
+                opener = 1 if words[c] in _LIST_JOINERS else 0
+                c += opener
+                while c <= b and c - start - opener < LIST_ITEM_WORDS and _usable(words[c]):
+                    c += 1
+                label = c - start - opener > 0
+                spans.append((start, c - 1, label))
+                if not label or c > b or words[c] not in _LIST_JOINERS:
+                    break
+    return spans
 
 
-def _entry_lists(entry: _Words, gram: str, draft_cuts: frozenset[int]) -> bool:
-    """Whether the internal entry has the run as a list at every place it has it, split at least where the draft
-    splits it. One pass over the entry's places: the draft's places were folded into `draft_cuts`."""
-    places = entry.at.get(gram)
-    if not places:
-        return False  # the run crosses a link in the entry: read it as a quote
-    for start in places:
-        cuts = _list_cuts(entry, start, _ENTRY_SEPARATOR)
-        if cuts is None or not draft_cuts <= cuts:
-            return False
-    return True
+def _entry_lists(entry: _Words) -> tuple[list[int], list[bool]]:
+    """Where an internal entry has lists of labels: for each word, the list it is in (-1 when it is in none), and
+    whether it sits in an item refused for a number or a credential word (so a refusal can say why)."""
+    words, gaps, n = entry.words, entry.gaps, len(entry.words)
+    owner, secret = [-1] * n, [False] * n
+    lists, start = 0, 0
+    while start < n:
+        end = start
+        while end < n - 1 and (_IN_ITEM.fullmatch(gaps[end]) or _ENTRY_SEPARATOR.fullmatch(gaps[end])):
+            end += 1
+        items, first = [], start
+        for k in range(start, end):
+            if _ENTRY_SEPARATOR.fullmatch(gaps[k]):
+                items.append((first, k))
+                first = k + 1
+        items.append((first, end))
+        if len(items) > 1:
+            run: list[tuple[int, int]] = []
+            for a, b, label in [*_item_spans(words, items), (0, -1, False)]:  # the last one closes the final run
+                if label and any(_secret(w) for w in words[a:b + 1]):
+                    secret[a:b + 1] = [True] * (b + 1 - a)
+                    label = False
+                if label:
+                    run.append((a, b))
+                    continue
+                if len(run) > 1:
+                    owner[run[0][0]:run[-1][1] + 1] = [lists] * (run[-1][1] + 1 - run[0][0])
+                    lists += 1
+                run = []
+        start = end + 1
+    return owner, secret
+
+
+def _list_runs(draft: _Words, entry: _Words, grams: set[str]) -> tuple[str, list[tuple[int, int]]]:
+    """("", the entry's stretches the runs cover) when every run of words the reply shares with the entry, taken as far
+    as it goes both ways, lies inside one list of the entry; else why not (a key of HOW) and nothing."""
+    owner, secret = _entry_lists(entry)
+    dw, ew, n = draft.words, entry.words, INTERNAL_QUOTE_WORDS
+    work = LIST_WORK * (len(dw) + len(ew))
+    done: set[tuple[int, int]] = set()  # (diagonal, entry word) already inside a run that was read
+    runs: list[tuple[int, int]] = []
+    for gram in grams:
+        in_draft, in_entry = draft.at.get(gram), entry.at.get(gram)
+        if not in_draft or not in_entry:
+            return "prose", []  # the run crosses a link on one side: read it as a quote
+        for d in in_draft:
+            for e in in_entry:
+                work -= 1
+                if (d - e, e) in done:
+                    continue
+                a, b = d, e
+                while a > 0 and b > 0 and dw[a - 1] == ew[b - 1]:
+                    a, b = a - 1, b - 1
+                c, f = d + n - 1, e + n - 1
+                while c + 1 < len(dw) and f + 1 < len(ew) and dw[c + 1] == ew[f + 1]:
+                    c, f = c + 1, f + 1
+                work -= f + 1 - b
+                if work < 0:
+                    return "prose", []  # too repetitive to read in linear time: a quote
+                done.update((d - e, x) for x in range(b, f + 1))
+                if owner[b] < 0 or owner[b] != owner[f]:
+                    span = range(b, f + 1)
+                    return ("secret" if any(secret[x] for x in span)
+                            else "past_list" if any(owner[x] >= 0 for x in span) else "prose"), []
+                runs.append((b, f))
+    return "", runs
+
+
+def _labels(entry: _Words, runs: list[tuple[int, int]]) -> list[str]:
+    """The entry's labels that the runs repeat, as the entry writes them, in order, each once (at most 20)."""
+    out: list[str] = []
+    for b, f in sorted(set(runs)):
+        item: list[str] = []
+        for x in range(b, f + 1):
+            item.append(entry.written[x])
+            if x == f or _ENTRY_SEPARATOR.fullmatch(entry.gaps[x]):
+                label = " ".join(item)[:80]
+                if label not in out:
+                    out.append(label)
+                item = []
+    return out[:20]
 
 
 def _words_of(grams: set[str], words: list[str]) -> str:
@@ -241,6 +334,46 @@ class InternalQuote:
 
     entry: Knowledge
     words: str
+    kind: str = "prose"  # how the text repeats it: a key of HOW
+
+    @property
+    def how(self) -> str:
+        return HOW.get(self.kind, HOW["prose"])
+
+
+@dataclass(frozen=True)
+class ListedFrom:
+    """An internal entry a reply repeats only as a list of labels (issue #179): a person reads the reply before it goes
+    out, and sees this on the draft (meta "internal_list")."""
+
+    entry_id: str
+    title: str
+    labels: list[str]
+
+    def meta(self) -> dict[str, Any]:
+        return {"knowledge_id": self.entry_id, "title": self.title[:200], "labels": self.labels}
+
+
+def reply_check(store: KnowledgeStore, config: Any, text_: str, case_id: str | None) -> tuple[InternalQuote | None, dict[str, Any]]:
+    """The one check every writer of a customer reply uses before the draft is made (tools.draft_reply,
+    draft_resolution, knowledge_answers). Returns the internal entry the reply repeats (refuse it), else None and the
+    meta to create the draft with. Lists of labels (#179) count only with features.internal_quote_lists, and a reply that
+    passes only through one carries meta "internal_list": the dispatcher then makes a person approve it, whatever the
+    policy lets run on its own (Dispatcher.needs_person), and every approval card says so."""
+    found, listed = store.check(text_, case_id, a_person_reads=config.feature("internal_quote_lists"),
+                                reply_rules=config.feature("product_reply_rules"))
+    if found is not None or not listed:
+        return found, {}
+    return None, {"internal_list": [x.meta() for x in listed[:5]]}
+
+
+def listed_line(meta: dict[str, Any] | None) -> str:
+    """The line every approval surface shows for a reply that repeats a list from an internal note ("" otherwise)."""
+    listed = [x for x in (meta or {}).get("internal_list") or [] if isinstance(x, dict)]
+    if not listed:
+        return ""
+    titles = "; ".join(str(x.get("title") or x.get("knowledge_id") or "")[:120] for x in listed)
+    return f"Repeats a list from an internal note: {titles}"
 
 
 class KnowledgeError(ValueError):
@@ -564,31 +697,40 @@ class KnowledgeStore:
         self._index(s, entry)
         return live.version + 1
 
-    def internal_quote(self, text_: str, case_id: str | None = None, *, lists: bool = True) -> Knowledge | None:
-        """The internal entry a customer-facing text repeats word for word, if any (internal_match)."""
-        found = self.internal_match(text_, case_id, lists=lists)
+    def internal_quote(self, text_: str, case_id: str | None = None, *, a_person_reads: bool = False,
+                       reply_rules: bool = False) -> Knowledge | None:
+        """The internal entry a customer-facing text repeats word for word, if any (check)."""
+        found = self.check(text_, case_id, a_person_reads=a_person_reads, reply_rules=reply_rules)[0]
         return found.entry if found is not None else None
 
-    def internal_match(self, text_: str, case_id: str | None = None, *, lists: bool = True) -> InternalQuote | None:
-        """The internal entry a customer-facing text repeats word for word (INTERNAL_QUOTE_WORDS in a row), with the
-        repeated words, or None. A matched run of words doesn't count when:
+    def internal_match(self, text_: str, case_id: str | None = None, *, a_person_reads: bool = False,
+                       reply_rules: bool = False) -> InternalQuote | None:
+        """The internal entry a customer-facing text repeats, with the repeated words and how (check)."""
+        return self.check(text_, case_id, a_person_reads=a_person_reads, reply_rules=reply_rules)[0]
+
+    def check(self, text_: str, case_id: str | None = None, *, a_person_reads: bool = False,
+              reply_rules: bool = False) -> tuple[InternalQuote | None, list[ListedFrom]]:
+        """The internal entry a customer-facing text repeats (INTERNAL_QUOTE_WORDS words in a row), with the repeated
+        words, or None; and the entries it repeats only as a list of labels. A matched run of words doesn't count when:
         - it is a link the entry also has: linking the same public doc as a ticket note is not quoting it (#88);
         - a verified public entry of the entry's product has it too: an internal proposal that repeats our public docs
           must not stop every reply that says the same;
-        - (with `case_id`) it lies inside a ``` code block of the reply rules of the case's product: wording the team
-          approved for customers (#177). Another product's rules exempt nothing;
+        - (with `case_id` and `reply_rules`, features.product_reply_rules) it lies inside a ``` code block of the reply
+          rules of the case's product: wording the team approved for customers (#177). Another product's rules exempt
+          nothing;
         - (with `case_id`) an earlier reply stored on the case already sent it to this customer (#179). Only replies
           whose text Athena has count; the helpdesk isn't asked;
-        - (with `lists`, for a reply a person approves) it is only a list of short labels, such as the field names of a
-          settings form, in the text and in the entry alike (#179; see LIST_ITEM_WORDS). Auto-send passes lists=False.
+        - (with `a_person_reads`) it lies inside a list of short labels in the entry, such as the field names of a
+          settings form (#179; see LIST_ITEM_WORDS). Off unless the caller says a person reads this exact text before it
+          goes out: reply_check is the one caller that does, and it makes sure of it.
         Each exception covers only the runs it matches: the rest of the text is still checked."""
         pieces = _pieces(text_)
         links = {value for kind, value in pieces if kind == "u"}
         everything = _grams(_draft_words(pieces, set()))  # no shared link: every link read as words
         if not everything:
-            return None  # fewer words than a run, even with every link read as words
+            return None, []  # fewer words than a run, even with every link read as words
         draft_words: _Words | None = None
-        draft_lists: dict[str, frozenset[int] | None] = {}  # each matched run's list shape in the draft, read once
+        listed: list[ListedFrom] = []
         with self.db.session() as s:
             public: dict[tuple[str | None, frozenset[str]], set[str]] = {}
             on_case: dict[frozenset[str], set[str]] = {}
@@ -596,7 +738,8 @@ class KnowledgeStore:
                                            Knowledge.status.in_(("verified", "proposed", "needs_review")))
             for entry in s.scalars(stmt):
                 learned = qa_parts(entry.body)  # its question is a customer's words: repeating those quotes nothing of ours
-                entry_pieces = _pieces(learned[1] if learned else entry.body)
+                said = learned[1] if learned else entry.body
+                entry_pieces = _pieces(said)
                 shared = links & {value for kind, value in entry_pieces if kind == "u"}
                 grams = _grams(_draft_words(pieces, shared)) if shared else everything
                 quoted = {g for run in _entry_runs(entry_pieces) for g in _grams(run) if g in grams}
@@ -609,17 +752,19 @@ class KnowledgeStore:
                 quoted -= public[(entry.product_id, key)]
                 if quoted and case_id:
                     if key not in on_case:
-                        on_case[key] = self._case_grams(s, case_id, shared)
+                        on_case[key] = self._case_grams(s, case_id, shared, reply_rules=reply_rules)
                     quoted -= on_case[key]
-                if quoted and lists:  # only now is the entry read as a list: once per matched entry, not once per entry
+                kind = "prose"
+                if quoted and a_person_reads:  # only now is the entry read for lists: once per matched entry
                     draft_words = draft_words or _Words(text_)
-                    for g in quoted - draft_lists.keys():
-                        draft_lists[g] = _draft_cuts(draft_words, g)
-                    entry_words = _Words(learned[1] if learned else entry.body)
-                    quoted = {g for g in quoted if not ((cuts := draft_lists[g]) and _entry_lists(entry_words, g, cuts))}
+                    entry_words = _Words(said)
+                    kind, runs = _list_runs(draft_words, entry_words, quoted)
+                    if not kind:
+                        listed.append(ListedFrom(entry.id, entry.title or "", _labels(entry_words, runs)))
+                        continue
                 if quoted:
-                    return InternalQuote(entry=entry, words=_words_of(quoted, _draft_words(pieces, shared)))
-        return None
+                    return InternalQuote(entry=entry, words=_words_of(quoted, _draft_words(pieces, shared)), kind=kind), listed
+        return None, listed
 
     def _public_grams(self, s: Any, product_id: str | None, shared: set[str]) -> set[str]:
         """Every run of words in the product's verified public entries. Read only once a reply matched an internal one."""
@@ -631,14 +776,14 @@ class KnowledgeStore:
             out |= _text_grams(said[1] if said else body, shared)
         return out
 
-    def _case_grams(self, s: Any, case_id: str, shared: set[str]) -> set[str]:
-        """Runs of words a draft on this case may repeat: the approved wording in its product's reply rules, and the
-        replies already sent on it whose text Athena has."""
+    def _case_grams(self, s: Any, case_id: str, shared: set[str], *, reply_rules: bool = False) -> set[str]:
+        """Runs of words a draft on this case may repeat: the approved wording in its product's reply rules (with
+        `reply_rules`), and the replies already sent on it whose text Athena has."""
         case = s.get(Case, case_id)
         if case is None or case.org_id != self.org_id:
             return set()
         out: set[str] = set()
-        product = s.get(Product, case.product_id) if case.product_id else None
+        product = s.get(Product, case.product_id) if case.product_id and reply_rules else None
         if product is not None:
             for wording in approved_wording(product.reply_rules):
                 out |= _text_grams(wording, shared)

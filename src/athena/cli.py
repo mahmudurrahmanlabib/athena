@@ -391,12 +391,14 @@ def cmd_product_rules(args: argparse.Namespace) -> None:
     from . import product_voice
 
     athena, product = _product(args, needs_onboarding=False)
+    if not athena.config.feature("product_reply_rules"):
+        sys.exit("Reply rules are off. Turn them on with `features: {product_reply_rules: true}` in athena.yaml.")
     record = product_voice.rules_record(product)
     if args.previous:
         if not record["previous"]:
             sys.exit(f"{product.name} has no earlier reply rules.")
         for n, old in enumerate(record["previous"]):
-            print(f"--- {n}: saved by {old.get('saved_by') or 'unknown'} {old.get('saved_at') or ''}".rstrip())
+            print(f"--- {n} (--hash {old['hash']}): saved by {old.get('saved_by') or 'unknown'} {old.get('saved_at') or ''}".rstrip())
             print(old.get("text") or "(empty)")
         return
     if args.file is None and args.restore is None:
@@ -411,12 +413,18 @@ def cmd_product_rules(args: argparse.Namespace) -> None:
     if args.actor:
         actor = _rules_author(athena, args.actor, product)
     if args.restore is not None:
-        if not 0 <= args.restore < len(record["previous"]):
-            sys.exit(f"No earlier version {args.restore}. See `athena product rules {product.slug} --previous`.")
+        # The number alone could name another version by now (a save since --previous shifts them): the hash says which.
+        if not args.hash:
+            sys.exit(f"Say which version with --hash too, as `athena product rules {product.slug} --previous` shows it.")
+        if not 0 <= args.restore < len(record["previous"]) or record["previous"][args.restore]["hash"] != args.hash:
+            sys.exit(f"Earlier version {args.restore} with hash {args.hash} isn't kept any more (the rules may have been "
+                     f"saved since). See `athena product rules {product.slug} --previous`.")
         text, via = record["previous"][args.restore]["text"], "cli (put back)"
     else:
         try:
             text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            sys.exit(f"{args.file} isn't UTF-8 text. Save it as UTF-8 and try again.")
         except OSError as e:
             sys.exit(f"{args.file}: {e}")
         via = "cli"
@@ -765,7 +773,8 @@ def main(argv: list[str] | None = None) -> None:
     how.add_argument("--show", action="store_true", help="print the rules (the default)")
     how.add_argument("--file", metavar="F", help="save the rules from this file, or - for standard input")
     how.add_argument("--previous", action="store_true", help="print the earlier versions, newest first")
-    how.add_argument("--restore", type=int, metavar="N", help="put back earlier version N (0 is the newest)")
+    how.add_argument("--restore", type=int, metavar="N", help="put back earlier version N (0 is the newest); needs --hash")
+    k.add_argument("--hash", metavar="H", help="with --restore: the version's hash, as --previous prints it")
     k.add_argument("--as", dest="actor", help="the person making the change, for the audit log (default: cli)")
     k.set_defaults(fn=cmd_product_rules)
 

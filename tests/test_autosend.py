@@ -36,7 +36,8 @@ def _key(monkeypatch):
 
 def build(tmp_path: Any, *, on: bool = True, project: str = "all", person: str = "all", permitted: bool = True,
           cap: int = 50, checked: bool = True, **features: bool) -> Athena:
-    cfg = make_config(tmp_path, products=["Klasio", "Dokan"], features={"accounts": True, "auto_send": on, **features})
+    cfg = make_config(tmp_path, products=["Klasio", "Dokan"], features={"accounts": True, "auto_send": on, "product_reply_rules": True,
+                                                                                 "internal_quote_lists": True, **features})
     athena = Athena(cfg, client=FakeClient([]))
     with athena.db.session() as s:
         s.get(Product, klasio(athena)).settings = {"auto_send": project}
@@ -348,7 +349,8 @@ async def test_a_reply_that_repeats_an_internal_list_waits_for_a_person(tmp_path
     assert v.reason == "internal_list" and entry in v.detail and rows(athena) == []
     held = audits(athena)[-1]
     assert held.action == "autosend.held" and held.detail["reason"] == "internal_list"
-    assert athena.knowledge.internal_quote(body, d.case_id) is None  # a person may still approve it as it is
+    assert athena.knowledge.internal_quote(body, d.case_id, a_person_reads=True) is None  # a person may approve it as it is
+    assert athena.knowledge.internal_quote(body, d.case_id) is not None  # lists count only when a person reads the reply
 
 
 async def test_terse_notes_written_as_a_list_are_never_sent_on_their_own(tmp_path):
@@ -357,7 +359,16 @@ async def test_terse_notes_written_as_a_list_are_never_sent_on_their_own(tmp_pat
     kb(athena, visibility="internal", body=f"Status: {terse}.")
     d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=f"Hi! Here is where things stand: {terse}.", case_id=await new_case(athena))
     assert verdict(athena, d).reason == "internal_list"
-    assert athena.knowledge.internal_quote(d.body, d.case_id, lists=False) is not None
+    assert athena.knowledge.internal_quote(d.body, d.case_id) is not None
+
+
+async def test_with_the_list_exception_off_a_list_reply_is_held_as_internal_knowledge(tmp_path):
+    athena = build(tmp_path, internal_quote_lists=False)
+    fields = "memory limit, upload size, max file uploads, max execution time, max input time"
+    kb(athena, visibility="internal", body=f"PHP settings form, in panel order: {fields}. The legacy plan dispute stays with us.")
+    d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=f"Hi! Please raise these: {fields}. Then try again.",
+                                       case_id=await new_case(athena))
+    assert verdict(athena, d).reason == "internal_knowledge"
 
 
 async def test_routine_rules(tmp_path):

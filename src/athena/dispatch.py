@@ -20,6 +20,7 @@ from .db_inbound import has_reply_channel
 from .db_notices import Notice
 from .helpdesk import ATHENA, freescout_user_id, team_answered
 from .identity import ConfigIdentityProvider, IdentityProvider
+from .knowledge import listed_line
 from .policy import Level, Policy
 from .redact import forget_known
 from .scope import Scope, scope_for
@@ -193,9 +194,18 @@ class Dispatcher:
                       revision=draft.revision, level=draft.required_level)
         return draft
 
+    def needs_person(self, d: Draft) -> bool:
+        """Whether a person must approve this revision before it goes out: its level under policy, or a reply that
+        repeats a list from an internal note (meta "internal_list", knowledge.reply_check), which a person always reads
+        whatever the policy lets run on its own."""
+        return self.policy.needs_human(d.required_level) or bool((d.meta or {}).get("internal_list"))
+
     async def submit(self, draft: Draft) -> Draft:
         """Auto-execute what policy allows; route the rest to reviewers."""
-        if not self.policy.needs_human(draft.required_level):
+        if not self.policy.needs_human(draft.required_level) and self.needs_person(draft):
+            self.db.audit(self.org_id, "athena", "draft.needs_person", draft.case_id, draft_id=draft.id,
+                          revision=draft.revision, reason="internal_list")
+        if not self.needs_person(draft):
             try:
                 actor = (self.auto_actor(draft) if self.auto_actor is not None else None) or "policy"
                 await self.execute(draft.id, actor=actor, strict_helpdesk_check=on_hold(draft))
@@ -741,7 +751,7 @@ class Dispatcher:
         raise DispatchError(reason)
 
     def _verify_authorization(self, s: Any, d: Draft) -> None:
-        if not self.policy.needs_human(d.required_level):
+        if not self.needs_person(d):
             return
         valid = set()
         product_id = self._product_of(s, d)
@@ -799,8 +809,11 @@ class Dispatcher:
             "internal_summary": d.internal_summary, "confidence": d.confidence, "evidence": d.evidence,
             "action": d.action, "console_url": f"{self.config.web.public_url.rstrip('/')}/drafts/{d.id}", "case_link": link,
             "investigation": (d.meta or {}).get("investigation"),  # an external agent handed it over (investigations.py)
-            "verification": verification.view(d),  # the claim check of this revision, if one ran (verification.py)
+            # the claim check of this revision, if one ran, held against the product's reply rules as they are now
+            "verification": verification.view(d, verification.current_rules(self.config, self.db, d.case_id)),
         }
+        if listed := listed_line(d.meta):  # a reply that repeats a list from an internal note: the reviewer reads it first
+            out["internal_list"] = listed
         written = ((d.meta or {}).get("model") or {}).get("label")
         if written:  # the named model that wrote it ("Sonnet 5.5"), when the run was routed (model_router.py)
             out["model"] = written

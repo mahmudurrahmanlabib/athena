@@ -273,7 +273,7 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
         problem = _unverified(draft)
         if problem:
             return held("not_verified", problem)
-        problem = _rules_broken(draft, product)
+        problem = _rules_broken(draft, product) if config.feature("product_reply_rules") else ""
         if problem:
             return held("reply_rules", problem)
     with db.session() as s:
@@ -292,14 +292,18 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
     words = matches(_MONEY, draft.body) + matches(_PROMISE, draft.body)
     if words:
         return held("money_or_promise", "Words: " + ", ".join(words[:5]) + ".")
-    # Never the list exception on its own (knowledge.LIST_ITEM_WORDS): terse labels and terse notes look alike, so a
-    # reply that passes only because its repeated words read as a list waits for a person.
+    # Never the list exception on its own (knowledge.LIST_ITEM_WORDS): a reply that passes only because its repeated
+    # words read as a list waits for a person, who sees the line it carries (knowledge.listed_line).
     store = KnowledgeStore(db, config.organization_id)
-    quoted = store.internal_quote(draft.body, case.id, lists=False)
+    rules_on = config.feature("product_reply_rules")
+    quoted = store.internal_quote(draft.body, case.id, reply_rules=rules_on)
     if quoted is not None:
-        if store.internal_quote(draft.body, case.id) is None:
+        if config.feature("internal_quote_lists") and store.internal_quote(draft.body, case.id, a_person_reads=True,
+                                                                            reply_rules=rules_on) is None:
             return held("internal_list", f"It repeats a list from {quoted.id}.")
         return held("internal_knowledge", f"It repeats {quoted.id}.")
+    if (draft.meta or {}).get("internal_list"):
+        return held("internal_list", "It repeats a list from an internal note.")
     if mode == "routine":
         problem = _routine(db, draft, case, config)
         if problem is not None:

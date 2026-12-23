@@ -37,7 +37,7 @@ CLEAN = claims(("Clearing the quiz cache fixes it", "supported", [1]))
 
 def build(tmp_path, *, on: bool = True, verifier: list[Any] | None = None, features: dict[str, bool] | None = None,
           **overrides: Any) -> Athena:
-    cfg = make_config(tmp_path, features={"draft_verification": on, **(features or {})}, **overrides)
+    cfg = make_config(tmp_path, features={"draft_verification": on, "product_reply_rules": True, **(features or {})}, **overrides)
     athena = Athena(cfg, client=FakeClient([]))
     athena.verifier.client = FakeClient(verifier or [])
     return athena
@@ -604,6 +604,36 @@ async def test_a_reply_that_keeps_the_rules_says_so_and_no_rules_means_no_rule_c
     plain = (await draft(athena, other.case_id)).meta["verification"]
     assert plain["status"] == "verified" and "rules_checked" not in plain
     assert "<team_rules>" not in str(athena.verifier.client.requests[-1]["messages"])
+
+
+async def test_with_reply_rules_off_the_checker_never_reads_them(tmp_path):
+    athena = build(tmp_path, verifier=[response(text_block(CLEAN))], products=["Klasio"], features={"product_reply_rules": False})
+    d = await draft(athena, await ruled_case(athena))
+    assert "<team_rules>" not in str(athena.verifier.client.requests[-1]["messages"]) and RULE not in str(athena.verifier.client.requests)
+    assert d.meta["verification"]["status"] == "verified" and "rules_checked" not in d.meta["verification"]
+
+
+async def test_rules_saved_after_the_check_replace_the_rules_kept_chip(tmp_path, monkeypatch):
+    from athena import product_voice
+
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    athena = build(tmp_path, verifier=[response(text_block(KEPT))], products=["Klasio"])
+    d = await draft(athena, await ruled_case(athena))
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        page = c.get(f"/drafts/{d.id}", auth=("agent", "agent-token")).text
+        assert "Reply rules kept" in page and "Rules changed since this check" not in page
+        product_voice.save_rules(athena.db, "default", athena.products.resolve("Klasio").id, f"- {RULE}\n- Be brief.",
+                                 actor="lead", via="test")
+        page = c.get(f"/drafts/{d.id}", auth=("agent", "agent-token")).text
+        assert "Rules changed since this check" in page and "Reply rules kept" not in page
+        [row] = c.get("/api/approvals", auth=("agent", "agent-token")).json()["drafts"]
+    assert row["verification"]["rules_changed"] is True and row["verification"]["rules_checked"] is False
+    described = athena.dispatcher.describe(checked(athena, d.id))["verification"]
+    assert described["rules_changed"] is True and "reply rules changed since this check" in verification.card_line(described)
+    # With reply rules off the check says nothing about rules either way.
+    athena.config.features["product_reply_rules"] = False
+    off = verification.view(checked(athena, d.id), verification.current_rules(athena.config, athena.db, d.case_id))
+    assert off is not None and off["rules_checked"] is False and off["rules_changed"] is False
 
 
 async def test_a_checker_that_ignores_the_rules_leaves_the_reply_not_verified(tmp_path):

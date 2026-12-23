@@ -29,7 +29,7 @@ from ..dispatch import DispatchError
 from ..events import InboundEvent
 from ..identity import Principal, read_only, read_only_words
 from ..investigations import evidence_view
-from ..knowledge import NO_PRODUCT
+from ..knowledge import NO_PRODUCT, listed_line
 from ..reports import metrics
 from ..runtime import Athena
 from ..scope import scope_for
@@ -87,7 +87,9 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters["evidence_view"] = evidence_view  # a draft's evidence is plain lines or {claim, source, link, checked}
-    templates.env.filters["verification_view"] = verification.view  # the claim check of a draft's revision, if one ran
+    # The claim check of a draft's revision, if one ran, held against its product's reply rules as they are now.
+    templates.env.filters["listed_line"] = listed_line  # a reply that repeats a list from an internal note (knowledge.py)
+    templates.env.filters["verification_view"] = lambda d: verification.view(d, verification.current_rules(athena.config, athena.db, d.case_id))
 
     @app.middleware("http")
     async def _revalidate_static(request: Request, call_next: Any) -> Response:

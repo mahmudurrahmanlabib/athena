@@ -78,20 +78,25 @@ def rules_of(product: Product | None) -> str:
 # backticks, then for an opener an info string with no backtick ("```text"), for a closer nothing but spaces. Openers
 # and closers take turns. Any other line with three backticks in a row (a fence in a list item, a four-backtick fence,
 # a closer with text after it, ```code``` in a sentence or inside a block) or a block left open makes the whole text
-# ambiguous: then nothing in it is approved until a person fixes it (CODE_BLOCK_PROBLEM). One or two backticks are
-# ordinary text.
+# ambiguous: then nothing in it is approved until a person fixes it (CODE_BLOCK_PROBLEM). So does a line that starts
+# with ~~~ (another fence some editors draw as a block) and an HTML comment (<!--), which can hide a fence from the
+# person reading the rules. One or two backticks are ordinary text.
 _FENCE_OPEN = re.compile(r" {0,3}```[^`]*")
 _FENCE_CLOSE = re.compile(r" {0,3}```[ \t]*")
 CODE_BLOCK_PROBLEM = ("A code block in these rules isn't written in a way Athena can read, so no wording in them counts as "
                       "approved for customers. Put ``` alone on the lines before and after each block (a word such as "
-                      "text may follow the opening one), and use three backticks nowhere else.")
+                      "text may follow the opening one), use three backticks nowhere else, and leave out ~~~ fences and "
+                      "<!-- comments.")
 
 
 def _code_blocks(rules: str | None) -> list[str] | None:
     """The text of each ``` block in the rules, or None when the blocks can't be read for certain."""
     blocks: list[str] = []
     inside: list[str] | None = None
-    for line in (rules or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+    lines = (rules or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if "<!--" in (rules or "") or any(line.lstrip().startswith("~~~") for line in lines):
+        return None
+    for line in lines:
         if inside is None and _FENCE_OPEN.fullmatch(line):
             inside = []
         elif inside is not None and _FENCE_CLOSE.fullmatch(line):
@@ -158,6 +163,8 @@ def rules_record(product: Product, name_of: Callable[[str], str] | None = None) 
 
     previous = [{"text": str(v.get("text") or ""), "saved_by": str(v.get("saved_by") or ""), "saved_at": str(v.get("saved_at") or "")}
                 for v in meta.get("previous") or [] if isinstance(v, dict)]
+    for v in previous:  # which version a "put back" means: its place in the list can shift when the rules are saved
+        v["hash"] = rules_hash(v["text"])
     saved_by = str(meta.get("saved_by") or "")
     return {"rules": product.reply_rules or "", "saved_by": saved_by, "saved_by_name": named(saved_by),
             "saved_at": meta.get("saved_at") or "", "limit": RULES_CHARS, "warning": code_block_problem(product.reply_rules),
@@ -221,7 +228,7 @@ def for_case(athena: Athena, case: Mapping[str, Any]) -> dict[str, str] | None:
         tone, signature = (" ".join(_own(v, n).split()) for v, n in ((product.tone, TONE_CHARS), (product.signature, SIGNATURE_CHARS)))
         signature = signature.replace('"', "'")  # it is quoted in the sign-off line
         brief = _brief(product.brief)
-        rules = rules_of(product)
+        rules = rules_of(product) if athena.config.feature("product_reply_rules") else ""
     signs = helpdesk_signs(conn)
     if not (tone or signature or brief or rules or signs):
         return None

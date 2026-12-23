@@ -111,6 +111,7 @@
       </section>
       {% endif %}
 
+      {% if rules_on %}
       {% set rr = p.reply_rules %}
       <section class="card pj-form-card" aria-labelledby="rules-h">
         <h2 id="rules-h" class="pj-h">Reply rules</h2>
@@ -135,7 +136,7 @@
           <div class="pj-stack" style="gap:4px">
             <p class="pj-meta">Saved by {{ old.saved_by_name or 'unknown' }}{% if old.saved_at %}, {{ old.saved_at.replace('T', ' ') }} UTC{% endif %}</p>
             <pre class="pj-rules">{{ old.text or '(empty)' }}</pre>
-            {% if is_lead %}<form method="post" action="/products/{{ p.id }}/rules"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="restore" value="{{ loop.index0 }}"><button class="sm ghost">Put this version back</button></form>{% endif %}
+            {% if is_lead %}<form method="post" action="/products/{{ p.id }}/rules"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="restore" value="{{ loop.index0 }}"><input type="hidden" name="hash" value="{{ old.hash }}"><button class="sm ghost">Put this version back</button></form>{% endif %}
           </div>
           {% endfor %}
         </details>
@@ -156,6 +157,7 @@
         </form>
       </section>
       {% endif %}
+      {% endif %}
 
       {% if p.onboarded_at and p.settings.sla %}
       <section class="card pj-form-card" aria-labelledby="applied-h">
@@ -168,7 +170,7 @@
           <li><span class="k">Watched pages</span><span class="v">{{ (p.settings.watched_pages or [])|length }}</span></li>
           {% if p.tone %}<li><span class="k">Tone</span><span class="v">{{ p.tone }}</span></li>{% endif %}
         </ul>
-        <p class="pj-meta">Approved {{ p.onboarded_at.replace('T', ' ') }} UTC.{% if learning_on %} To change them, learn again and approve the new proposal.{% endif %}{% if is_lead %} Tone and sign-off can also be edited above.{% endif %}</p>
+        <p class="pj-meta">Approved {{ p.onboarded_at.replace('T', ' ') }} UTC.{% if learning_on %} To change them, learn again and approve the new proposal.{% endif %}{% if is_lead and rules_on %} Tone and sign-off can also be edited above.{% endif %}</p>
       </section>
       {% endif %}
 
@@ -202,7 +204,7 @@
       </section>
 
       {% call ui.dev_details() %}
-        <p class="pj-muted"><code>{{ p.slug }}</code> · <code>{{ p.id }}</code>. API: {% if learning_on %}<code>GET /api/products/{{ p.id }}</code>, <code>GET /api/products/{{ p.id }}/progress</code>, <code>POST /api/products/{{ p.id }}/onboard</code>, {% endif %}<code>GET|PUT /api/products/{{ p.id }}/rules</code>, <code>PUT /api/products/{{ p.id }}/voice</code>.</p>
+        <p class="pj-muted"><code>{{ p.slug }}</code> · <code>{{ p.id }}</code>. API: {% if learning_on %}<code>GET /api/products/{{ p.id }}</code>, <code>GET /api/products/{{ p.id }}/progress</code>, <code>POST /api/products/{{ p.id }}/onboard</code>{% endif %}{% if learning_on and rules_on %}, {% endif %}{% if rules_on %}<code>GET|PUT /api/products/{{ p.id }}/rules</code>, <code>PUT /api/products/{{ p.id }}/voice</code>{% endif %}.</p>
         {% if learning_on and o.status %}<p class="pj-muted">Last run: {{ o.status }}, started {{ o.started_at }} by {{ o.by }}{% if o.finished_at %}, finished {{ o.finished_at }}{% endif %}.</p>{% endif %}
         {% if learning_on and p.proposal %}
         <p class="pj-muted">Proposal <code>{{ p.proposal.id }}</code> (draft <a href="/drafts/{{ p.proposal.draft_id }}">{{ p.proposal.draft_id }}</a>) by {{ p.proposal.created_by }} · {{ p.proposal.created_at }}</p>

@@ -26,7 +26,7 @@ from sqlalchemy import select
 
 from . import ledger, model_health, product_voice
 from .db import AgentRun, Case, Database, Draft, Knowledge, Message, Outbound, now
-from .knowledge import qa_parts
+from .knowledge import qa_parts, reply_check
 from .policy import Level
 from .providers import BrainUnavailable, NullListener, Provider, RunRequest, RunResult, make_provider
 from .redact import redact
@@ -118,7 +118,8 @@ class KnowledgeAnswers:
         if result.stop_reason != "end_turn" or not text or NO_MATCH in text:
             self._note(case_id, knowledge_id, "no match")
             return None
-        if self.athena.knowledge.internal_quote(text, case_id) is not None or self._entry(case_id, knowledge_id) is None:
+        quoted, listed = reply_check(self.athena.knowledge, self.athena.config, text, case_id)
+        if quoted is not None or self._entry(case_id, knowledge_id) is None:
             self._note(case_id, knowledge_id, "the text or the entry can't be used")
             return None
         if self._moved_on(case_id, newest):  # it took up to TIMEOUT: a person may have answered or closed it meanwhile
@@ -127,7 +128,7 @@ class KnowledgeAnswers:
         draft = self.athena.dispatcher.create_draft(
             kind="reply", body=text, case_id=case_id, required_level=Level.CUSTOMER,
             internal_summary=f"Adapted from verified knowledge {entry.id}: {entry.title[:200]}",
-            evidence=[f"{entry.id} {entry.title[:200]}: {answer[:2000]}"], meta={"knowledge_id": entry.id, **written_by(ctx)})
+            evidence=[f"{entry.id} {entry.title[:200]}: {answer[:2000]}"], meta={"knowledge_id": entry.id, **written_by(ctx), **listed})
         self.db.audit(self.athena.config.organization_id, "athena", "knowledge.answered", case_id, knowledge_id=entry.id, draft_id=draft.id)
         await self.athena.dispatcher.submit(draft)
         result.text = f"Drafted from verified knowledge {entry.id} ({entry.title[:200]}). It waits for approval."
