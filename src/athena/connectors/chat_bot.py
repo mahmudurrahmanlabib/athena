@@ -418,7 +418,7 @@ class ChatBot(Connector):
         """Issue 178: whether the card's text, as the chat will show it (`shown`, after its cut), holds the whole ticket
         line. Approve does what that line says, so a card that can't show all of it doesn't offer Approve."""
         said = draft.get("ticket_line")
-        return not said or self.markup(f"Ticket: {self.escape(str(said))}") in shown
+        return not said or self.markup(f"Ticket: {self.escape(private(str(said)))}") in shown  # masked, as the card shows it
 
     def card_text(self, draft: dict[str, Any]) -> tuple[str, str]:
         """(summary, body) of an approval card, made safe for a team channel."""
@@ -428,7 +428,7 @@ class ChatBot(Connector):
         if draft.get("ticket_line"):
             # Issue 178: closing the ticket and its tags are part of what Approve does. Above the reviewer note and the
             # evidence, so neither can push it past the card's cut while the button stays.
-            summary += f"Ticket: {self.escape(str(draft['ticket_line']))}\n"
+            summary += f"Ticket: {self.escape(private(str(draft['ticket_line'])))}\n"  # a tag name can hold an email
         summary += f"Reviewer note: {self.escape(evidence.clip(private(draft.get('internal_summary') or '-'), MAX_NOTE))}"
         from .. import verification  # it imports the dispatcher, which imports the connectors
 

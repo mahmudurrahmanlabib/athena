@@ -166,7 +166,10 @@ defaults) a reply is posted exactly as before and no tag endpoint is ever called
 sees a pending draft shows the change first, as one line ("Closes the ticket after sending · Tags: + flywp_waiting"):
 the console, the chat app, Slack, Mattermost, Telegram and Discord cards (above the reviewer note, so a long note never cuts it
 off; a card that still can't show the whole line has no Approve button and sends the reviewer to the console), `/approvals`, the terminal's approve menu, Hello Athena's approval tasks, and over MCP `my_queue` and `get_case`
-(`ticket` and `ticket_line` on each draft). The change is part of the revision's content hash: a reviewer who changes
+(`ticket` and `ticket_line` on each draft). Over remote MCP, `approve_draft` refuses a draft that changes the ticket
+(audited as `mcp.tool` with `refused: changes_ticket`) and answers with the draft's link in the console: a person approves
+it there. `my_queue` gives such a draft no `content_hash` to approve with, and marks it `approve_in_athena` with its
+`console_url`. The change is part of the revision's content hash: a reviewer who changes
 the words, the close or the tags makes a new revision, and an approval of an older one sends nothing. A Hello Athena
 task for a draft that changes the ticket has no Approve button (Open, Snooze and Done only), and an Approve from an
 older briefing is refused: such a draft is approved where the change is shown in full.
@@ -202,10 +205,18 @@ no change: the reply is sent plain and the audit log has `dispatch.ticket_unread
     has `allow_close_on_send` on, `get_case` returns a `read_marker`; pass it to `draft_reply` or `draft_resolution` as
     `read_marker`. Elsewhere `get_case` answers as before and stores nothing. Athena keeps what that answer showed for
     7 days (the supervisor clears older ones), and only the newest 20 markers of a case and 200 of a person. A marker
-    for another case, an unknown or expired one, or one Athena never gave gives no record.
+    for another case, an unknown or expired one, one replaced by newer ones, or one Athena never gave gives no record.
+  - The tools offer only what some connection allows: `close_ticket` and `read_marker` (and `get_case`'s word about
+    the marker) while some connection has `allow_close_on_send` on, `tags_add` and `tags_remove` while some connection
+    has `allow_tags_on_send` on. With both off on every connection, or with no FreeScout connection, every tool reads
+    exactly as before issue 178, and a call that still passes one of these fields is refused as an unknown field.
   - A tool answer longer than 20,000 characters is cut. Of the 30 messages a `get_case` answer shows, only those
     wholly inside the cut answer count as read; when even the newest is cut, the answer has no `read_marker` and the
     run records nothing.
+  - A message longer than 6,000 characters is cut in the case record, so a record that cuts one wasn't read whole:
+    `get_case` gives no `read_marker` and says "A message was too long to show whole, so this ticket can't be closed
+    from here.", and a run Athena starts from such a record records nothing. A close asked for then is dropped with
+    "Athena has no record of which messages this reply was written from".
   - **A draft that waits for approval before the tool runs** (a product that asks before `draft_reply`): the record
     is taken when it is queued, not when a person approves it.
   - A reviewer's edit, or ticking "close" in the console or the chat app, keeps the first revision's record and never
@@ -227,7 +238,12 @@ no change: the reply is sent plain and the audit log has `dispatch.ticket_unread
   - the draft has no record ("Athena doesn't know which messages this reply was written from");
   - the conversation is gone ("the conversation is gone from FreeScout"), or can't be read ("Athena couldn't read the
     ticket in FreeScout before closing it"): an error, no answer within 10 seconds, a redirect (never followed), or an
-    answer that isn't this conversation with a list of its messages. Never a close on a guess;
+    answer that isn't this conversation with a list of its messages, at least one, each with its id. Never a close on
+    a guess;
+  - the conversation was merged into another (`mergedIntoId`, `merged_into` or `mergedInto` set, or its state
+    `merged`) or deleted (state `deleted`), whether or not `helpdesk_send_guard` is on;
+  - a message the record holds is no longer in the conversation ("a message this reply's writer read is no longer in
+    the ticket in FreeScout");
   - closing on send was turned off after the draft was approved.
 
   Athena's own replies and internal notes don't count, and no clock is compared, so a quick draft that read everything
@@ -275,7 +291,11 @@ replies (`send_replies` on and the server offers `send_reply`). The rules are th
   an approved close, `pending` after a question, else `status_after_reply` when it is set; without it the status is
   left as it is. No call changes the assignee.
 - Before a close Athena reads the conversation with `get_conversation` (up to 500 threads, so a longer one skips the
-  close) and skips it for the same reasons as above.
+  close) and skips it for the same reasons as above: no answer within 10 seconds, an answer for another conversation,
+  no threads, or a thread without its `thread_id` all leave the ticket open. When that read drops freescout-mcp's
+  session, the reply goes out on a fresh one; a failure before `send_reply` is called is never "may have been sent".
+- Settings → Connections → FreeScout → freescout-mcp has the four settings, with "Leave as is" for the status;
+  emptying the status or the tag prefixes removes them.
 - Tags are checked with `list_tags` and its search (`q`), which reads the Tags module's whole list. When the server
   can only see the tags on one page, or FreeScout has no Tags module, or the search had more results than it reads,
   Athena can't tell whether a tag exists: the model's draft is written without the tag change and says why, and a
@@ -285,6 +305,8 @@ replies (`send_replies` on and the server offers `send_reply`). The rules are th
   that warns it may have gone through, records `unsure`.
 - A server without `list_tags`, `add_tag` or `remove_tag` keeps the close and leaves the tags out, naming the missing
   tool.
+- `ticket_actions` is a separate switch: its `<name>_add_tag`, `<name>_set_status` and `<name>_close_conversation`
+  action drafts aren't covered by `tag_prefixes`, the existing-tags-only rule or the read before a close.
 - A reply saved as a FreeScout draft (`send_replies` off, or no `send_reply` tool) changes nothing on the ticket: the
   model's draft is written without the change and says why, and a change approved before the switch went off is
   recorded as skipped (`dispatch.close_skipped`, and no tag call).
@@ -331,7 +353,8 @@ What then holds:
   FreeScout: if the reply isn't there, answer from FreeScout or have Athena write a new draft.
 - **The assessment goes along.** After a sent reply, Athena adds an internal note with its summary, confidence and
   evidence. If that fails, it is audited (`helpdesk.note_failed`) and the reply still counts as sent.
-- An `info_request` sets the conversation to pending. Other replies leave its status as it is.
+- An `info_request` sets the conversation to pending. Other replies leave its status as it is, unless
+  `status_after_reply` or `allow_close_on_send` is set (see "The ticket after a reply").
 
 ### Each person's own FreeScout (people's FreeScout access)
 

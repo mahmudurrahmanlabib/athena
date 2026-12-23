@@ -59,8 +59,10 @@ def cut(text: str, limit: int) -> str:
 
 
 def ticket_line(draft: dict[str, Any]) -> str:
-    """Issue 178: the card's line for what Approve does to the ticket, or ""."""
-    return f"Ticket: {draft['ticket_line']}" if draft.get("ticket_line") else ""
+    """Issue 178: the card's line for what Approve does to the ticket, or "". Masked like the rest of the card."""
+    from .chat_bot import private
+
+    return f"Ticket: {private(str(draft['ticket_line']))}" if draft.get("ticket_line") else ""
 
 
 def card_text(text: str, draft: dict[str, Any]) -> str:

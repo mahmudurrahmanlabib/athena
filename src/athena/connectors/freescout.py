@@ -55,6 +55,7 @@ MCP_ROWS_KEEP = 20000  # list rows remembered, to see which conversations change
 MCP_MAX_BODY = 50000  # characters send_reply takes
 NOTE_EVIDENCE, NOTE_MAX = 10, 5000  # evidence lines and characters in the note under a sent reply
 MCP_SEND_TIMEOUT = 120  # seconds to wait for send_reply's answer
+CLOSE_READ_SECONDS = 10  # issue 178: seconds to wait for freescout-mcp's read right before a close, as over the API
 # How freescout-mcp starts an answer that proves nothing was sent, and what one says when the reply may be out anyway
 # (operations.ts sendReply). An answer that starts any other way proves nothing.
 _MCP_REFUSALS = ("AuthError:", "PermissionError:", "FreeScoutError:")
@@ -344,6 +345,21 @@ def unread_reason(turns: list[Turn], seen: set[str]) -> str | None:
         return "the customer wrote after this reply's writer read the ticket"
     if unread:
         return "someone replied in FreeScout after this reply's writer read the ticket"
+    return None
+
+
+def changed_reason(conv: dict[str, Any], live: set[str], seen: set[str]) -> str | None:
+    """Issue 178, right before a reply closes its ticket: the conversation changed under the reply in a way no new message
+    shows. Merged into another or deleted (closing it would close something else, or nothing), or a thread the draft's
+    writer read is gone from it (`live` holds the thread ids FreeScout has now). In words, or None. Both connectors, with
+    or without helpdesk_send_guard."""
+    state = str(conv.get("state") or "").strip().lower()
+    if state == "merged" or any(conv.get(k) for k in ("mergedIntoId", "merged_into", "mergedInto")):
+        return "the conversation was merged into another in FreeScout"
+    if state == "deleted":
+        return "the conversation was deleted in FreeScout"
+    if seen - live:
+        return "a message this reply's writer read is no longer in the ticket in FreeScout"
     return None
 
 
@@ -800,8 +816,8 @@ class FreeScout(Connector):
 
     async def close_read(self, thread_ref: str) -> dict[str, Any] | None:
         """The conversation with its threads, read right before a reply closes it; None if FreeScout no longer has it.
-        Anything but this very conversation with a list of its threads raises (a redirect, another id, no threads), so
-        the close is skipped: an empty answer would otherwise read as "nobody wrote since"."""
+        Anything but this very conversation with its threads, each with its id, raises (a redirect, another id, no
+        threads, an empty list), so the close is skipped: an empty answer would otherwise read as "nobody wrote since"."""
         r = await self.http.get(f"{self.base}/api/conversations/{quote(str(thread_ref), safe='')}", params={"embed": "threads"},
                                 headers=self.headers, follow_redirects=False, timeout=10)
         if r.status_code in (404, 410):
@@ -813,8 +829,11 @@ class FreeScout(Connector):
         if not isinstance(conv, dict) or str(conv.get("id")) != str(thread_ref):
             raise NotTheConversation("FreeScout's answer wasn't this conversation")
         embedded = conv.get("_embedded")
-        if not isinstance(embedded, dict) or not isinstance(embedded.get("threads"), list):
+        threads = embedded.get("threads") if isinstance(embedded, dict) else None
+        if not isinstance(threads, list) or not threads:
             raise NotTheConversation("FreeScout's answer had no list of the conversation's messages")
+        if not all(isinstance(t, dict) and t.get("id") for t in threads):
+            raise NotTheConversation("FreeScout's answer had a message without its id")
         return conv
 
     async def live_state(self, thread_ref: str) -> dict[str, Any]:
@@ -1234,7 +1253,8 @@ class FreeScout(Connector):
         conv = await self.close_read(thread_ref)
         if conv is None:
             return "the conversation is gone from FreeScout"
-        return unread_reason(rest_turns(conv, own_threads(self.ctx.db, self.name, thread_ref)), seen)
+        live = {str(t["id"]) for t in conv["_embedded"]["threads"]}
+        return changed_reason(conv, live, seen) or unread_reason(rest_turns(conv, own_threads(self.ctx.db, self.name, thread_ref)), seen)
 
     async def save_draft(self, thread_ref: str, body: str, *, user: int | None) -> str | None:
         """Save a reply as a draft in the conversation, written by one FreeScout user (the ticket's owner), and return
@@ -1431,21 +1451,40 @@ class FreeScoutMcp(Connector):
             why: str | None = "Athena doesn't know which messages this reply was written from"
         else:
             try:
-                conv = await self.call("get_conversation", {"id": int(d.thread_ref or 0), "max_threads": MCP_MAX_THREADS,
-                                                            "max_body_chars": MCP_MIN_BODY})
-                if not isinstance(conv, dict) or not isinstance(conv.get("threads"), list):
-                    why = "the conversation is gone from FreeScout"
-                elif conv.get("threads_truncated"):
-                    why = f"the conversation has more than {MCP_MAX_THREADS} threads, more than Athena reads before closing it"
-                else:
-                    why = unread_reason(mcp_turns(conv, own_threads(self.ctx.db, self.name, str(d.thread_ref))),
-                                        {str(x) for x in seen})
+                async with asyncio.timeout(CLOSE_READ_SECONDS):
+                    conv = await self.call("get_conversation", {"id": int(d.thread_ref or 0), "max_threads": MCP_MAX_THREADS,
+                                                                "max_body_chars": MCP_MIN_BODY})
+                why = self.close_problem(conv, str(d.thread_ref), {str(x) for x in seen})
+            except TimeoutError:
+                await self.drop_session()  # the read may still be running on it: the reply goes out on a fresh one
+                why = "Athena couldn't read the ticket in FreeScout before closing it (no answer in time)"
             except Exception as e:  # noqa: BLE001 - can't tell, so don't close
                 why = f"Athena couldn't read the ticket in FreeScout before closing it ({type(e).__name__})"
         if why:
             FreeScout.skip_close(d, why)
             return self.open_status()
         return "closed"
+
+    def close_problem(self, conv: Any, thread_ref: str, seen: set[str]) -> str | None:
+        """Why freescout-mcp's read right before a close can't stand behind it, or None. Only this very conversation,
+        with all its threads, each with its id, can say nobody wrote since; anything else skips the close."""
+        if not isinstance(conv, dict) or not isinstance(conv.get("threads"), list):
+            return "the conversation is gone from FreeScout"
+        cant = "Athena couldn't read the ticket in FreeScout before closing it"
+        if str(conv.get("id")) != thread_ref:
+            return f"{cant} (freescout-mcp's answer wasn't this conversation)"
+        if not conv["threads"] or not all(isinstance(t, dict) and t.get("thread_id") for t in conv["threads"]):
+            return f"{cant} (freescout-mcp's answer had a message without its id, or none at all)"
+        if conv.get("threads_truncated"):
+            return f"the conversation has more than {MCP_MAX_THREADS} threads, more than Athena reads before closing it"
+        live = {str(t["thread_id"]) for t in conv["threads"]}
+        return changed_reason(conv, live, seen) or unread_reason(mcp_turns(conv, own_threads(self.ctx.db, self.name, thread_ref)), seen)
+
+    async def drop_session(self) -> None:
+        """Close the session so the next call opens a fresh one: a call cut off by a timeout may still be running on it."""
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            await conn.close()
 
     @staticmethod
     def saved_unchanged(d: Delivery) -> None:
@@ -1475,14 +1514,15 @@ class FreeScoutMcp(Connector):
         for low, name in {str(n).strip().lower(): str(n).strip() for n in names if str(n).strip()}.items():
             listed = await self.call("list_tags", {"q": name[:MCP_TAG_QUERY]})
             if not isinstance(listed, dict) or listed.get("available") is not True:
-                why = str((listed or {}).get("reason") or "no answer")[:200] if isinstance(listed, dict) else "no answer"
+                # Redacted whole, then cut: a cut first could leave half a secret that no longer looks like one.
+                why = forget_known(str(listed.get("reason") or "no answer"))[:200] if isinstance(listed, dict) else "no answer"
                 raise TagsUnreadable(f"freescout-mcp can't read FreeScout's tags ({why})")
             if listed.get("source") != MCP_TAG_SEARCH:
                 raise TagsUnreadable("freescout-mcp could only see the tags on one page, not FreeScout's whole list, so "
                                      "Athena can't tell whether a tag exists")
             got = [str(t["name"]) for t in listed.get("tags") or [] if isinstance(t, dict) and t.get("name")]
             if low not in {g.lower() for g in got} and "Only the first" in str(listed.get("note") or ""):
-                raise TagsUnreadable(f"FreeScout's tag search for '{name}' had more results than freescout-mcp reads")
+                raise TagsUnreadable(f"FreeScout's tag search for '{forget_known(name)}' had more results than freescout-mcp reads")
             found += got
         return list(dict.fromkeys(found))
 
@@ -1813,6 +1853,10 @@ class FreeScoutMcp(Connector):
         # ticket, or setting status_after_reply (issue 178); otherwise the status stays as it is.
         if status := await self.status_to_send(d):
             wanted["status"] = d.meta["ticket_status"] = status
+        try:  # the read before a close may have dropped the session: send_reply goes on a live one, or not at all
+            conn = await self._connect()
+        except Exception as e:  # noqa: BLE001 - nothing was handed over
+            raise SendRefused(f"freescout-mcp couldn't open the conversation, so nothing was sent ({_short(e)})") from e
         try:
             text = await asyncio.wait_for(conn.call("send_reply", wanted), MCP_SEND_TIMEOUT)
         except RuntimeError as e:

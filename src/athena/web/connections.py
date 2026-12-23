@@ -796,6 +796,31 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 if not settings["assignees"]:
                     del settings["assignees"]
                     remove = ["assignees"] if current is not None else None
+            # Issue 178: what a sent reply may do to its ticket, as on the API module's form. Only known values; an
+            # emptied status or prefix list is removed (the status stays as it is; any tag the helpdesk has).
+            for key in ("allow_close_on_send", "allow_tags_on_send"):
+                if key in data:
+                    said = str(data.get(key) or "").strip().lower()
+                    if said not in ("on", "off"):
+                        return back(here, error=f"{key} is on or off")
+                    settings[key] = said == "on"
+            gone: list[str] = []
+            if "status_after_reply" in data:
+                chosen = str(data.get("status_after_reply") or "").strip().lower()
+                if chosen not in ("", "active", "pending"):
+                    return back(here, error="status_after_reply is active, pending, or empty to leave the status as it is")
+                if chosen:
+                    settings["status_after_reply"] = chosen
+                else:
+                    gone.append("status_after_reply")
+            if "tag_prefixes" in data:
+                prefixes = [x.strip() for x in str(data["tag_prefixes"]).split(",") if x.strip()]
+                if prefixes:
+                    settings["tag_prefixes"] = prefixes
+                else:
+                    gone.append("tag_prefixes")
+            if gone and current is not None:
+                remove = [*(remove or []), *gone]
             problem = await save("freescout_mcp", name, settings, p.id, remove=remove)
         if problem:
             return back(here, error=problem)

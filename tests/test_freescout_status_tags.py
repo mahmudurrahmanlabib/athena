@@ -127,6 +127,13 @@ def fake(monkeypatch) -> TaggingFreeScout:
     return fake
 
 
+def another_connection_may(monkeypatch, *, close: bool = False, tags: bool = False) -> None:
+    """As if another connection allowed closing or tags on send: the tools then offer those fields to every case."""
+    from athena import tools
+
+    monkeypatch.setattr(tools, "ticket_reach", lambda athena: (close, tags))
+
+
 def read_marker(athena, case_id: str, ctx: ToolContext = ASK) -> str | None:
     """get_case as the model calls it: the read marker its answer carries, if any."""
     out = asyncio.run(athena.toolbox.call("get_case", {"case_id": case_id}, ctx))
@@ -139,7 +146,7 @@ def draft_reply(athena, **fields: Any):
     case_id = case_for(athena, "11").id
     if "read_marker" not in fields:
         fields["read_marker"] = read_marker(athena, case_id)
-    elif fields["read_marker"] is None:
+    if fields["read_marker"] is None:  # no marker where nothing may close: the tool has no such field then
         del fields["read_marker"]
     return asyncio.run(athena.toolbox.call("draft_reply", {"case_id": case_id,
                                                            "body": "Fixed in 2.4.1, update and it works.", **fields}, ASK))
@@ -238,6 +245,7 @@ def test_a_close_ticket_draft_closes_the_ticket_where_the_connection_allows_it_a
 
 def test_without_allow_close_on_send_the_draft_says_so_and_the_ticket_stays_open(tmp_path, monkeypatch, fake):
     athena = world(tmp_path, monkeypatch, fake)
+    another_connection_may(monkeypatch, close=True)  # else the tool has no close_ticket at all (review 8, M4)
     out = draft_reply(athena, close_ticket=True)
     assert not out.is_error and "closing on send is off for this connection" in out.content
     d = last_draft(athena)
@@ -741,9 +749,10 @@ async def test_the_slack_telegram_and_approvals_cards_show_the_ticket_change(tmp
     assert (row["ticket_line"], row["ticket_editable"], row["ticket"]) == (said, True, {"close": True, "tags_add": ["flywp_waiting"]})
 
 
-async def test_a_connection_that_cant_set_the_ticket_sends_the_reply_without_the_change(athena, channel):
+async def test_a_connection_that_cant_set_the_ticket_sends_the_reply_without_the_change(athena, channel, monkeypatch):
     from conftest import message_event
 
+    another_connection_may(monkeypatch, close=True, tags=True)  # a FreeScout one elsewhere: the tool takes the fields
     case_id = (await athena.ingest(message_event())).case_id
     out = await athena.toolbox.call("draft_reply", {"case_id": case_id, "body": "Fixed in 2.4.1.", "close_ticket": True,
                                                     "tags_add": ["flywp_waiting"]}, ASK)
@@ -814,7 +823,13 @@ async def test_the_terminal_approve_menu_and_the_daily_quest_name_the_ticket_cha
     assert quest.title.endswith(f"Ticket: {CLOSES_LINE}")
 
 
+def ticket_before_note(text: str) -> bool:
+    """The ticket line comes before the reviewer note, so the note can never push it past a card's cut."""
+    return 0 <= text.find(f"Ticket: {CLOSES_LINE}") < text.find("Reviewer note:")
+
+
 async def test_a_long_reviewer_note_never_pushes_the_ticket_line_off_a_chat_card(athena):
+    from athena.connectors.discord import Discord
     from athena.connectors.mattermost import Mattermost
     from athena.connectors.slack import Slack
 
@@ -823,14 +838,22 @@ async def test_a_long_reviewer_note_never_pushes_the_ticket_line_off_a_chat_card
     slack = Slack("slack", {"bot_token": "xoxb-test", "signing_secret": "s" * 32, "channel": "#support"}, athena.ctx)
     blocks = slack.blocks(card)
     assert f"Ticket: {CLOSES_LINE}" in blocks[0]["text"]["text"] and len(blocks[0]["text"]["text"]) <= 2900  # cut, line kept
-    assert any(b.get("type") == "actions" for b in blocks)  # and Approve is still there
+    assert ticket_before_note(blocks[0]["text"]["text"])
+    assert any(e.get("action_id") == "athena_approve" for b in blocks if b.get("type") == "actions" for e in b["elements"])
     mm = Mattermost("mattermost", {"url": "https://mm.example.com", "bot_token": "mm-bot-token", "channel": "chsupport",
                                     "action_token": "mm-action-token"}, athena.ctx)
     [attachment] = mm.card(card)
-    assert f"Ticket: {CLOSES_LINE}" in attachment["text"] and len(attachment["text"]) <= 7000 and attachment["actions"]
+    assert f"Ticket: {CLOSES_LINE}" in attachment["text"] and len(attachment["text"]) <= 7000
+    assert ticket_before_note(attachment["text"]) and any(a["id"] == "approve" for a in attachment["actions"])
+    discord = Discord("discord", {"bot_token": "fake-bot-token.for-tests", "channel": "1"}, athena.ctx)
+    message = discord._message("Approval needed", card, None)
+    summary = message["embeds"][0]["description"]
+    assert f"Ticket: {CLOSES_LINE}" in summary and ticket_before_note(summary)
+    assert any(b.get("custom_id", "").startswith("athena_approve") for bar in message["components"] for b in bar["components"])
     bot, calls = bot_for(athena, [-100])
     await bot.notify("Approval needed", draft=card)
     assert f"Ticket: {CLOSES_LINE}" in calls[0]["text"] and len(calls[0]["text"]) <= 4000
+    assert ticket_before_note(calls[0]["text"])
 
 
 # ----- round 2: closing never buries a message Athena hasn't seen ---------------------------------------------------
@@ -939,6 +962,7 @@ def test_a_tag_step_that_raises_leaves_the_draft_sent_once(tmp_path, monkeypatch
 
 def test_without_allow_tags_on_send_the_draft_says_so_and_no_tag_endpoint_is_called(tmp_path, monkeypatch, fake):
     athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    another_connection_may(monkeypatch, close=True, tags=True)  # else the tool has no tags_add at all (review 8, M4)
     out = draft_reply(athena, close_ticket=True, tags_add=["flywp_waiting"], tags_remove=["billing"])
     assert not out.is_error and "changing tags on send is off for this connection (allow_tags_on_send)" in out.content
     d = last_draft(athena)

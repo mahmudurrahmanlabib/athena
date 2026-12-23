@@ -133,6 +133,7 @@ connectors:
     max_pages: 10                # list pages (50 conversations each) read per folder per poll, at least 4
     send_replies: false          # true: approved replies are emailed to the customer (docs/CONNECTORS.md)
     ticket_actions: false        # true: Athena may propose tags, a status or closing; a person approves each
+                                 # (a separate switch: not held to tag_prefixes, existing tags only, or the read before a close)
     # With send_replies on, the same four ticket settings as `freescout` (docs/CONNECTORS.md, "The ticket after a reply");
     # tags need the server's list_tags, add_tag and remove_tag tools.
     # status_after_reply: active   # unset: send_reply leaves the status as it is

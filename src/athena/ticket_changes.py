@@ -15,6 +15,8 @@ import secrets
 from datetime import datetime, timedelta
 from typing import Any
 
+from .redact import forget_known
+
 KEY = "ticket"
 NOTES = "ticket_notes"  # why part of the request was left out, shown on the draft card
 # The helpdesk threads (Message.external_id) the draft's writer was shown: a close on send skips when the conversation
@@ -191,7 +193,7 @@ def marker_read(db: Any, marker: Any, case_id: str) -> tuple[list[str] | None, s
     except ValueError:
         fresh = False
     if not fresh:
-        return None, f"that read_marker is unknown or more than {MARKER_DAYS} days old"
+        return None, f"that read_marker is unknown, more than {MARKER_DAYS} days old, or replaced by newer ones"
     if kept.get("case_id") != case_id:
         return None, "that read_marker is for another case"
     return [str(x) for x in kept.get("seen") or []], None
@@ -242,7 +244,9 @@ async def check(conn: Any, kind: str, ticket: dict[str, Any], *, strict: bool = 
         try:
             existing = await existing_tags(conn, [*ticket.get("tags_add", []), *ticket.get("tags_remove", [])])
         except Exception as e:  # noqa: BLE001 - no tag list: no tag change, the reply itself is still worth writing
-            said = str(e) if isinstance(e, TagsUnreadable) else f"Athena couldn't read the helpdesk's tag list ({type(e).__name__})"
+            # A connector's words go on the draft for people to read: redacted, as any helpdesk answer is.
+            said = forget_known(str(e)) if isinstance(e, TagsUnreadable) else \
+                f"Athena couldn't read the helpdesk's tag list ({type(e).__name__})"
             if strict:
                 raise ValueError(f"{said}, so the tag change wasn't saved; try again in a minute") from e
             ticket.pop("tags_add", None)

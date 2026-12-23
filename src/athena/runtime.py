@@ -802,7 +802,8 @@ class Athena:
         run_ctx = ctx or ToolContext(origin="proactive", case_id=case_id)
         snapshot, older, shown = case_read(self, case_id)
         # Issue 178: the task holds this record whole, so the run was shown every thread in it, and those before it.
-        ticket_changes.ran_read(run_ctx.extra, case_id, [t for t in [*older, *shown] if t])
+        if shown is not None:  # a record that cuts a message records nothing to close from
+            ticket_changes.ran_read(run_ctx.extra, case_id, [t for t in [*older, *shown] if t])
         if learning:
             reason = "This case is closed. Put on the knowledge hat: capture anything reusable it taught, then stop."
         elif (snapshot["case"]["meta"] or {}).get("awaiting_approval"):
@@ -901,7 +902,8 @@ class Athena:
             reason = f"{name} asked for a draft reply on this case. " + self.draft_steps(ctx)
             work = f"Draft requested by {name}"
         snapshot, older, shown = case_read(self, case_id)
-        ticket_changes.ran_read(ctx.extra, case_id, [t for t in [*older, *shown] if t])  # issue 178: as in work_case
+        if shown is not None:  # issue 178: as in work_case
+            ticket_changes.ran_read(ctx.extra, case_id, [t for t in [*older, *shown] if t])
         task = self._case_task(case_id, reason, snapshot=snapshot, work=work)
         if run_env is None:  # the team's AI: Sonnet drafts, Opus takes heavy cases (features.model_routing)
             model_id = self._route(ctx, "draft", case_id, current=model_id) or model_id

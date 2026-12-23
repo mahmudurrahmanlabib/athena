@@ -687,8 +687,12 @@ class Dispatcher:
                 o = s.get(Outbound, out_id)
                 o.status, o.error = "unknown", str(e)[:2000]
                 s.get(Draft, draft_id).status = "failed"
-            self.db.audit(self.org_id, actor, "dispatch.unknown", d.case_id, draft_id=draft_id, error=str(e)[:500])
-            await self.notify_team(f"Delivery for draft {draft_id} ({kind}) never confirmed: {e}. Check the conversation "
+            # Issue 178: what it would also have done to the ticket, so whoever checks the conversation checks that too.
+            change = ticket_changes.change_line(d.meta or {})
+            self.db.audit(self.org_id, actor, "dispatch.unknown", d.case_id, draft_id=draft_id, error=str(e)[:500],
+                          **({"ticket_change": change} if change else {}))
+            also = f" It was also to change the ticket: {change}." if change else ""
+            await self.notify_team(f"Delivery for draft {draft_id} ({kind}) never confirmed: {e}.{also} Check the conversation "
                                    "before sending again; Athena will not retry it by itself.", case=d.case_id, kind="delivery_unknown")
             raise DispatchError(f"not confirmed: {e}") from e
         except Exception as e:

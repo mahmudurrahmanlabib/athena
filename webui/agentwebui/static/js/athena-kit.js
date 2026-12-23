@@ -407,7 +407,8 @@ export function DraftCard({ draft, onChanged, withCase = true, head = true }) {
     setShown(draft);
     setChanged(true); // someone else changed it: say so, so an approval never lands on text nobody read
     if (mode !== 'edit') { setBody(draft.body || ''); setSubject(draft.subject || ''); setTicket(ticketFields(draft)); }
-  }, [draft.revision, draft.content_hash]);
+    // The ticket_*editable fields change without a new revision (a connection's setting): they rerun this too.
+  }, [draft.revision, draft.content_hash, draft.ticket_editable, draft.ticket_close_editable, draft.ticket_tags_editable]);
   const hasSubject = shown.subject != null && shown.subject !== '';
   const title = shown.case_title || shown.case_id || 'this draft';
   const canApprove = shown.can_approve !== false;

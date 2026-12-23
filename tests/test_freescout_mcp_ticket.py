@@ -7,6 +7,8 @@ freescout-mcp is the fake in fixtures/fake_freescout_mcp.py.
 
 from __future__ import annotations
 
+import asyncio
+import json
 from typing import Any
 
 import pytest
@@ -219,3 +221,70 @@ async def test_no_call_changes_the_assignee(open_world):
     await w.approve(closing(w, tags_add=["billing"]))
     assert all("assignee_id" not in s and "user_id" not in s for s in (await record(w))["sent"])
     assert await w.calls("assign_conversation") == 0
+
+
+# ----- review 8: the close-read answers that never close, on a session that may have dropped ----------------------------
+
+
+def close_read(arguments: dict[str, Any]) -> bool:
+    return arguments.get("max_threads") == fs_mod.MCP_MAX_THREADS
+
+
+def answering(monkeypatch, change: Any) -> None:
+    """freescout-mcp's answer to the read right before a close, as `change` makes it (None: no answer at all)."""
+    real = fs_mod.McpConnection.call
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> Any:
+        if name == "get_conversation" and close_read(arguments):
+            if change is None:
+                await asyncio.sleep(3600)
+            conv = json.loads(await real(self, name, arguments))
+            change(conv)
+            return json.dumps(conv)
+        return await real(self, name, arguments)
+
+    monkeypatch.setattr(fs_mod.McpConnection, "call", call)
+
+
+def new_customer_thread_without_id(conv: dict[str, Any]) -> None:
+    conv["threads"].append({"type": "customer", "date": "Oct 29, 2026 09:00", "body": "PLEASE DO NOT CLOSE, still broken"})
+
+
+@pytest.mark.parametrize("change", [
+    pytest.param(lambda c: c.update(id=8), id="another-conversation"),
+    pytest.param(lambda c: c.update(threads=[]), id="no-threads"),
+    pytest.param(new_customer_thread_without_id, id="a-thread-without-its-id"),
+    pytest.param(None, id="no-answer"),
+    pytest.param(lambda c: c.update(merged_into=9), id="merged"),
+    pytest.param(lambda c: c.update(mergedIntoId=9), id="merged-id"),
+    pytest.param(lambda c: c.update(state="merged"), id="merged-state"),
+    pytest.param(lambda c: c.update(state="deleted"), id="deleted"),
+    pytest.param(lambda c: c.update(threads=[t for t in c["threads"] if t["thread_id"] != 71]), id="a-read-thread-is-gone"),
+])
+async def test_a_close_read_that_cant_stand_behind_the_close_sends_the_reply_and_leaves_the_ticket_open(open_world, monkeypatch,
+                                                                                                         change):
+    monkeypatch.setattr(fs_mod, "CLOSE_READ_SECONDS", 0.5, raising=False)
+    w = await ticket_world(open_world)
+    d = closing(w)
+    answering(monkeypatch, change)
+    assert (await asyncio.wait_for(w.approve(d), 15)).status == "sent"
+    assert [s.get("status") for s in (await record(w))["sent"]] == [None]
+    [skipped] = w.audits("dispatch.close_skipped")
+    assert skipped.detail["reason"]
+
+
+async def test_a_close_read_that_drops_the_session_still_sends_the_reply_once_without_the_close(open_world, monkeypatch):
+    w = await ticket_world(open_world)
+    d = closing(w)
+    real = fs_mod.McpConnection.call
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> Any:
+        if name == "get_conversation" and close_read(arguments):
+            raise ConnectionError("the server process went away")  # call() drops this session
+        return await real(self, name, arguments)
+
+    monkeypatch.setattr(fs_mod.McpConnection, "call", call)
+    assert (await w.approve(d)).status == "sent"
+    assert [s.get("status") for s in (await record(w))["sent"]] == [None]
+    [skipped] = w.audits("dispatch.close_skipped")
+    assert "couldn't read the ticket" in skipped.detail["reason"]

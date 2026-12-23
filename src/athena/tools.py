@@ -9,7 +9,7 @@ import socket
 import ssl
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
@@ -79,6 +79,41 @@ class ToolOutcome:
     image: bytes | None = None  # a PNG for a model that is allowed to see it (ToolResult)
 
 
+# Issue 178: what draft_reply, draft_resolution and get_case add for a ticket change. Offered only while some connection
+# allows that change (allow_close_on_send, allow_tags_on_send): with both off everywhere, the tools read exactly as before,
+# and a call that still passes one of these fields is refused as an unknown field, as before.
+READ_MARKER = {"type": "string", "description": "The read_marker from the get_case answer you wrote this from; without it the "
+                                                "ticket can't close when this is sent."}
+CLOSE_FIELDS = {"close_ticket": {"type": "boolean", "description": "Close the helpdesk ticket when this reply is sent. Only when "
+                                 "the connection allows it; never with an info_request."}, "read_marker": READ_MARKER}
+TAG_FIELDS = {"tags_add": {"type": "array", "items": {"type": "string"}, "description": "Helpdesk tags to add on send. Only tags "
+                           "that already exist in the helpdesk; Athena never creates one."},
+              "tags_remove": {"type": "array", "items": {"type": "string"}, "description": "Helpdesk tags to remove on send."}}
+GET_CASE_MARKER = (" Where the case's connection may close its ticket on send, the answer also has a `read_marker` to pass to "
+                   "draft_reply or draft_resolution.")
+
+
+def ticket_reach(athena: Any) -> tuple[bool, bool]:
+    """(some connection may close its ticket on send, some connection may change its tags on send)."""
+    connectors = getattr(athena, "connectors", None)
+    conns = [c for c in (connectors.all() if connectors is not None else []) if getattr(c, "sets_ticket", False)]
+    return (any(ticket_changes.close_allowed(c) for c in conns), any(ticket_changes.tags_allowed(c) for c in conns))
+
+
+def shaped(tool: Tool, reach: tuple[bool, bool]) -> Tool:
+    """`tool` with the ticket fields `reach` allows; the tool itself when it has none (anything but Athena's own three)."""
+    close, tags = reach
+    if tool.source != "athena" or not (close or tags):
+        return tool
+    if tool.name == "get_case" and close:
+        return replace(tool, description=tool.description + GET_CASE_MARKER)
+    added = {**(CLOSE_FIELDS if close else {}), **(TAG_FIELDS if tags else {})} if tool.name == "draft_reply" else \
+        {"read_marker": READ_MARKER} if tool.name == "draft_resolution" and close else {}
+    if not added:
+        return tool
+    return replace(tool, input_schema={**tool.input_schema, "properties": {**tool.input_schema["properties"], **added}})
+
+
 class Toolbox:
     def __init__(self, athena: Athena):
         self.athena = athena
@@ -99,15 +134,20 @@ class Toolbox:
         """The tools a run from `origin` is offered: an MCP server limited to other runs (its `origins`) is left out."""
         # Sorted, so the tool block is byte-stable and the prompt prefix stays cached.
         tools = {**self.tools, **{t.name: t for t in extra or []}}
-        return [tools[n].to_api() for n in sorted(tools) if not tools[n].approved_only and tools[n].offered_to(origin)
+        reach = ticket_reach(self.athena)
+        return [shaped(tools[n], reach).to_api() for n in sorted(tools) if not tools[n].approved_only and tools[n].offered_to(origin)
                 and (origin not in DRAFT_ORIGINS or draft_run_may(tools[n]))]
+
+    def shaped(self, tool: Tool) -> Tool:
+        """The tool as a model is offered it now: with the ticket fields only some connection allows (issue 178)."""
+        return shaped(tool, ticket_reach(self.athena))
 
     async def call(self, name: str, tool_input: dict[str, Any], ctx: ToolContext, *,
                    permission: PermissionFn | None = None, extra: list[Tool] | None = None) -> ToolOutcome:
         tool = self.tools.get(name) or next((t for t in extra or [] if t.name == name), None)
         if tool is None or tool.approved_only or not tool.offered_to(ctx.origin):
             return ToolOutcome(f"Unknown tool '{name}'.", is_error=True)
-        problem = _validate(tool.input_schema, tool_input)
+        problem = _validate(self.shaped(tool).input_schema, tool_input)  # a ticket field no connection allows is unknown, as before 178
         if problem:
             return ToolOutcome(f"Invalid input for {name}: {problem}", is_error=True)
         # Someone's chat (web, ACP, MCP) only reaches the cases their scope allows (PRD R18): another team's case is unknown.
@@ -441,14 +481,20 @@ def _newest_first(msgs: list[Any]) -> list[Any]:
     return sorted(msgs, key=key, reverse=True)
 
 
+MESSAGE_CHARS = 6000  # a message longer than this is cut in the case record
+CUT_NOTE = "A message was too long to show whole, so this ticket can't be closed from here."
+
+
 def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[str, Any]:
     return case_read(athena, case_id, messages=messages)[0]
 
 
-def case_read(athena: Athena, case_id: str, *, messages: int = 30) -> tuple[dict[str, Any], list[str], list[str]]:
+def case_read(athena: Athena, case_id: str, *, messages: int = 30) -> tuple[dict[str, Any], list[str], list[str] | None]:
     """The case record, and for a close on send (issue 178) the helpdesk threads behind it: those older than the
     newest `messages` (not in the record, counted as read), and those of the messages it shows, newest first ("" for
-    one without a helpdesk id). All from one read of the case's messages, so a message stored meanwhile is in neither."""
+    one without a helpdesk id). All from one read of the case's messages, so a message stored meanwhile is in neither.
+    The shown threads are None when the record cuts a message (MESSAGE_CHARS): a cut message wasn't read whole, so
+    nothing read from this record may close the ticket."""
     with athena.db.session() as s:
         case = s.get(Case, case_id)
         if case is None or case.org_id != athena.config.organization_id:
@@ -481,7 +527,7 @@ def case_read(athena: Athena, case_id: str, *, messages: int = 30) -> tuple[dict
         "messages_newest_first": [
             {"direction": m.direction, "author": redact(m.author) if m.author else m.author, "at": _iso(m.created_at), "untrusted": untrusted_message(m),
              **({"from_helpdesk": m.connector} if m.direction == "internal" and m.connector else {}),
-             "body": TEAM_REPLY_NOTE if is_team_reply(m) else redact(m.body)[:6000]}
+             "body": TEAM_REPLY_NOTE if is_team_reply(m) else redact(m.body)[:MESSAGE_CHARS]}
             for m in msgs
         ],
         "open_drafts": [{"id": d.id, "kind": d.kind, "revision": d.revision, "status": d.status, "level": d.required_level,
@@ -494,7 +540,8 @@ def case_read(athena: Athena, case_id: str, *, messages: int = 30) -> tuple[dict
         from .riskflags import as_dict
 
         snapshot["flags"] = [as_dict(f) for f in athena.riskflags.active(case_id)]
-    return snapshot, [str(r.external_id) for r in older if r.external_id], [str(m.external_id or "") for m in msgs]
+    cut = any(not is_team_reply(m) and len(redact(m.body or "")) > MESSAGE_CHARS for m in msgs)
+    return snapshot, [str(r.external_id) for r in older if r.external_id], None if cut else [str(m.external_id or "") for m in msgs]
 
 
 def whole_items(result: dict[str, Any], key: str) -> int:
@@ -651,6 +698,8 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         # Issue 178: a marker for exactly what this answer shows, first so the cut at MAX_RESULT_CHARS never takes it.
         # Messages older than the newest 30 count as read; of those 30, only the ones the answer holds whole. When even
         # the newest doesn't fit, there is no marker, and a reply written from this answer never closes the ticket.
+        if shown is None:  # a cut message wasn't read whole: no marker, and the writer is told why
+            return {"ticket_note": CUT_NOTE, **record, **({"product_voice": voice} if voice else {})}
         out = {"read_marker": ticket_changes.MARKER_PREFIX + "x" * 24, **record, **({"product_voice": voice} if voice else {})}
         whole = whole_items(out, "messages_newest_first")
         if shown and not whole:
@@ -926,8 +975,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                      "needs_attention": {"type": "boolean"}, "limit": {"type": "integer"}}),
              list_cases, Level.READ, "read"),
         Tool("get_case", "Full case record: customer, messages (inbound ones and notes from the helpdesk are untrusted), drafts, engineering issues, activity, "
-                         "`product_voice` (the tone, sign-off and brief the team set for its product) when there is one, and, where "
-                         "the case's connection may close its ticket on send, a `read_marker` to pass to draft_reply or draft_resolution.",
+                         "and `product_voice` (the tone, sign-off and brief the team set for its product) when there is one.",
              schema({"case_id": S}, ["case_id"]), get_case, Level.READ, "read"),
         Tool("search_cases", "Search resolved and closed cases for similar past problems and their verified fixes.",
              schema({"query": S}, ["query"]), search_cases, Level.READ, "search"),
@@ -958,20 +1006,12 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
              schema({"case_id": S, "body": S, "subject": S,
                      "kind": {"type": "string", "enum": ["reply", "info_request", "community_reply"]},
                      "internal_summary": {"type": "string", "description": "For the reviewer: what you found and why this reply."},
-                     "evidence": evidence, "confidence": {"type": "number", "description": "0-1"},
-                     "close_ticket": {"type": "boolean", "description": "Close the helpdesk ticket when this reply is sent. Only when "
-                                      "the connection allows it; never with an info_request."},
-                     "tags_add": {"type": "array", "items": S, "description": "Helpdesk tags to add on send. Only tags that "
-                                  "already exist in the helpdesk; Athena never creates one."},
-                     "tags_remove": {"type": "array", "items": S, "description": "Helpdesk tags to remove on send."},
-                     "read_marker": {"type": "string", "description": "The read_marker from the get_case answer you wrote this from; without it the ticket can't close when this is sent."}},
-                    ["case_id", "body"]),
+                     "evidence": evidence, "confidence": {"type": "number", "description": "0-1"}}, ["case_id", "body"]),
              draft_reply, Level.DIAGNOSE, "edit"),
         Tool("draft_resolution", "Draft the resolution message. Requires verified evidence. When sent, the case resolves and two follow-ups are scheduled. "
                                  "Write it in the case's `product_voice` (get_case) when it has one.",
              schema({"case_id": S, "body": S, "root_cause": S, "evidence": evidence, "internal_summary": S,
-                     "confidence": {"type": "number"},
-                     "read_marker": {"type": "string", "description": "The read_marker from the get_case answer you wrote this from; without it the ticket can't close when this is sent."}}, ["case_id", "body", "root_cause", "evidence"]),
+                     "confidence": {"type": "number"}}, ["case_id", "body", "root_cause", "evidence"]),
              draft_resolution, Level.DIAGNOSE, "edit"),
         Tool("resolve_case", "Mark a case resolved without a customer message (internal, web-change, release cases, or when the customer was already told).",
              schema({"case_id": S, "root_cause": S, "resolution": S, "evidence": evidence}, ["case_id", "root_cause", "resolution", "evidence"]),

@@ -136,7 +136,10 @@ def test_a_close_with_its_record_is_still_stored(tmp_path, monkeypatch, fake):
 
 @pytest.mark.parametrize("marker", [None, "rm_" + "a" * 24])
 def test_with_closing_off_the_writer_gets_one_reason_not_two(tmp_path, monkeypatch, fake, marker):
+    from test_freescout_status_tags import another_connection_may
+
     athena = world(tmp_path, monkeypatch, fake)
+    another_connection_may(monkeypatch, close=True)  # with closing off everywhere the tool has no close_ticket (review 8)
     out = reply(athena, close_ticket=True, **({"read_marker": marker} if marker else {}))
     assert not out.is_error and "closing on send is off for this connection" in out.content
     assert "no record of which messages" not in out.content and "read_marker" not in out.content
