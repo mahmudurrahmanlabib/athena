@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Athena slows down when a service asks
+
+- **Crisp:** an unread chat is read again only when it changed, so chats nobody opens no longer use up the daily request limit.
+- **Crisp and FreeScout:** "too many requests" pauses polling for as long as the service asks. A first reply turned away this way is tried again; an approved reply goes back to approval, with a notice.
+- **New alerts** (`ops_alert`): a helpdesk or chat Athena hasn't been able to read for 5 minutes, when it works again, and 80% of Crisp's daily limit.
+
 ### The first reply goes out at once, the next one waits for you
 
 - **First reply** (`features: {first_reply: true}`, off by default): a new ticket or chat nobody owns goes to `first_reply.person`, and the customer hears back in their name. An answer that auto-send clears is the first reply; otherwise a short fixed text goes out and the answer waits for approval. `auto_send: {first_reply_only: true}` keeps every later message for a person.

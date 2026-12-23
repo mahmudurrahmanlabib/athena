@@ -14,7 +14,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from . import routines
-from .connectors.base import ConnectorSet, Delivery, DeliveryUnknown, SendRefused
+from .connectors.base import ConnectorSet, Delivery, DeliveryUnknown, SendRefused, SlowDown
 from .db import Approval, Case, Customer, Database, Draft, Message, Outbound, Product, now
 from .db_inbound import has_reply_channel
 from .db_notices import Notice
@@ -658,6 +658,9 @@ class Dispatcher:
                     raise DispatchError(f"no connector named '{connector_name}' to deliver through")
                 ref = await conn.deliver(delivery)
         except SendRefused as e:
+            if isinstance(e, SlowDown) and (delivery.meta or {}).get("stage") != FIRST:  # a first reply tries again by itself
+                await self.notify_team(f"Not sent, draft {draft_id} ({kind}) waits for approval again: {e}", case=d.case_id,
+                                       kind="delivery_failed")
             self._refused(draft_id, out_id, actor, str(e), keep=was)
         except DeliveryUnknown as e:
             with self.db.session() as s:
@@ -787,6 +790,11 @@ class Dispatcher:
             if first is not None:
                 extra["resend_since"] = first.isoformat()
         return extra
+
+    def nothing_left(self, draft_id: str) -> bool:
+        """No try at sending this draft can have reached the customer."""
+        with self.db.session() as s:
+            return all(o == "refused" for o in s.scalars(select(Outbound.status).where(Outbound.draft_id == draft_id)))
 
     def _refused(self, draft_id: str, out_id: str | None, actor: str, reason: str, *, keep: str | None = None) -> None:
         """A connector's guardrail refused the send (plan 037). Nothing left Athena, so this is not a failure: the draft
