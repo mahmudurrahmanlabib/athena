@@ -369,7 +369,10 @@ class Dispatcher:
             raise DispatchError("a step in the browser can't be edited: the change wouldn't reach the page. Approve or reject it")
         # A claim check (verification.py) is of one revision's words: the edit says it wasn't checked, not the old result.
         meta = {k: v for k, v in (old.meta or {}).items() if k != "verification"}
-        if old.kind in EDIT_CHECKED_KINDS and self.config.feature("internal_quote_lists"):
+        # Checked again with the flag on, and also when the reply already carries a record (the flag turned off while it
+        # waits): the warning follows the new words, never the old ones.
+        recorded = bool((old.meta or {}).get("internal_list") or (old.meta or {}).get("internal_quote"))
+        if old.kind in EDIT_CHECKED_KINDS and (self.config.feature("internal_quote_lists") or recorded):
             meta = {k: v for k, v in meta.items() if k not in ("internal_list", "internal_quote")}
             meta.update(self._quote_record(body, old.case_id))
         checked = isinstance((old.meta or {}).get("verification"), dict)

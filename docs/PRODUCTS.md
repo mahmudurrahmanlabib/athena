@@ -86,8 +86,10 @@ Internal entries (`visibility: internal`) help the team and Athena understand a 
     at most 12 items; a longer one is read as the entry's prose. Every item is at most three words (prose may come
     before the first item or after the last, but the label words next to the list must be three at most: a longer
     clause there is prose, never cut down to a label), with no article, pronoun, auxiliary or
-    negation ("the worker", "we restarted", "do not"), no digit, and none of password, passwd, pass, pin, token,
-    secret, key, login, credential or auth (`upload_max_filesize` is fine). A run that reaches one word past the list
+    negation ("the worker", "we restarted", "do not"), no digit, and none of password, passwd, pass, passphrase,
+    pwd, pin, token, secret, key, login, credential, auth, bearer or otp, alone or inside an underscored or camelCase
+    name (`db_password`, `apiKey`), nor a name run together that ends in password, secret or token (`PGPASSWORD`);
+    `upload_max_filesize` and `maxUploadSize` are fine. A run that reaches one word past the list
     into the entry's prose is refused. Such a reply **always waits for a person**, whatever the policy (audited as
     `draft.needs_person`, reason `internal_list`), auto-send never sends it, and every approval card shows "Repeats a
     list from an internal note: <entry title> (<every label>)" (the title on one line, at most 80 characters). The

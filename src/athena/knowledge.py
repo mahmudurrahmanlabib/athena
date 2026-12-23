@@ -157,8 +157,13 @@ _NOT_A_LABEL = frozenset((
 # Underscores stay: setting names such as upload_max_filesize are what the exception is for. Each part of such a name
 # is checked too, so db_password, api_key or client_secret is a credential (round 7).
 _SECRET_WORDS = frozenset((
-    "password passwords passwd pass pin pins token tokens secret secrets key keys login logins credential credentials "
-    "auth").split())
+    "password passwords passwd pass passphrase pwd pin pins token tokens secret secrets key keys login logins credential "
+    "credentials auth bearer otp").split())
+# A name run together ends in one (PGPASSWORD, AWSSECRET). Short words such as key or pass aren't checked this way: too
+# many ordinary words end in them (monkey, compass).
+_SECRET_ENDINGS = ("password", "passwd", "passphrase", "secret", "token", "apikey")
+# Where a setting name splits into words: underscores, and camelCase (apiKey, dbPassword, OAuthToken).
+_NAME_PARTS = re.compile(r"_|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _IN_ITEM = re.compile(r"[ \t]+")
 _ENTRY_SEPARATOR = re.compile(r"[ \t]*[,;|][ \t]*|[ \t]*\r?\n[ \t]*[-*+\u2022][ \t]+")
 # How a text is read. Every text is first read exactly as written (AS_WRITTEN: each tag's name and each entity's name
@@ -229,8 +234,11 @@ class _Words:
             self.at.setdefault(" ".join(self.words[i:i + n]), []).append(i)
 
 
-def _secret(word: str) -> bool:
-    return word in _SECRET_WORDS or any(part in _SECRET_WORDS for part in word.split("_")) or any(c.isdigit() for c in word)
+def _secret(written: str) -> bool:
+    """Whether an item's word, as the note writes it, is a credential word or holds a digit."""
+    word = written.lower()
+    return (word in _SECRET_WORDS or any(part.lower() in _SECRET_WORDS for part in _NAME_PARTS.split(written))
+            or word.endswith(_SECRET_ENDINGS) or any(c.isdigit() for c in word))
 
 
 def _usable(word: str) -> bool:
@@ -288,7 +296,7 @@ def _entry_lists(entry: _Words) -> tuple[list[int], list[bool]]:
         if len(items) > 1:
             run: list[tuple[int, int]] = []
             for a, b, label in [*_item_spans(words, items), (0, -1, False)]:  # the last one closes the final run
-                if label and any(_secret(w) for w in words[a:b + 1]):
+                if label and any(_secret(w) for w in entry.written[a:b + 1]):
                     secret[a:b + 1] = [True] * (b + 1 - a)
                     label = False
                 if label:

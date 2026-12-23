@@ -286,13 +286,20 @@ DESCRIPTIONS = {
     "draft_issue": "Draft a structured engineering issue for a case. A person files it after review.",
     "draft_reply": "Draft a customer-facing reply. Nothing is sent until a reviewer approves it in Athena. "
                    "Write it in the case's `product_voice` (get_case) when it has one.",
-    "approve_draft": "Approve a pending draft as yourself, up to your level on that product. Athena then sends it. A reply that repeats "
-                     "an internal note has no content_hash in my_queue: a person approves it in Athena.",
+    "approve_draft": "Approve a pending draft as yourself, up to your level on that product. Athena then sends it.",
     "my_goals": "Your goals and today's quests.",
     RECHECK_TOOL: "Check waiting drafts you can see against where their cases stand now. Drafts that no longer apply (the case "
                   "was closed or answered, the conversation is gone) are withdrawn with the reason; the rest are kept. Nothing "
                   "is sent, approved, redrafted or dismissed. Omit draft_ids to check every draft waiting in your view.",
 }
+
+# With internal_quote_lists on, approve_draft also says what it refuses; with it off the tool list reads as before.
+NOTE_REPLIES = " A reply that repeats an internal note has no content_hash in my_queue: a person approves it in Athena."
+
+
+def _described(name: str, text: str, config: Any) -> str:
+    text = product_voice.described(text, config)
+    return text + NOTE_REPLIES if name == "approve_draft" and config.feature("internal_quote_lists") else text
 
 
 def tools_for(p: Principal, athena: Athena | None = None) -> list[str]:
@@ -480,7 +487,7 @@ def build_server(athena: Athena) -> Any:
     async def list_tools(ctx: Any, _params: Any) -> types.ListToolsResult:
         p, _ = who(ctx)
         names = tools_for(p, athena) if p else []
-        described = {n: product_voice.described(text, athena.config) for n, text in {**DESCRIPTIONS, **investigations.DESCRIPTIONS}.items()}
+        described = {n: _described(n, text, athena.config) for n, text in {**DESCRIPTIONS, **investigations.DESCRIPTIONS}.items()}
         return types.ListToolsResult(tools=[types.Tool(name=n, description=described[n], input_schema=tool_schema(athena, n))
                                             for n in names])
 

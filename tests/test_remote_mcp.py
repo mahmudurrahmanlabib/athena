@@ -537,3 +537,18 @@ def test_an_agent_cannot_approve_a_reply_that_repeats_an_internal_note_over_mcp(
         refused = [a.detail.get("refused") for a in s.scalars(select(AuditEvent).where(AuditEvent.action == "mcp.tool"))
                    if a.detail.get("tool") == "approve_draft"]
     assert refused == ["internal_note"]
+
+
+# With internal_quote_lists off the tool list reads as on main; the sentence about note replies comes with the flag (round 8, 2a).
+@pytest.mark.parametrize("on", [False, True], ids=["lists off", "lists on"])
+def test_approve_draft_mentions_note_replies_only_with_the_list_flag(world, on):
+    athena, c, _ = world
+    athena.config.features["internal_quote_lists"] = on
+    athena.config.features["product_reply_rules"] = False
+    mcp = Mcp(c, connect(c, "kim")["access_token"])
+    described = {t["name"]: t["description"] for t in mcp.rpc("tools/list").json()["result"]["tools"]}
+    main = "Approve a pending draft as yourself, up to your level on that product. Athena then sends it."
+    if on:
+        assert described["approve_draft"].startswith(main + " ") and "internal note" in described["approve_draft"]
+    else:
+        assert described["approve_draft"] == main
