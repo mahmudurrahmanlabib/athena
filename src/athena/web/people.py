@@ -675,7 +675,7 @@ class People:
         Never the token: an Admin only sees the state."""
         from .. import ai_connections
 
-        allowed = ai_connections.allowed(self.db)
+        allowed = ai_connections.listed(self.db) or ai_connections.allowed(self.db)  # what an Admin hid isn't suggested
         return {"items": ai_connections.summary(self.db, user_id), "allowed": allowed,
                 "allowed_names": " or ".join(ai_connections.PERSONAL_LABELS[x] for x in allowed)}
 

@@ -5,6 +5,7 @@ goes for how many people approve an L5 action."""
 from __future__ import annotations
 
 import os
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -100,10 +101,24 @@ def hosting(desk, level: int = 3, **levels: int) -> None:
     desk.athena.apply_setup()
 
 
+def shown(c: TestClient, query: str, levels: dict[str, int]) -> dict:
+    """What the page adds to its form: the mark of what was saved when it was opened, and that the levels were shown."""
+    marks = re.findall(r'name="opened" value="([^"]*)"', c.get(f"/setup/tools?{query}").text)
+    return {"opened": marks[0] if marks else "", "seen": [f"{n}:{v}" for n, v in levels.items()]}
+
+
 def save(c: TestClient, allow: tuple[str, ...] = ("delete_site", "purge_cache", "site_status"), **levels: int):
     """Save the tools of `hosting` as the page's form does."""
-    form = {"token": c.csrf, "allow": list(allow), **{f"level:{n}": str(v) for n, v in levels.items()}}
+    form = {"token": c.csrf, "do": "save", "allow": list(allow), **{f"level:{n}": str(v) for n, v in levels.items()},
+            **shown(c, "server=hosting", levels)}
     return c.post("/setup/tools/hosting/tools", data=form, follow_redirects=False)
+
+
+def add(c: TestClient, allow: list[str], **levels: int):
+    """Add the server under review as the page's form does."""
+    form = {"token": c.csrf, "do": "save", "allow": allow, **{f"level:{n}": str(v) for n, v in levels.items()},
+            **shown(c, "review=1", levels)}
+    return c.post("/setup/tools/add", data=form, follow_redirects=False)
 
 
 def started(c: TestClient) -> None:
@@ -169,17 +184,17 @@ def test_a_destructive_tool_cannot_be_lowered_in_two_steps_while_it_is_off(desk)
     started(c)
     assert refused(save(c, ("purge_cache",), delete_site=1, purge_cache=3))
     assert "done=saved" in save(c, ("purge_cache",), purge_cache=3).headers["location"]  # off, its level left out
-    assert refused(save(c, purge_cache=3, site_status=1))  # on again: not at the server's default
     page = c.get("/setup/tools?server=hosting").text
     assert 'name="level:delete_site" value="5" form="edit-form" checked' in page  # the page offers L5 for it
-    assert "done=saved" in save(c, delete_site=5, purge_cache=3).headers["location"] and level_of(desk) == 5
+    assert refused(save(c, delete_site=3, purge_cache=3))  # on again: not below it
+    assert "done=saved" in save(c, purge_cache=3, site_status=1).headers["location"] and level_of(desk) == 5  # left out: L5
 
 
 def test_leaving_a_level_out_does_not_drop_a_destructive_tool_to_the_servers_default(desk):
     hosting(desk)
     c = desk.sign_in("eli")
     started(c)
-    assert refused(save(c, purge_cache=3, site_status=1)) and level_of(desk) == 5
+    assert "done=saved" in save(c, purge_cache=3, site_status=1).headers["location"] and level_of(desk) == 5
 
 
 def test_an_engineer_cannot_add_a_server_with_a_destructive_tool_below_l5(desk):
@@ -189,23 +204,21 @@ def test_an_engineer_cannot_add_a_server_with_a_destructive_tool_below_l5(desk):
     assert c.post("/setup/tools/check", data=found, follow_redirects=False).status_code == 303
     page = c.get("/setup/tools?review=1").text
     assert LOWER_WORDS in page  # said before anyone tries
-    for levels in ({"level:delete_site": "4"}, {}):  # {}: it would run at the server's default
-        r = c.post("/setup/tools/add", data={"token": c.csrf, "allow": every, **levels}, follow_redirects=False)
-        assert refused(r) and "review=1" in r.headers["location"] and desk.athena.setup.mcp.get("hosting") is None
-    r = c.post("/setup/tools/add", data={"token": c.csrf, "allow": every, "level:delete_site": "5", "level:purge_cache": "0"},
-               follow_redirects=False)
+    r = add(c, every, delete_site=4)
+    assert refused(r) and "review=1" in r.headers["location"] and desk.athena.setup.mcp.get("hosting") is None
+    r = add(c, every, purge_cache=0)  # delete_site's level left out: L5 from its hint, not the server's default
     assert "done=added" in r.headers["location"] and level_of(desk) == 5 and level_of(desk, "purge_cache") == 0
     # Removing it and adding it again is no way around it.
     c.post("/setup/tools/hosting/remove", data={"token": c.csrf})
     c.post("/setup/tools/check", data=found)
-    assert refused(c.post("/setup/tools/add", data={"token": c.csrf, "allow": every, "level:delete_site": "1"}, follow_redirects=False))
+    assert refused(add(c, every, delete_site=1))
 
 
 def test_a_lead_adds_a_server_with_a_destructive_tool_below_l5(desk):
     c = desk.sign_in("lee")
     c.post("/setup/tools/check", data={"token": c.csrf, "name": "hosting", "url": URL, "level": "3"})
     assert LOWER_WORDS not in c.get("/setup/tools?review=1").text
-    r = c.post("/setup/tools/add", data={"token": c.csrf, "allow": ["delete_site"], "level:delete_site": "3"}, follow_redirects=False)
+    r = add(c, ["delete_site"], delete_site=3)
     assert "done=added" in r.headers["location"] and level_of(desk) == 3
 
 

@@ -81,6 +81,11 @@ def running_levels(athena: Athena, server: str) -> dict[str, int]:
     return {n.removeprefix(prefix): t.level for n, t in athena.toolbox.tools.items() if t.source == f"mcp:{server}"}
 
 
+def mark(page: str) -> str:
+    """The tool table's mark of what was saved when the page was opened."""
+    return page.split('name="opened" value="', 1)[1].split('"', 1)[0]
+
+
 def test_crisps_official_server_cannot_message_a_visitor_without_approval(admin, fake_crisp_mcp, tmp_path):
     athena = admin.athena
     r = admin.post("/setup/tools/check", data={"token": admin.csrf, "name": "crisp", "url": CRISP, "authorization": TOKEN,
@@ -93,7 +98,8 @@ def test_crisps_official_server_cannot_message_a_visitor_without_approval(admin,
         assert f'name="level:{name}" value="3" form="add-form" checked' in page, name
     # The Admin allows every tool and picks L1 for all of them: the guarded ones still wait for a person.
     every = [t.name for t in CRISP_TOOLS]
-    r = admin.post("/setup/tools/add", data={"token": admin.csrf, "allow": every, **{f"level:{n}": "1" for n in every}},
+    opened = mark(page)
+    r = admin.post("/setup/tools/add", data={"token": admin.csrf, "opened": opened, "allow": every, **{f"level:{n}": "1" for n in every}},
                    follow_redirects=False)
     assert r.headers["location"] == "/setup/tools?done=added%3Acrisp"
     guarded = {"send_conversation_message_text": 3, "send_conversation_message_file": 3, "remove_conversation": 3, "block_visitor": 3}
@@ -103,8 +109,9 @@ def test_crisps_official_server_cannot_message_a_visitor_without_approval(admin,
     assert all(athena.policy.needs_human(level) for name, level in running_levels(athena, "crisp").items() if name in guarded)
     assert not athena.policy.needs_human(running_levels(athena, "crisp")["send_conversation_message_note"])
     # Editing the tools later can't lower them either, and the note keeps whatever level the Admin chooses.
-    r = admin.post("/setup/tools/crisp/tools", data={"token": admin.csrf, "allow": ["send_conversation_message_text",
-                                                                                     "send_conversation_message_note"],
+    opened = mark(admin.get("/setup/tools?server=crisp").text)
+    r = admin.post("/setup/tools/crisp/tools", data={"token": admin.csrf, "opened": opened,
+                                                     "allow": ["send_conversation_message_text", "send_conversation_message_note"],
                                                      "level:send_conversation_message_text": "0",
                                                      "level:send_conversation_message_note": "2"}, follow_redirects=False)
     assert r.headers["location"] == "/setup/tools?done=saved%3Acrisp"
@@ -112,7 +119,7 @@ def test_crisps_official_server_cannot_message_a_visitor_without_approval(admin,
     # A restart reads it back through the guard as well.
     again = Athena(make_config(tmp_path, features=dict(athena.config.features), reviewers=[]), client=FakeClient([]))
     cfg = next(m for m in again.config.mcp_servers if m.name == "crisp")
-    assert cfg.levels == {"send_conversation_message_text": 3, "send_conversation_message_note": 2}
+    assert cfg.levels == {**want, "send_conversation_message_note": 2}  # the ones left out are off, at the level they had
 
 
 def test_a_level_stored_below_the_crisp_guard_is_read_back_raised(tmp_path):
