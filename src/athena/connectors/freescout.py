@@ -352,11 +352,14 @@ def held_threads(db: Any, source: str, thread_ref: str) -> set[str]:
     return recorded | own_threads(db, source, thread_ref)
 
 
-def unread_rows(db: Any, d: Delivery) -> str | None:
+def unread_rows(db: Any, d: Delivery, home: str) -> str | None:
     """Issue 178, right before a reply closes its ticket: the case holds a customer message FreeScout has no thread for
-    (a survey rating or comment, a review opt-out, a caller's note) that the draft's writer wasn't shown whole
-    (`ticket_seen_rows`). FreeScout's own look can't see those, so Athena's record is checked. In words, or None. A
-    draft without the list was written before Athena kept one: any such message skips the close."""
+    that the draft's writer wasn't shown whole (`ticket_seen_rows`). That is one with no id (a survey rating or comment,
+    a review opt-out, a caller's note) or one that didn't come through this connection, `home` (a call transcript, a
+    voice callback request), whose id is another system's. FreeScout's own look can't see those, so Athena's record is
+    checked. In words, or None. A draft without the list was written before Athena kept one: any such message skips
+    the close. A message stored under a connection's old name counts as outside too, so it skips the close unless the
+    writer was shown it."""
     from ..ticket_changes import SEEN_ROWS
 
     read = d.meta.get(SEEN_ROWS)
@@ -364,9 +367,10 @@ def unread_rows(db: Any, d: Delivery) -> str | None:
     with db.session() as s:
         case_id = select(Draft.case_id).where(Draft.id == d.draft_id).scalar_subquery()
         held = set(s.scalars(select(Message.id).where(Message.case_id == case_id, Message.direction == "inbound",
-                                                       or_(Message.external_id.is_(None), Message.external_id == ""))))
+                                                       or_(Message.external_id.is_(None), Message.external_id == "",
+                                                           Message.connector.is_(None), Message.connector != home))))
     if held - shown:
-        return "the customer sent something outside FreeScout (a rating, a review answer or a caller's note) this reply's writer hadn't read"
+        return "the customer sent something outside FreeScout (a rating, a review answer, a call or a caller's note) this reply's writer hadn't read"
     return None
 
 
@@ -1125,7 +1129,7 @@ class FreeScout(Connector):
         seen = d.meta.get(SEEN)
         if not isinstance(seen, list):
             why = "Athena doesn't know which messages this reply was written from"
-        elif not (why := unread_rows(self.ctx.db, d)):  # Athena's own record first: FreeScout can't show those
+        elif not (why := unread_rows(self.ctx.db, d, self.name)):  # Athena's own record first: FreeScout can't show those
             try:
                 why = await self.unread_before_close(str(d.thread_ref), {str(x) for x in seen})
             except Exception as e:  # noqa: BLE001 - can't tell, so don't close
@@ -1505,7 +1509,7 @@ class FreeScoutMcp(Connector):
         seen = d.meta.get(SEEN)
         if not isinstance(seen, list):
             why: str | None = "Athena doesn't know which messages this reply was written from"
-        elif not (why := unread_rows(self.ctx.db, d)):  # Athena's own record first: FreeScout can't show those
+        elif not (why := unread_rows(self.ctx.db, d, self.name)):  # Athena's own record first: FreeScout can't show those
             try:
                 async with asyncio.timeout(CLOSE_READ_SECONDS):
                     conv = await self.call("get_conversation", {"id": int(d.thread_ref or 0), "max_threads": MCP_MAX_THREADS,

@@ -809,9 +809,7 @@ class Athena:
             connector = case.connector
         run_ctx = ctx or ToolContext(origin="proactive", case_id=case_id)
         snapshot, older, shown, rows, _ = case_read(self, case_id)
-        # Issue 178: the task holds this record whole, so the run was shown every thread in it, and those before it.
-        if shown is not None:  # a record that cuts a message, or misses an older customer one, records nothing to close from
-            ticket_changes.ran_read(run_ctx.extra, case_id, [t for t in [*older, *shown] if t], self.rows_read(connector, rows))
+        self.task_read(run_ctx.extra, connector, case_id, older, shown, rows)
         if learning:
             reason = "This case is closed. Put on the knowledge hat: capture anything reusable it taught, then stop."
         elif (snapshot["case"]["meta"] or {}).get("awaiting_approval"):
@@ -844,10 +842,14 @@ class Athena:
                     case.needs_attention = False
         return result
 
-    def rows_read(self, connector: str | None, rows: list[str]) -> list[str]:
-        """Issue 178: the customer's messages without a helpdesk thread a run's task shows whole (case_read), kept only
-        where the connection may close its ticket; elsewhere a draft stores nothing new."""
-        return [r for r in rows if r] if any(rows) and may_close(self, connector) else []
+    def task_read(self, extra: dict[str, Any], connector: str | None, case_id: str, older: list[str], shown: list[str] | None,
+                  rows: list[str]) -> None:
+        """Issue 178: a run's task holds the case record whole (case_read), so the run was shown every thread in it and
+        those before it, and the customer's messages from outside the helpdesk it shows. Kept only where the connection
+        may close its ticket: elsewhere a draft stores nothing of it. A record that cuts a message, or misses an older
+        customer one, records nothing to close from."""
+        if shown is not None and may_close(self, connector):
+            ticket_changes.ran_read(extra, case_id, [t for t in [*older, *shown] if t], [r for r in rows if r])
 
     def _case_task(self, case_id: str, reason: str, *, snapshot: dict[str, Any] | None = None, work: str = "Proactive work") -> str:
         """What a run on a case is told: the assignment, the case record, the voice the product's team set (its tone,
@@ -915,8 +917,7 @@ class Athena:
             reason = f"{name} asked for a draft reply on this case. " + self.draft_steps(ctx)
             work = f"Draft requested by {name}"
         snapshot, older, shown, rows, _ = case_read(self, case_id)
-        if shown is not None:  # issue 178: as in work_case
-            ticket_changes.ran_read(ctx.extra, case_id, [t for t in [*older, *shown] if t], self.rows_read(connector, rows))
+        self.task_read(ctx.extra, connector, case_id, older, shown, rows)
         task = self._case_task(case_id, reason, snapshot=snapshot, work=work)
         if run_env is None:  # the team's AI: Sonnet drafts, Opus takes heavy cases (features.model_routing)
             model_id = self._route(ctx, "draft", case_id, current=model_id) or model_id
@@ -1149,7 +1150,7 @@ class Athena:
         # One record of what this run was shown, shared by all its tool calls (issue 178: a close on send). A new turn is
         # a new run: a draft written from an earlier turn's get_case passes that answer's read_marker.
         ctx = ToolContext(origin=origin, actor=f"athena ({origin})", operator=operator, case_id=case_id, product_id=product_id,
-                          extra={ticket_changes.RUN_READ: {}, **({"asker": asker} if asker else {})})
+                          extra={ticket_changes.RUN_READ: {}, ticket_changes.RUN_ROWS: {}, **({"asker": asker} if asker else {})})
         model_id, run_env = ai_connections.for_chat(self, operator, model_id, origin=origin)
         # Tools that act as them (person_tools.py): their own FreeScout (one MCP session for this run, closed after) and,
         # in their own chat, their own Slack.

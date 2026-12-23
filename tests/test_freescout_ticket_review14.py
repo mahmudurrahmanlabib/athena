@@ -7,16 +7,21 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from sqlalchemy import func, select
 
 from athena import ticket_changes
 from athena.connectors import freescout as fs_mod
-from athena.db import KV, Message
-from athena.db_feedback import CsatResponse
+from athena.db import KV, Case, Customer, Message, now
+from athena.db_feedback import CsatResponse, ReviewInvite
+from athena.events import InboundEvent
 from athena.tools import UNSHOWN_NOTE
+from athena.web.app import _voice
 from test_freescout_mcp_send import open_world  # noqa: F401  (a fixture)
 from test_freescout_mcp_ticket import record, ticket_world
 from test_freescout_send_guard import approve, audits, posts, world
@@ -36,7 +41,7 @@ from test_freescout_status_tags import (  # noqa: F401  (fake is a fixture)
 from test_freescout_ticket_review9 import get_case, notes, rows
 from test_helpdesk_truth_r10 import case_for
 
-SKIPPED = ("the customer sent something outside FreeScout (a rating, a review answer or a caller's note) this reply's writer "
+SKIPPED = ("the customer sent something outside FreeScout (a rating, a review answer, a call or a caller's note) this reply's writer "
            "hadn't read")
 STILL_BROKEN = "STILL BROKEN, do not close"
 
@@ -56,16 +61,47 @@ def comment(athena, case_id: str) -> str:
 
 
 def opt_out(athena, case_id: str) -> str:
-    """A "stop" answer to a review invite, stored as Feedback.intercept stores it."""
+    """A "stop" answer to the review invite on the resolved case, claimed by the real Feedback.intercept. It came in on
+    a channel with no message id (a FreeScout email keeps its thread: review 15)."""
+    athena.config.features["review_prompts"] = True
     with athena.db.session() as s:
-        s.add(Message(case_id=case_id, direction="inbound", author="customer", body="stop"))
+        case = s.get(Case, case_id)
+        case.status = "resolved"
+        s.add(ReviewInvite(org_id=athena.config.organization_id, case_id=case_id, customer_id=case.customer_id, status="sent",
+                           token=secrets.token_urlsafe(12), sent_at=now()))
+    got = asyncio.run(athena.ingest(InboundEvent(event_type="case.message.received", source="mail", case_id=case_id,
+                                                 idempotency_key=secrets.token_hex(6), payload={"body": "stop"})))
+    assert got.case_id == case_id
     return only_row(athena, case_id)
 
 
-def caller(athena, case_id: str) -> str:
-    """A verified voice caller's note, stored as the voice webhook's append_case_note stores it."""
+class Voice:
+    """The voice connection, set to check the caller's email (`caller_check: email`)."""
+
+    type, name = "elevenlabs", "voice"
+
+    def setting(self, key: str, default: Any = None) -> Any:
+        return {"caller_check": "email"}.get(key, default)
+
+
+@contextmanager
+def voice_on(athena) -> Iterator[None]:
+    real = athena.connectors.all
+    with patch.object(athena.connectors, "all", lambda: [*real(), Voice()]):
+        yield
+
+
+def email_of(athena, case_id: str) -> str:
     with athena.db.session() as s:
-        s.add(Message(case_id=case_id, direction="inbound", author="voice caller", body=STILL_BROKEN))
+        return s.get(Customer, s.get(Case, case_id).customer_id).email
+
+
+def caller(athena, case_id: str) -> str:
+    """A verified voice caller's note (`caller_check: email`), through the real voice tool."""
+    with voice_on(athena):
+        got = asyncio.run(_voice(athena, "append_case_note", {"case_id": case_id, "email": email_of(athena, case_id),
+                                                              "note": STILL_BROKEN}))
+    assert got["result"] == "I've added that to your case."
     return only_row(athena, case_id)
 
 
@@ -206,7 +242,7 @@ def test_with_closing_off_nothing_new_is_stored_and_the_send_never_looks(tmp_pat
     assert "read_marker" not in got and "ticket_note" not in got and kv_rows(athena) == before
     model_that_drafts(athena, fake, monkeypatch, tool="draft_resolution")  # with closing off there is no close_ticket
     d = worked(athena, how)
-    assert ticket_changes.SEEN_ROWS not in d.meta and not d.meta.get("ticket")
+    assert ticket_changes.SEEN not in d.meta and ticket_changes.SEEN_ROWS not in d.meta and not d.meta.get("ticket")
 
     def never(*_: Any) -> None:
         raise AssertionError("looked at the case's messages with closing off")

@@ -109,8 +109,10 @@ class Feedback:
             sent += 1
         return sent
 
-    async def record_answer(self, token: str, score: int, comment: str = "", *, via: str) -> CsatResponse:
-        """The customer's rating. The first answer stands; a later comment is added to it."""
+    async def record_answer(self, token: str, score: int, comment: str = "", *, via: str,
+                            thread: dict[str, str] | None = None) -> CsatResponse:
+        """The customer's rating. The first answer stands; a later comment is added to it. `thread`: the helpdesk
+        thread an emailed answer came in as (its connector and id), kept on the case's message."""
         if not 1 <= int(score) <= 5:
             raise ValueError("a rating is 1 to 5")
         with self.db.session() as s:
@@ -125,7 +127,7 @@ class Feedback:
             case = s.get(Case, row.case_id)
             if case is not None:
                 s.add(Message(case_id=case.id, direction="inbound", author="customer (survey)",
-                              body=f"Rated {row.score}/5" + (f": {comment.strip()}" if comment.strip() else "")))
+                              body=f"Rated {row.score}/5" + (f": {comment.strip()}" if comment.strip() else ""), **(thread or {})))
             answer = row
         self.db.audit(self.org_id, f"customer ({via})", "csat.answered" if first else "csat.commented", answer.case_id,
                       score=answer.score)
@@ -259,6 +261,10 @@ class Feedback:
         case = self._case_for(ev)
         if case is None or case.status not in ("resolved", "closed"):
             return None
+        # The helpdesk thread the reply came in as, kept on the message it leaves: a close on send (issue 178) then finds
+        # it in the ticket like any other customer message. Without an id it stays a message the helpdesk can't show.
+        ext = str(ev.payload.get("external_message_id") or "").strip()
+        thread = {"connector": ev.source, "external_id": ext} if ext else None
         if self.on("csat_survey"):
             parsed = csat.parse_score(body)
             if parsed is not None:
@@ -267,7 +273,7 @@ class Feedback:
                     window = now() - timedelta(days=self.config.feedback.csat.reply_window_days)
                     token = row.token if row is not None and row.sent_at >= window else None
                 if token:
-                    await self.record_answer(token, parsed[0], parsed[1], via="reply")
+                    await self.record_answer(token, parsed[0], parsed[1], via="reply", thread=thread)
                     return IngestResult(event_id=ev.event_id, case_id=case.id)
         if self.on("review_prompts") and reviews.is_stop(body):
             with self.db.session() as s:
@@ -277,7 +283,7 @@ class Feedback:
                 token = row.token if row else None
             if token and self.opt_out(token):
                 with self.db.session() as s:
-                    s.add(Message(case_id=case.id, direction="inbound", author="customer", body=body[:2000]))
+                    s.add(Message(case_id=case.id, direction="inbound", author="customer", body=body[:2000], **(thread or {})))
                     s.add(Message(case_id=case.id, direction="internal", author="feedback",
                                   body="The customer opted out of review requests."))
                 return IngestResult(event_id=ev.event_id, case_id=case.id)

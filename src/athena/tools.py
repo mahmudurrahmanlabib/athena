@@ -498,9 +498,11 @@ def case_read(athena: Athena, case_id: str, *, messages: int = 30
               ) -> tuple[dict[str, Any], list[str], list[str] | None, list[str], str | None]:
     """The case record, and for a close on send (issue 178) the helpdesk threads behind it: those older than the
     newest `messages` (not in the record), and those of the messages it shows, newest first ("" for one without a
-    helpdesk id). Then, beside the shown threads, the customer's messages that have no helpdesk thread (a survey answer,
-    a review opt-out, a caller's note), by Message.id, "" for every other message: FreeScout can't show those, so the
-    close checks them in Athena. All from one read of the case's messages, so a message stored meanwhile is in none.
+    helpdesk id). Then, beside the shown threads, the customer's messages from outside the case's helpdesk, by
+    Message.id, "" for every other message: one with no id (a survey answer, a review opt-out, a caller's note) or one
+    another connection brought in (a call transcript, a voice callback request), whose id is that system's, not a
+    FreeScout thread. FreeScout can't show those, so the close checks them in Athena, and their ids stay out of the
+    shown threads. All from one read of the case's messages, so a message stored meanwhile is in none.
     The shown threads are None, with the reason last, when nothing read from this record may close the ticket: it cuts
     a message (MESSAGE_CHARS), so that message wasn't read whole; or a customer message lies outside the record, so
     nobody here read it, whatever came after it. Older notes, run logs, timeline lines and replies don't keep it from
@@ -510,8 +512,8 @@ def case_read(athena: Athena, case_id: str, *, messages: int = 30
         if case is None or case.org_id != athena.config.organization_id:
             raise ValueError(f"unknown case {case_id}")
         customer = s.get(Customer, case.customer_id) if case.customer_id else None
-        every = _newest_first(list(s.execute(select(Message.id, Message.external_id, Message.created_at, Message.direction)
-                                             .where(Message.case_id == case_id)).all()))
+        every = _newest_first(list(s.execute(select(Message.id, Message.external_id, Message.created_at, Message.direction,
+                                                    Message.connector).where(Message.case_id == case_id)).all()))
         shown_rows, older = every[:messages], every[messages:]
         by_id = {m.id: m for m in s.scalars(select(Message).where(Message.id.in_([r.id for r in shown_rows])))} if shown_rows else {}
         msgs = [by_id[r.id] for r in shown_rows if r.id in by_id]
@@ -552,8 +554,14 @@ def case_read(athena: Athena, case_id: str, *, messages: int = 30
         snapshot["flags"] = [as_dict(f) for f in athena.riskflags.active(case_id)]
     cut = any(not is_team_reply(m) and len(redact(m.body or "")) > MESSAGE_CHARS for m in msgs)
     why = CUT_NOTE if cut else OLDER_NOTE if any(r.direction == "inbound" for r in older) else None
-    rows = [m.id if m.direction == "inbound" and not m.external_id else "" for m in msgs]
-    return (snapshot, [str(r.external_id) for r in older if r.external_id], None if why else [str(m.external_id or "") for m in msgs],
+    home = case.connector or case.source
+
+    def outside(m: Any) -> bool:  # a customer message the helpdesk has no thread for: Athena's own record is checked
+        return m.direction == "inbound" and (not m.external_id or m.connector != home)
+
+    rows = [m.id if outside(m) else "" for m in msgs]
+    threads = [r for r in older if r.external_id and not outside(r)]
+    return (snapshot, [str(r.external_id) for r in threads], None if why else ["" if outside(m) else str(m.external_id or "") for m in msgs],
             rows, why)
 
 
@@ -597,6 +605,8 @@ def queued_read(athena: Athena, ctx: ToolContext, name: str, tool_input: dict[st
     """A draft_reply or draft_resolution queued for approval keeps, on its card, what it was written from now."""
     if name not in ("draft_reply", "draft_resolution") or not isinstance(tool_input.get("case_id"), str):
         return {}
+    if not case_may_close(athena, tool_input["case_id"]):  # closing off: nothing is kept, as for a draft written now
+        return {}
     seen, rows, _ = read_record(athena, ctx, tool_input["case_id"], tool_input.get("read_marker"))
     return ticket_changes.read_meta(seen, rows)
 
@@ -605,6 +615,14 @@ def may_close(athena: Athena, connector: str | None) -> bool:
     """The connection may close its ticket on send (issue 178)."""
     conn = athena.connectors.get(connector) if connector else None
     return conn is not None and bool(getattr(conn, "sets_ticket", False)) and ticket_changes.close_allowed(conn)
+
+
+def case_may_close(athena: Athena, case_id: str) -> bool:
+    """The case's connection may close its ticket on send (issue 178)."""
+    with athena.db.session() as s:
+        case = s.get(Case, case_id)
+        name = case.connector if case is not None else None
+    return may_close(athena, name)
 
 
 def incident_snapshot(athena: Athena, incident_id: str, scope: Scope | None = None) -> dict[str, Any]:
@@ -728,7 +746,8 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
             del out["read_marker"]
             return out
         # A customer message cut off the answer with a FreeScout thread is caught by the close's own look at the ticket
-        # (a thread nobody read); one without a thread FreeScout can't show, so the answer says it can't close.
+        # (a thread nobody read). One from outside FreeScout (no id, or another connection's id, such as a call
+        # transcript) is one FreeScout can't show, so the answer says it can't close.
         if any(rows[whole:]):
             del out["read_marker"]
             return {"ticket_note": UNSHOWN_NOTE, **out}
@@ -739,11 +758,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         return out
 
     def closes(case_id: str) -> bool:
-        """The case's connection may close its ticket on send (issue 178)."""
-        with db.session() as s:
-            case = s.get(Case, case_id)
-            name = case.connector if case is not None else None
-        return may_close(athena, name)
+        return case_may_close(athena, case_id)
 
     async def search_cases(i: dict[str, Any], ctx: ToolContext) -> Any:
         terms = [t for t in i["query"].split() if len(t) > 2][:6]
@@ -857,8 +872,9 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
     def read_by(i: dict[str, Any], ctx: ToolContext, kind: str) -> tuple[list[str] | None, list[str], str | None]:
         """Issue 178: the helpdesk threads this draft was written from, for a close on send, or None and why a given
         read_marker can't stand for them. Only what was shown: a queued call's record from when it was queued, else the
-        read_marker it was given, else what this run was shown. Nothing is ever taken from what the case holds now."""
-        if kind not in ticket_changes.CLOSE_KINDS:
+        read_marker it was given, else what this run was shown. Nothing is ever taken from what the case holds now.
+        Where the connection may not close its ticket, nothing: a draft there stores no record of what it was read from."""
+        if kind not in ticket_changes.CLOSE_KINDS or not closes(i["case_id"]):
             return None, [], None
         return read_record(athena, ctx, i["case_id"], i.get("read_marker"))
 
