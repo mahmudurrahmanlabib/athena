@@ -271,7 +271,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     def connections(p: Principal, user: Any, member: TeamMember | None) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         chat = [(label, slug, getattr(user, field)) for label, slug, field in
-                (("Slack", "slack", "slack_user_id"), ("Mattermost", "mattermost", "mattermost_user_id"), ("Telegram", "telegram", "telegram_id"))]
+                (("Slack", "slack", "slack_user_id"), ("Mattermost", "mattermost", "mattermost_user_id"), ("Telegram", "telegram", "telegram_id"),
+                 ("Discord", "discord", "discord_user_id"))]
         dm_surface = member.surface if member else None
         for label, slug, value in chat:
             if not value and dm_surface != slug:
@@ -280,7 +281,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             if dm_surface == slug:
                 meta += " · briefings, nudges and reminders in your DM"
             rows.append({"title": label, "brand": slug, "meta": meta, "href": None})
-        if not any(r["brand"] in ("slack", "mattermost", "telegram") for r in rows):
+        if not any(r["brand"] in ("slack", "mattermost", "telegram", "discord") for r in rows):
             rows.append({"title": "Team chat", "brand": "slack", "meta": "Not linked. Say “Hello Athena” to the bot in a DM, "
                          "or ask an admin to add your Slack ID.", "href": "/welcome/slack" if route_exists("/welcome/slack") else None})
         provider = getattr(athena, "remote_mcp", None)

@@ -567,7 +567,7 @@ class People:
                 return f"made them {article(role_label(d['role']))} {role_label(d['role'])}"
             words = {"name": "name", "email": "email", "role": "role", "max_level": "approval level", "disabled": "account",
                      "slack_user_id": "Slack id", "mattermost_user_id": "Mattermost id", "telegram_id": "Telegram id",
-                     "github_login": "GitHub login"}
+                     "discord_user_id": "Discord id", "github_login": "GitHub login"}
             return "changed " + join_names([words.get(k, k) for k in sorted(keys)]) if keys else ""
         if action == "user.signed_out":
             return "signed them out everywhere"

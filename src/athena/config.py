@@ -86,6 +86,7 @@ class Reviewer(BaseModel):
     telegram_id: int | None = None
     slack_user_id: str | None = None  # e.g. U012AB3CD
     mattermost_user_id: str | None = None
+    discord_user_id: str | None = Field(None, coerce_numbers_to_str=True)  # 17 to 20 digits; quotes are optional
     acp: bool = False  # the operator driving Athena through an ACP client
 
 
@@ -191,6 +192,7 @@ FEATURES: dict[str, str] = {
     "crisp_history": "Crisp conversation-history and private-note tools, and the catch-up poll",
     "hello_athena": "\"Hello Athena\" DM setup, shift briefings with quests, nudges, and handoff notes",
     "mattermost_bot": "Mattermost bot connector (type: mattermost)",
+    "discord_bot": "Discord bot connector (type: discord): reads chosen channels into cases, approval buttons, replies in threads",
     "accounts": "Multi-user accounts (PRD R15): email and password sign-in, Settings → Users and Access, 2FA",
     "team_scope": "Per-product and per-team access (PRD R18): teams own products, people see their teams' work. Needs accounts",
     "connector_store": "Connectors kept in the database with encrypted secrets, managed through /api/connectors (PRD R1)",
@@ -255,6 +257,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "crisp_history": ("connector:crisp",),
     "hello_athena": ("connector:slack|connector:mattermost",),
     "mattermost_bot": ("connector:mattermost",),
+    "discord_bot": ("connector:discord",),
     "accounts": (),
     "team_scope": ("feature:accounts",),
     "connector_store": (),

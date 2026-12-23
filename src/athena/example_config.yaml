@@ -99,6 +99,7 @@ reviewers:
     telegram_id: ${ATHENA_LEAD_TELEGRAM_ID:-0}
     # slack_user_id: U012AB3CD    # approves from Slack buttons; or match by `email`
     # mattermost_user_id: 8xk3...  # approves from Mattermost buttons
+    # discord_user_id: "123456789012345678"  # approves from Discord buttons; keep the quotes
     acp: true                    # approves from an ACP client (Zed, etc.)
   - id: agent1
     name: Support Engineer
@@ -208,6 +209,15 @@ connectors:
     # alert_channel: <channel id>
     # websocket: true             # mentions and DMs over Mattermost's WebSocket API
 
+  # A Discord bot that reads customers' questions (docs/CONNECTORS.md#discord-bot). Needs features: {discord_bot: true}.
+  - type: discord
+    name: discord-bot
+    enabled: false
+    bot_token: ${DISCORD_BOT_TOKEN}
+    channel: "112233445566778899"    # the team's own channel: approval cards and alerts. Keep every id in quotes
+    channels:                        # what Athena reads: channels, forums or threads
+      - {id: "223344556677889900", name: "#help", product: klasio}
+
   - type: chat_webhook           # simple mode: one-way notices through an incoming webhook
     name: slack-webhook
     enabled: false
@@ -285,6 +295,7 @@ connectors:
 #   nudges_per_hour: 3     # DMs a person gets in an hour of their shift, besides the briefing and handoff
 #   handoff_to_channel: true
 #   mattermost_bot: true   # type: mattermost connector
+#   discord_bot: true      # type: discord connector
 #   accounts: true         # email + password sign-in, Settings → Users and Access, 2FA (docs/ACCOUNTS.md)
 #   team_scope: true       # teams own products; people see their teams' work (needs accounts)
 #   connector_store: true  # connectors added through /api/connectors, secrets encrypted with ATHENA_SECRET_KEY

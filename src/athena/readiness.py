@@ -38,7 +38,7 @@ WORDS: dict[str, str] = {
     "setting:code.checkouts": "a product checkout (code.checkouts in athena.yaml)",
     "setting:routing": "named models for drafts and heavy work (routing: in athena.yaml, with both under models:)",
 }
-CONNECTOR_NAMES = {"crisp": "Crisp", "slack": "Slack bot", "mattermost": "Mattermost bot", "marketplace": "marketplace",
+CONNECTOR_NAMES = {"crisp": "Crisp", "slack": "Slack bot", "mattermost": "Mattermost bot", "discord": "Discord bot", "marketplace": "marketplace",
                    "github": "GitHub", "freescout": "FreeScout"}
 
 _cache: weakref.WeakKeyDictionary[Any, dict[str, tuple[float, bool]]] = weakref.WeakKeyDictionary()

@@ -127,6 +127,13 @@ async def _mattermost(conn: Any, send: bool) -> TestResult:
                       {"bot": me.get("username"), "channel": channel.get("name")})
 
 
+@tester("discord")
+async def _discord(conn: Any, send: bool) -> TestResult:
+    from .connectors.discord_check import check
+
+    return TestResult(*await check(conn, send))
+
+
 @tester("chat_webhook")
 async def _chat_webhook(conn: Any, send: bool) -> TestResult:
     url = str(conn.setting("url") or "")

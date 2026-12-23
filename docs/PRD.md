@@ -118,7 +118,7 @@ Each team connects its **own** bot, so Athena posts under the team's chosen name
 | Slack | Incoming webhook (exists) | Own Slack app from a shipped app manifest: Events + Interactivity at `/webhooks/slack`, signing-secret verified |
 | Mattermost | Incoming webhook (exists) | Own bot account + slash command + interactive message actions at `/webhooks/mattermost` |
 | Telegram | — | Own bot token (exists): alerts, approve/reject, optional customer chat |
-| Discord | Webhook (exists) | Later |
+| Discord | Incoming webhook (exists) | Own bot (`discord_bot`): chosen channels become cases, approval buttons, answers in threads; clicks over the bot's own connection, no public address |
 
 In bot mode, every chat surface does the same five things:
 

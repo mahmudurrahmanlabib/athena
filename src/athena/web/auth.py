@@ -677,7 +677,8 @@ def _session_body(user: Any, session: Any) -> dict[str, Any]:
 
 def _user_fields(form: dict[str, Any], *, json: bool = False, editing: bool = False) -> dict[str, Any]:
     """The account fields an Admin may set, from a form or a JSON body. Blank form fields clear chat ids on edit."""
-    keys = ("email", "name", "role", "max_level", "slack_user_id", "mattermost_user_id", "telegram_id", "github_login")
+    keys = ("email", "name", "role", "max_level", "slack_user_id", "mattermost_user_id", "telegram_id", "discord_user_id",
+            "github_login")
     out: dict[str, Any] = {}
     for key in keys:
         if key not in form:

@@ -42,6 +42,7 @@ Each person's own FreeScout (through one shared freescout-mcp) is separate from 
 | `telegram` | callback buttons (approvals), optional customer chat | team alerts, chat replies | `bot_token`, `team_chat_ids`, `customer_intake` |
 | `mattermost` | WebSocket (mentions, DMs), buttons and dialogs, `/athena` (tokens) | case threads, approval cards, answers | `url`, `bot_token`, `channel`, `alert_channel`, `action_token`, `command_token`; needs `features: {mattermost_bot: true}` |
 | `slack` | Events API, buttons, `/athena` (signed) | case threads, approval cards, answers | `bot_token`, `signing_secret`, `channel`, `alert_channel`, `ask_limit_per_hour`, `ask_cost_per_day_usd`, `shared_counts`; needs `features: {slack_bot: true}` |
+| `discord` | asks for new messages in the chosen channels, forums and threads; buttons over the bot's own connection | replies in a thread, approval cards, notices | `bot_token`, `channels: [{id, name, product}]`, `channel`, `alert_channel`, `poll_seconds` (30); needs `features: {discord_bot: true}` (see [Discord bot](#discord-bot)) |
 | `github` | release polling, webhooks (`release`, `issues`, `pull_request` merges with "fixes #n") | issues, issue comments | `token` or `app_id` + `installation_id` + `private_key`, `repo`, `release_repos`, `webhook_secret`, `labels`, `oauth_client_id` |
 | `monitoring` | webhook: Uptime Kuma, Alertmanager, generic JSON | — | `token` (Bearer) |
 | `webwatch` | page fetch → normalized text → diff | — | `pages: [{url, label, region_regex, ignore_regex, min_changed_chars}]` |
@@ -387,9 +388,84 @@ The same as the Slack bot (threads, approval cards, @Athena and DMs, `/athena`, 
 - Buttons are interactive message actions, and the console link is in the card text, because Mattermost buttons can't open links.
 - Customer text can't `@mention` anyone or inject Markdown links.
 
+### Discord bot
+
+Customers' questions in the Discord channels you choose become cases, your team approves on cards with buttons, and the
+approved answer goes in a thread on the customer's message. It needs `features: {discord_bot: true}`. An incoming
+webhook (`type: chat_webhook`, `style: discord`) stays available for one-way notices.
+
+**Setup** (Settings → Connections → Discord walks through it)
+
+1. In the [Discord developer portal](https://discord.com/developers/applications), choose **New Application**. Under
+   **Bot**, turn on **Message Content Intent** and save, then press **Reset Token** and paste the token in Athena. The
+   Presence and Server Members intents stay off.
+2. Press **Add it to your server**. You need Manage Server there. The link asks for exactly these permissions:
+
+   | Permission | Why |
+   |---|---|
+   | View Channels | see the channels you choose |
+   | Read Message History | read the questions |
+   | Send Messages | post cards in the team channel |
+   | Embed Links | show the draft on a card |
+   | Create Public Threads | open the thread an answer goes in (not needed in a forum or a thread) |
+   | Send Messages in Threads | write the answer there |
+
+   For a private channel, also add the bot's role to that channel.
+3. Tick the channels and forums Athena reads, with a product each. A single thread is added by its link.
+4. Choose the team channel for approval cards and alerts. Cards show what customers wrote, so use a private channel only
+   your team reads. Athena refuses to post them in a channel it reads, or one with a thread it reads. Leave it empty to approve in the console or
+   another chat.
+5. Say who is who: each person's Discord user id (User Settings → Advanced → Developer Mode, then right-click the person
+   → **Copy User ID**), on the same page, on People, or as `discord_user_id` in athena.yaml. Discord doesn't give bots
+   an email address, so nobody is matched by email.
+6. **Test** checks the token, the intent and the permissions in every channel, and says what to change.
+
+```yaml
+features: {discord_bot: true}
+connectors:
+  - type: discord
+    name: discord-bot
+    settings:
+      bot_token: ${DISCORD_BOT_TOKEN}
+      channel: "112233445566778899"            # the team channel; keep ids in quotes
+      channels:
+        - {id: "223344556677889900", name: "#help", product: klasio}
+```
+
+**What it reads**
+
+- Athena asks Discord for new messages every `poll_seconds`, and saves where it got to. Nothing is missed or read twice
+  across a restart, and an edited message is never a second case. Changes to a message Athena has read are not picked up.
+- A channel is read from the moment it is chosen. Older messages are left alone.
+- **One conversation** is a thread, a forum post, or a message in a channel with what its author adds in the next ten
+  minutes and every Discord reply to those. Someone who replies in another person's conversation and then asks their own
+  question gets a case of their own.
+- Messages from bots (Athena too), webhooks and people mapped to an Athena account are skipped. Attachments are named in
+  the case, not downloaded.
+- Private threads are read only when you add one by its link and invite the bot to it.
+- When Discord says to slow down (429), Athena waits as long as it asks.
+
+**What it sends**
+
+- **Nothing without a person's approval**, not even an acknowledgment. The answer goes once, in the thread on the
+  customer's message or in the thread or forum post they wrote in. A long answer takes up to five messages.
+- When Discord doesn't confirm a message, the draft waits for a person instead of being sent again. A person's retry
+  first looks for the message in the thread.
+- **Approval cards** have **Approve**, **Reject** (asks for a reason) and **Edit in console**. A button is only a
+  request: the person's role, level, products, the revision and the exact text are checked as in the console. An unmapped
+  person is refused, audited (`approval.unmapped_user`) and privately shown their own id to send to an Admin.
+- Messages ping nobody, and customers' text on cards can't mention, hide a link or change the layout.
+
+**How it connects.** Messages are read over Discord's web API. Clicks arrive on a connection the bot opens itself, which
+receives no messages. So Athena needs no public address, and there is no Discord public key to set up. Run one Athena
+per bot.
+
+**Not there yet:** questions to @Athena, DMs, slash commands, "Hello Athena", a team channel per product
+(use `routes:`), and recording answers your team writes in Discord by hand.
+
 ### Routing team notices
 
-With `features: {chat_routing: true}`, the `slack`, `mattermost`, `telegram` and `chat_webhook` connectors take `routes:`, which send a product, severity, case kind or notice kind to its own place:
+With `features: {chat_routing: true}`, the `slack`, `mattermost`, `discord`, `telegram` and `chat_webhook` connectors take `routes:`, which send a product, severity, case kind or notice kind to its own place:
 
 ```yaml
   - type: slack

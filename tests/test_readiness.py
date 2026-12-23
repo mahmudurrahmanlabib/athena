@@ -100,6 +100,7 @@ def test_with_every_flag_on_and_nothing_configured_each_feature_says_what_it_wai
         "crisp_history": ["a Crisp connection"],
         "hello_athena": ["a Slack or Mattermost bot connection"],
         "mattermost_bot": ["a Mattermost bot connection"],
+        "discord_bot": ["a Discord bot connection"],
         "marketplace": ["a marketplace connection"],
         "docs_drafts": ["a case resolved with evidence, or knowledge for at least one product"],
         "edit_learning": ["a first approved reply"],
