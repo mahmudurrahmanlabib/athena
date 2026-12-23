@@ -15,6 +15,7 @@ FreeScout is faked at the HTTP level (test_freescout_scope_r6.FakeFreeScout).
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import timedelta
 from typing import Any
 
@@ -23,11 +24,11 @@ from sqlalchemy import func, select
 
 from athena import cli, health, helpdesk_sync
 from athena.db import KV, AuditEvent, Case, Draft, Event, Message, now
-from athena.helpdesk import BROUGHT_IN, brought_in_wait
+from athena.helpdesk import BROUGHT_IN, brought_in_wait, parse_time
 from athena.helpdesk_sync import bring_in, sync
 from test_freescout_scope_r6 import FakeFreeScout, cases_by_ref, fake, poll  # noqa: F401  (fake is a fixture)
+from test_helpdesk_truth_r10 import at, conversation, set_status, thread
 from test_helpdesk_truth_r10 import build as build_r10
-from test_helpdesk_truth_r10 import conversation, set_status, thread
 
 ON = {"helpdesk_open_tickets": True}
 
@@ -308,6 +309,24 @@ def taken_in(tmp_path, monkeypatch, fake, *, on: bool = True):
     return athena
 
 
+def many(tmp_path, monkeypatch, fake, n: int):
+    """A connection with `n` open cases, tickets 101 on."""
+    for cid in range(101, 101 + n):
+        conversation(fake, cid, minutes_ago=90)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    poll(athena)
+    bring(athena, limit=n)  # a first poll takes in only the 30 most recent: the bring-in takes the rest
+    assert count(athena, Case) == n
+    return athena
+
+
+def a_day_later(athena) -> None:
+    """GONE_CONFIRM goes by: each "not found" kept from an earlier pass is now old enough to close on the next."""
+    key = "not_found:freescout"
+    old = time.time() - helpdesk_sync.GONE_CONFIRM - 1
+    athena.db.kv_set(helpdesk_sync.NS, key, {k: old for k in athena.db.kv_get(helpdesk_sync.NS, key) or {}})
+
+
 def test_a_case_closes_with_a_note_when_its_ticket_is_closed_deleted_or_moved(tmp_path, monkeypatch, fake):
     athena = taken_in(tmp_path, monkeypatch, fake)
     set_status(fake, 11, "closed")
@@ -315,7 +334,16 @@ def test_a_case_closes_with_a_note_when_its_ticket_is_closed_deleted_or_moved(tm
     fake.convs[13]["state"] = "deleted"  # in FreeScout's trash
     fake.convs[14]["mailboxId"] = 3  # moved to Billing, which isn't brought in
     result = asyncio.run(sync(athena, pace=0))
-    assert (result.checked, result.closed, result.errors) == (5, 4, 0)
+    # "not found" is only kept and audited the first time; the case closes when FreeScout says it again a day later.
+    assert (result.checked, result.closed, result.not_found, result.errors) == (5, 3, 1, 0)
+    got = cases_by_ref(athena)
+    assert got["12"].status == "new"
+    [seen] = audits(athena, "helpdesk.ticket_not_found")
+    assert seen.case_id == got["12"].id and seen.detail["ticket"] == "12"
+    assert asyncio.run(sync(athena, pace=0)).closed == 0 and cases_by_ref(athena)["12"].status == "new"  # too soon
+    a_day_later(athena)
+    assert asyncio.run(sync(athena, pace=0)).closed == 1
+    assert len(audits(athena, "helpdesk.ticket_not_found")) == 1  # audited once, the first time
     got = cases_by_ref(athena)
     assert {ref: got[ref].status for ref in got} == {"11": "closed", "12": "closed", "13": "closed", "14": "closed", "15": "new"}
     assert notes(athena, got["11"].id) == ["Closed by the helpdesk check: its ticket was closed in the helpdesk."]
@@ -329,13 +357,31 @@ def test_a_case_closes_with_a_note_when_its_ticket_is_closed_deleted_or_moved(tm
     assert asyncio.run(sync(athena, pace=0)).closed == 0  # closed cases aren't checked again
 
 
+def test_a_ticket_found_again_between_two_not_founds_starts_over(tmp_path, monkeypatch, fake):
+    athena = taken_in(tmp_path, monkeypatch, fake)
+    kept = fake.convs.pop(12)
+    asyncio.run(sync(athena, pace=0))
+    fake.convs[12] = kept  # FreeScout answered for it again
+    asyncio.run(sync(athena, pace=0))
+    assert athena.db.kv_get(helpdesk_sync.NS, "not_found:freescout") == {}
+    del fake.convs[12]
+    a_day_later(athena)
+    result = asyncio.run(sync(athena, pace=0))
+    assert (result.closed, result.not_found) == (0, 1) and cases_by_ref(athena)["12"].status == "new"
+
+
 def test_the_dry_run_says_which_cases_would_close_and_closes_none(tmp_path, monkeypatch, fake):
     athena = taken_in(tmp_path, monkeypatch, fake)
     set_status(fake, 11, "closed")
     del fake.convs[12]
     result = asyncio.run(sync(athena, dry_run=True, pace=0))
-    assert result.closed == 2 and {c.closed for c in result.cases} == {
-        "its ticket was closed in the helpdesk", "its ticket is gone from the helpdesk (deleted)"}
+    assert (result.closed, result.not_found) == (1, 1) and {c.closed for c in result.cases} == {"its ticket was closed in the helpdesk"}
+    assert athena.db.kv_get(helpdesk_sync.NS, "not_found:freescout") is None  # a dry run keeps nothing
+    set_status(fake, 11, "active")
+    asyncio.run(sync(athena, pace=0))
+    a_day_later(athena)
+    result = asyncio.run(sync(athena, dry_run=True, pace=0))
+    assert result.closed == 1 and [c.closed for c in result.cases] == ["its ticket is gone from the helpdesk (deleted)"]
     assert {c.status for c in cases_by_ref(athena).values()} == {"new"}
 
 
@@ -402,6 +448,9 @@ def test_only_freescouts_own_not_found_closes_a_case(tmp_path, monkeypatch, fake
         "14": (200, JSON, b"[]"),  # not a conversation
     })
     result = asyncio.run(sync(athena, pace=0))
+    assert (result.errors, result.closed, result.not_found) == (3, 0, 1)
+    a_day_later(athena)
+    result = asyncio.run(sync(athena, pace=0))
     assert (result.errors, result.closed) == (3, 1)
     got = cases_by_ref(athena)
     assert {ref: got[ref].status for ref in got} == {"11": "new", "12": "new", "13": "closed", "14": "new", "15": "new"}
@@ -411,48 +460,91 @@ def test_only_freescouts_own_not_found_closes_a_case(tmp_path, monkeypatch, fake
 # ----- the close guard (finding 1b) -------------------------------------------------------------------------------------
 
 
-def test_closes_for_gone_tickets_stop_past_the_cap_with_one_audit_and_resume_next_pass(tmp_path, monkeypatch, fake):
+def test_ten_cases_all_not_found_close_nothing_on_any_pass(tmp_path, monkeypatch, fake):
+    athena = many(tmp_path, monkeypatch, fake, 10)
+    fake.convs.clear()  # every read answers FreeScout's own "not found": a renumbered install, not ten deletes
+    for _ in range(2):
+        result = asyncio.run(sync(athena, pace=0))
+        assert (result.gone, result.closed, result.held) == (10, 0, 10)
+        a_day_later(athena)
+    assert athena.db.kv_get(helpdesk_sync.NS, "not_found:freescout") == {}  # nothing even counts as a first sighting
+    assert {c.status for c in cases_by_ref(athena).values()} == {"new"}
+    held = audits(athena, "helpdesk.closes_held")
+    assert len(held) == 2 and "no conversation read fine" in held[0].detail["why"]
+
+
+def test_thirty_cases_all_not_found_close_nothing(tmp_path, monkeypatch, fake, capsys):
+    athena = many(tmp_path, monkeypatch, fake, 30)
+    fake.convs.clear()
+    monkeypatch.setattr(cli, "_athena", lambda args: athena)
+    for _ in range(3):
+        cli.main(["sync", "helpdesk", "--no-close-limit"])  # lifting the count caps doesn't lift this one
+        a_day_later(athena)
+    out = capsys.readouterr().out
+    assert "Changed 0 of 30 cases" in out and "closed" not in out and "or use --no-close-limit" not in out
+    assert {c.status for c in cases_by_ref(athena).values()} == {"new"} and audits(athena, "case.closed_from_helpdesk") == []
+
+
+def test_a_real_single_delete_closes_on_the_second_pass(tmp_path, monkeypatch, fake):
     athena = taken_in(tmp_path, monkeypatch, fake)
-    monkeypatch.setattr(helpdesk_sync, "GONE_MAX", 2)
-    for cid in (11, 12, 13):
-        del fake.convs[cid]
+    del fake.convs[13]
+    first = asyncio.run(sync(athena, pace=0))
+    assert (first.closed, first.not_found, first.held) == (0, 1, 0)
+    a_day_later(athena)
+    second = asyncio.run(sync(athena, pace=0))
+    assert (second.closed, second.held) == (1, 0) and cases_by_ref(athena)["13"].status == "closed"
+    assert audits(athena, "helpdesk.closes_held") == []
+
+
+def test_a_small_connection_closes_at_most_two_in_a_pass(tmp_path, monkeypatch, fake):
+    athena = taken_in(tmp_path, monkeypatch, fake)
+    for cid in (11, 12, 13, 14, 15):
+        fake.convs[cid]["state"] = "deleted"  # five of five in the trash at once: from the first case on, a quarter plus two
     result = asyncio.run(sync(athena, pace=0))
-    assert (result.closed, result.held, result.errors) == (2, 1, 0)
+    assert (result.closed, result.held) == (2, 3)
     [held] = audits(athena, "helpdesk.closes_held")
     assert held.detail["connector"] == "freescout" and held.detail["closed"] == 2
-    assert sum(1 for c in cases_by_ref(athena).values() if c.status == "closed") == 2
-    again = asyncio.run(sync(athena, pace=0))  # the next pass closes the one left
-    assert (again.closed, again.held) == (1, 0)
-    assert {ref for ref, c in cases_by_ref(athena).items() if c.status == "closed"} == {"11", "12", "13"}
+    again = asyncio.run(sync(athena, pace=0))  # the next pass goes on with the rest
+    assert (again.closed, again.held) == (2, 1)
 
 
-def test_closes_stop_past_a_share_of_the_cases_checked(tmp_path, monkeypatch, fake):
-    athena = taken_in(tmp_path, monkeypatch, fake)
-    monkeypatch.setattr(helpdesk_sync, "GONE_FLOOR", 4)  # from the 4th case checked, no more than a quarter may close
-    for cid in (11, 12, 13, 14, 15):
+def test_closes_for_gone_tickets_stop_past_the_cap_with_one_audit_and_resume_next_pass(tmp_path, monkeypatch, fake):
+    athena = many(tmp_path, monkeypatch, fake, 40)
+    for cid in range(101, 113):  # twelve deleted for good
         del fake.convs[cid]
-    result = asyncio.run(sync(athena, pace=0))
-    assert (result.closed, result.held) == (3, 2) and len(audits(athena, "helpdesk.closes_held")) == 1
+    first = asyncio.run(sync(athena, pace=0))
+    assert (first.closed, first.not_found, first.held) == (0, 12, 0)
+    assert len(audits(athena, "helpdesk.ticket_not_found")) == 12
+    a_day_later(athena)
+    second = asyncio.run(sync(athena, pace=0))
+    assert (second.closed, second.held) == (helpdesk_sync.GONE_MAX, 2) == (10, 2)
+    [held] = audits(athena, "helpdesk.closes_held")
+    assert held.detail["closed"] == 10 and held.detail["checked"] == 40
+    third = asyncio.run(sync(athena, pace=0))  # their "not found" is still on record: no new day to wait
+    assert (third.closed, third.held) == (2, 0)
+    assert sum(1 for c in cases_by_ref(athena).values() if c.status == "closed") == 12
 
 
 def test_the_close_limit_can_be_lifted_for_a_real_mass_delete(tmp_path, monkeypatch, fake, capsys):
     athena = taken_in(tmp_path, monkeypatch, fake)
-    monkeypatch.setattr(helpdesk_sync, "GONE_MAX", 2)
     for cid in (11, 12, 13, 14):
-        del fake.convs[cid]
+        fake.convs[cid]["state"] = "deleted"
+    del fake.convs[15]  # "not found" still needs its second pass
     monkeypatch.setattr(cli, "_athena", lambda args: athena)
     cli.main(["sync", "helpdesk", "--no-close-limit"])
     assert "4 closed" in capsys.readouterr().out
-    assert audits(athena, "helpdesk.closes_held") == []
+    assert audits(athena, "helpdesk.closes_held") == [] and cases_by_ref(athena)["15"].status == "new"
 
 
 def test_nothing_closes_as_gone_when_the_helpdesk_doesnt_answer_as_itself(tmp_path, monkeypatch, fake):
     athena = taken_in(tmp_path, monkeypatch, fake)
     del fake.convs[12]
     set_status(fake, 11, "closed")
+    asyncio.run(sync(athena, pace=0))  # 11 closes: that is its status; 12's "not found" is kept for a day
+    a_day_later(athena)
     answering(monkeypatch, {"/api/mailboxes": (500, JSON, b'{"message": "upgrading"}')})
     result = asyncio.run(sync(athena, pace=0))
-    assert (result.closed, result.held) == (1, 1)  # the ticket closed in FreeScout still closes: that is its status
+    assert (result.closed, result.held) == (0, 1)
     got = cases_by_ref(athena)
     assert (got["11"].status, got["12"].status) == ("closed", "new")
     [held] = audits(athena, "helpdesk.closes_held")
@@ -497,12 +589,15 @@ def test_a_merged_ticket_closes_its_case_and_is_never_brought_in(tmp_path, monke
 def test_a_ticket_open_again_reopens_the_case_the_check_closed_and_nothing_goes_to_the_customer(tmp_path, monkeypatch, fake):
     athena = taken_in(tmp_path, monkeypatch, fake)
     athena.config.policy.auto_acknowledge = True
-    kept = fake.convs.pop(12)
+    fake.convs[12]["state"] = "deleted"  # in FreeScout's trash
     fake.convs[14]["mailboxId"] = 3
     asyncio.run(sync(athena, pace=0))
     before = cases_by_ref(athena)
     assert (before["12"].status, before["14"].status) == ("closed", "closed")
-    fake.convs[12] = kept  # restored from FreeScout's trash
+    fake.convs[12]["state"] = "published"  # restored from the trash
+    fake.convs[12]["createdAt"] = at(30 * 24 * 60)  # a month-old ticket ...
+    thread(fake, 12, "message", minutes_ago=60)
+    thread(fake, 12, "customer", minutes_ago=30)  # ... whose customer wrote half an hour ago
     fake.convs[14]["mailboxId"] = 1  # moved back
     found = bring(athena)
     assert sorted(found.brought) == ["12", "14"] and found.reopened == 2
@@ -514,6 +609,9 @@ def test_a_ticket_open_again_reopens_the_case_the_check_closed_and_nothing_goes_
         assert "closed_by_check" not in case.meta and brought_in_wait(case)
         assert notes(athena, case.id)[-1] == "Reopened by the helpdesk check: its ticket is open again in the helpdesk " \
             f"(it was closed here as {'deleted' if ref == '12' else 'moved'})."
+    # The customer has waited since their last message, not since the ticket was opened or since the first message.
+    assert abs((got["12"].waiting_since - parse_time(at(30))).total_seconds()) < 5
+    assert abs((got["14"].waiting_since - parse_time(at(90))).total_seconds()) < 5
     assert {a.case_id for a in audits(athena, "case.reopened_from_helpdesk")} == {got["12"].id, got["14"].id}
     assert posted(fake) == []
     assert found.mailboxes["freescout:1"]["with_case"] == 5
@@ -819,7 +917,7 @@ def test_closing_for_a_gone_ticket_sets_aside_holding_replies_and_the_draft_wait
             s.add(Draft(case_id=case_id, thread_key=f"{case_id}:{kind}", kind=kind, body="Hello", content_hash=kind))
         c = s.get(Case, case_id)
         c.meta = {**(c.meta or {}), "awaiting_approval": True}
-    del fake.convs[12]
+    fake.convs[12]["state"] = "deleted"
     asyncio.run(sync(athena, pace=0))
     with athena.db.session() as s:
         assert {d.status for d in s.scalars(select(Draft).where(Draft.case_id == case_id))} == {"superseded"}
@@ -903,3 +1001,287 @@ def test_after_the_bring_in_the_team_replies_and_the_customer_writes_again_it_is
     with athena.db.session() as s:
         assert s.scalars(select(Draft).where(Draft.kind == "ack")).all() == []  # no late ack for the old message
     assert posted(fake) == []
+
+
+# ----- second review --------------------------------------------------------------------------------------------------
+
+
+def team_started(fake, cid: int) -> None:
+    """A ticket the team opened, with no customer message: never one to bring in as it stands."""
+    fake.add(cid, 1, "We wrote to them first")
+    fake.convs[cid]["threads"] = [{"id": cid * 100 + 1, "type": "message", "state": "published", "createdAt": at(100),
+                                   "createdBy": {"id": 7, "type": "user", "firstName": "Sam"}, "body": "Hello"}]
+
+
+def passed_kept(athena) -> dict[str, Any]:
+    return athena.db.kv_get(helpdesk_sync.NS, "passed:freescout") or {}
+
+
+def waited_out(athena) -> None:
+    """Each remembered failure's wait goes by."""
+    kept = passed_kept(athena)
+    for part in ("seen", "unfinished"):
+        for entry in kept.get(part, {}).values():
+            if entry.get("next") is not None:
+                entry["next"] = 0
+    athena.db.kv_set(helpdesk_sync.NS, "passed:freescout", kept)
+
+
+def test_tickets_that_cant_be_brought_in_dont_use_up_the_cap_on_every_pass(tmp_path, monkeypatch, fake):
+    for cid in (11, 12, 13, 14):  # older real tickets
+        conversation(fake, cid, minutes_ago=300)
+    for cid in (51, 52, 53):  # newer, listed first, team-started
+        team_started(fake, cid)
+    athena = build(tmp_path, monkeypatch)
+    first = bring(athena, limit=3)
+    assert (first.brought, first.skipped, first.left) == ([], 3, 4)
+    second = bring(athena, limit=3)
+    assert (len(second.brought), second.passed, second.left) == (3, 3, 1)
+    third = bring(athena, limit=3)
+    assert len(third.brought) == 1
+    assert set(cases_by_ref(athena)) == {"11", "12", "13", "14"}
+    fake.calls.clear()
+    assert bring(athena, limit=3).passed == 3 and fake.reads() == []  # unchanged: not read again
+
+    thread(fake, 52, "customer", minutes_ago=5)  # the customer answers: FreeScout's updatedAt moves, so it is read again
+    again = bring(athena, limit=3)
+    assert again.brought == ["52"] and again.passed == 2
+
+
+def test_a_ticket_whose_read_failed_waits_longer_each_time(tmp_path, monkeypatch, fake):
+    conversation(fake, 11, minutes_ago=300)
+    athena = build(tmp_path, monkeypatch)
+    real = FakeFreeScout.__call__
+    answering(monkeypatch, {"11": (500, JSON, b"{}")})
+    assert bring(athena).errors == 1
+    first = passed_kept(athena)["seen"]["11"]
+    assert first["fails"] == 1 and first["next"] - time.time() > helpdesk_sync.FAIL_WAIT - 60
+    fake.calls.clear()
+    assert bring(athena).passed == 1 and fake.reads() == []  # not read again before its wait is over
+    waited_out(athena)
+    assert bring(athena).errors == 1
+    second = passed_kept(athena)["seen"]["11"]
+    assert second["fails"] == 2 and second["next"] - time.time() > 2 * helpdesk_sync.FAIL_WAIT - 60
+    waited_out(athena)
+    monkeypatch.setattr(FakeFreeScout, "__call__", real)  # FreeScout answers again
+    assert bring(athena).brought == ["11"] and "11" not in passed_kept(athena)["seen"]
+
+
+def test_a_remembered_ticket_is_forgotten_once_it_leaves_the_listing(tmp_path, monkeypatch, fake):
+    team_started(fake, 51)
+    team_started(fake, 52)
+    athena = build(tmp_path, monkeypatch)
+    bring(athena)
+    assert set(passed_kept(athena)["seen"]) == {"51", "52"}
+    set_status(fake, 51, "closed")
+    bring(athena)
+    assert set(passed_kept(athena)["seen"]) == {"52"}
+
+
+def test_the_listing_asks_for_published_tickets_and_drops_any_other(tmp_path, monkeypatch, fake):
+    desk(fake)
+    fake.convs[11]["state"] = "deleted"  # a FreeScout that lists the trash anyway
+    athena = build(tmp_path, monkeypatch)
+    found = bring(athena)
+    assert sorted(found.brought) == ["12", "14", "21"] and "11" not in fake.reads()
+    assert all(r.url.params["state"] == "published" for r in fake.listed())
+    assert found.mailboxes["freescout:1"]["open"] == 2
+
+
+def test_a_ticket_moved_to_a_mailbox_not_brought_in_between_the_listing_and_the_read_is_left_out(tmp_path, monkeypatch, fake):
+    conversation(fake, 11, minutes_ago=300)
+    athena = build(tmp_path, monkeypatch)
+    conn = athena.connectors.get("freescout")
+    real_read = type(conn).read_strictly
+
+    async def moved_meanwhile(self, ref: str):
+        fake.convs[int(ref)]["mailboxId"] = 3  # to Billing
+        return await real_read(self, ref)
+
+    monkeypatch.setattr(type(conn), "read_strictly", moved_meanwhile)
+    found = bring(athena)
+    assert (found.brought, found.skipped) == ([], 1) and count(athena, Case) == 0
+
+
+def test_the_daily_bring_in_says_when_another_holds_it_and_tries_again_later(tmp_path, monkeypatch, fake):
+    desk(fake)
+    athena = build(tmp_path, monkeypatch)
+    # A process that died ten minutes ago: its lease is not yet old enough to take over.
+    athena.db.kv_set(helpdesk_sync.NS, "bring_in_lease", {"by": "other-host:1", "at": time.time() - 600, "since": time.time() - 900})
+    last = asyncio.run(helpdesk_sync.daily(athena))
+    assert last["busy"].startswith("other-host:1 since") and last["brought_in"] == 0 and count(athena, Case) == 0
+    [busy] = audits(athena, "helpdesk.bring_in_busy")
+    assert busy.detail["held_by"] == last["busy"] and busy.detail["retry_in_minutes"] == helpdesk_sync.BUSY_RETRY // 60
+    assert athena.db.kv_get(helpdesk_sync.NS, "swept:freescout") is None  # the day's bring-in isn't marked done
+    assert not helpdesk_sync._bring_in_due(athena)  # not again at once
+
+    # Later: the dead process's lease has run out and the retry is due.
+    athena.db.kv_set(helpdesk_sync.NS, "bring_in_lease", {"by": "other-host:1", "at": time.time() - helpdesk_sync.LEASE - 1})
+    athena.db.kv_set(helpdesk_sync.NS, "bring_in_due", time.time() - 1)
+    athena.db.kv_set(helpdesk_sync.NS, "swept:freescout", {b: {"done": True, "tried": time.time()} for b in ("1", "2")})
+
+    async def go() -> str | None:
+        started = helpdesk_sync.tick(athena)
+        await helpdesk_sync._DAILY[str(athena.config.data_dir)]
+        return started
+
+    assert asyncio.run(go()) == "bringing in"
+    assert set(cases_by_ref(athena)) == {"11", "12", "14", "21"}
+    last = helpdesk_sync.last_run(athena)
+    assert "busy" not in last and last["brought_in"] == 4 and athena.db.kv_get(helpdesk_sync.NS, "bring_in_due") is None
+
+
+def test_the_bring_in_keeps_its_lease_and_stops_when_another_took_it_over(tmp_path, monkeypatch, fake):
+    desk(fake)
+    athena = build(tmp_path, monkeypatch)
+    conn = athena.connectors.get("freescout")
+    real_read = type(conn).read_strictly
+    seen: list[float] = []
+
+    async def read_and_age(self, ref: str):
+        lease = athena.db.kv_get(helpdesk_sync.NS, "bring_in_lease")
+        seen.append(float(lease["at"]))
+        athena.db.kv_set(helpdesk_sync.NS, "bring_in_lease", {**lease, "at": 0})  # as if long ago: the read renews it
+        return await real_read(self, ref)
+
+    monkeypatch.setattr(type(conn), "read_strictly", read_and_age)
+    assert len(bring(athena).brought) == 4 and len(seen) == 4 and all(seen)
+
+    for cid in (15, 16, 17):
+        conversation(fake, cid, minutes_ago=100)
+    taken: list[str] = []
+
+    async def taken_over(self, ref: str):
+        taken.append(ref)
+        athena.db.kv_set(helpdesk_sync.NS, "bring_in_lease", {"by": "other-host:2", "at": time.time(), "since": time.time()})
+        return await real_read(self, ref)
+
+    monkeypatch.setattr(type(conn), "read_strictly", taken_over)
+    found = bring(athena)
+    assert len(taken) == 1 and found.errors == 1  # stopped after the read it was in
+    assert athena.db.kv_get(helpdesk_sync.NS, "bring_in_lease")["by"] == "other-host:2"  # the other's lease is left alone
+
+
+def test_a_wait_that_began_after_the_bring_in_follows_a_pending_status_as_usual(tmp_path, monkeypatch, fake):
+    conversation(fake, 11, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    bring(athena)
+    thread(fake, 11, "message", minutes_ago=-1)  # the team answers after the bring-in
+    thread(fake, 11, "customer", minutes_ago=-2)  # and the customer writes again
+    poll(athena)
+    case = cases_by_ref(athena)["11"]
+    assert case.needs_attention and not brought_in_wait(case)
+    set_status(fake, 11, "pending")  # the team keeps it pending: pending means what it always does
+    asyncio.run(sync(athena, pace=0))
+    assert cases_by_ref(athena)["11"].status == "awaiting_customer"
+
+
+def test_a_ticket_whose_first_message_failed_is_finished_on_a_later_pass(tmp_path, monkeypatch, fake):
+    conversation(fake, 11, minutes_ago=300)
+    thread(fake, 11, "message", minutes_ago=200)  # the team answered: it waits on the customer
+    set_status(fake, 11, "pending")
+    athena = build(tmp_path, monkeypatch)
+    failing = [True]
+
+    async def once(ev):
+        if ev.event_type == "case.message.received" and failing[0]:
+            failing[0] = False
+            raise RuntimeError("the database is locked")
+        return None
+
+    athena.intake.interceptors.append(once)
+    first = bring(athena)
+    assert (first.brought, first.errors) == ([], 1)
+    mark = passed_kept(athena)["unfinished"]["11"]["mark"]
+    assert mark
+
+    with athena.db.session() as s:  # intake's own retry, a minute on, opens the case with the bring-in's mark
+        for e in s.scalars(select(Event).where(Event.processed_at.is_(None))):
+            e.created_at = now() - timedelta(minutes=2)
+    asyncio.run(athena.retry_unprocessed())
+    case = cases_by_ref(athena)["11"]
+    assert case.meta[BROUGHT_IN]["at"] == mark and case.status != "awaiting_customer"  # half built: no reply, no status
+
+    assert bring(athena).brought == []  # its wait isn't over yet
+    waited_out(athena)
+    second = bring(athena)
+    assert second.brought == ["11"] and passed_kept(athena)["unfinished"] == {}
+    case = cases_by_ref(athena)["11"]
+    assert (case.status, case.needs_attention, case.first_response_at is not None) == ("awaiting_customer", False, True)
+    [done] = audits(athena, "case.brought_in")
+    assert done.case_id == case.id and done.detail["finished"] is True
+    assert posted(fake) == []
+
+
+def test_thirty_tickets_brought_in_raise_no_alert_for_each_one(tmp_path, monkeypatch, fake):
+    from athena import owner_sla
+
+    for cid in range(101, 131):
+        conversation(fake, cid, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    assert len(bring(athena).brought) == 30
+    conversation(fake, 200, minutes_ago=20)  # a new ticket the poll takes in: the only one to warn about
+    poll(athena)
+    new = cases_by_ref(athena)["200"].id
+    sent: list[tuple[str | None, str]] = []
+
+    async def notify_team(text: str, **kw: Any) -> None:
+        sent.append((kw.get("kind"), text))
+
+    athena.dispatcher.notify_team = notify_team  # type: ignore[method-assign]
+    later = now() + timedelta(hours=athena.config.policy.stall_hours + 3)
+    asyncio.run(athena.supervisor.tick(later))  # owner_sla off: the first-response alert and the stall alert
+    alerts = [t for k, t in sent if k in ("sla_risk", "stalled")]
+    assert alerts and all(new in t for t in alerts)
+
+    athena.config.features["owner_sla"] = True
+    clocked: list[str] = []
+    real_clock = owner_sla.clock
+
+    def clock(athena_, case, *a: Any, **kw: Any):
+        clocked.append(case.id)
+        return real_clock(athena_, case, *a, **kw)
+
+    monkeypatch.setattr(owner_sla, "clock", clock)
+    sent.clear()
+    asyncio.run(owner_sla.tick(athena, later))
+    assert clocked == [new]  # no nudge, digest line or late reply for the thirty
+    assert all(new in t for _, t in sent)
+
+
+def test_stale_cases_past_the_cap_are_checked_in_turn(tmp_path, monkeypatch, fake):
+    athena = many(tmp_path, monkeypatch, fake, 210)
+    stale = [str(cid) for cid in range(101, 111)]
+    got = cases_by_ref(athena)
+    with athena.db.session() as s:
+        for ref in stale:
+            s.get(Case, got[ref].id).last_activity_at = now() - timedelta(days=40)
+    for ref in stale[:5]:
+        set_status(fake, int(ref), "closed")
+    for ref in stale[5:]:
+        del fake.convs[int(ref)]
+
+    fake.calls.clear()
+    first = asyncio.run(sync(athena, pace=0, limit=200))
+    assert first.checked == 200 and not set(stale) & set(fake.reads())  # the 200 most active, as before
+    second = asyncio.run(sync(athena, pace=0, limit=200))  # then the ones not yet checked, first
+    assert (second.closed, second.not_found) == (5, 5)
+    a_day_later(athena)
+    third = asyncio.run(sync(athena, pace=0, limit=200))  # then the ones checked longest ago
+    assert third.closed == 5
+    assert {cases_by_ref(athena)[ref].status for ref in stale} == {"closed"}
+
+
+def test_with_the_flag_off_the_cap_checks_the_most_active_cases_as_before(tmp_path, monkeypatch, fake):
+    athena = many(tmp_path, monkeypatch, fake, 210)
+    athena.config.features["helpdesk_open_tickets"] = False
+    got = cases_by_ref(athena)
+    stale = [str(cid) for cid in range(101, 111)]
+    with athena.db.session() as s:
+        for ref in stale:
+            s.get(Case, got[ref].id).last_activity_at = now() - timedelta(days=40)
+    for _ in range(3):
+        fake.calls.clear()
+        asyncio.run(sync(athena, pace=0, limit=200))
+        assert not set(stale) & set(fake.reads())
+    assert athena.db.kv_get(helpdesk_sync.NS, "checked:freescout") is None

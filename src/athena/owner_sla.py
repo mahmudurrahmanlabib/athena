@@ -399,6 +399,10 @@ async def tick(athena: Athena, at: datetime | None = None) -> dict[str, int] | N
     for case in cases:
         if "sla_nudges" in off.get(case.product_id or "", ()):
             continue
+        if brought_in_wait(case):
+            # Brought in from the helpdesk while already waiting (issue #180): on the queue for whoever takes it, but
+            # no nudge, digest line or late reply for each one; a first bring-in would send dozens at once.
+            continue
         c = clock(athena, case, at, products.get(case.product_id or ""))
         if c is not None:
             clocks[case.id] = c

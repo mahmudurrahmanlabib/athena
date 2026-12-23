@@ -686,9 +686,13 @@ class Intake:
             if p.get("number") not in (None, "") and case.external_number != str(p["number"]):
                 case.external_number = changes["number"] = str(p["number"])[:40]
             target = status_after(case.status, status)
-            if target == "awaiting_customer" and p.get("waiting_since") and isinstance((case.meta or {}).get(BROUGHT_IN), dict):
-                # A ticket brought in (issue #180) that the helpdesk keeps as pending while the customer waits: the
-                # customer spoke last, so the team owes the answer, as the bring-in decided.
+            mark = (case.meta or {}).get(BROUGHT_IN)
+            waits = parse_time(p.get("waiting_since"))
+            if target == "awaiting_customer" and waits is not None and isinstance(mark, dict) \
+                    and (parse_time(mark.get("at")) is None or waits <= parse_time(mark.get("at"))):
+                # A ticket brought in (issue #180) that the helpdesk keeps as pending while the customer still waits
+                # from before: the customer spoke last, so the team owes the answer, as the bring-in decided. A wait
+                # that began after the bring-in is an ordinary one: pending means what it always does.
                 target = None
             if target == "closed":
                 # The helpdesk is the record, and a person closed it there (closing.py: a helpdesk close is a person's).

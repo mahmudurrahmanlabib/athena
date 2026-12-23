@@ -708,6 +708,13 @@ class FreeScout(Connector):
         turns = [t for t in rest_turns(conv, holding_ids(self.ctx.db, self.name, str(conv["id"]))) if t.who in ("customer", "team")]
         return bool(turns) and turns[-1].who == "customer"
 
+    def customer_waits_since(self, conv: dict[str, Any]) -> datetime | None:
+        """When the customer's current wait began, read from the threads as a poll reads it: their first message after
+        the team's last reply. None when the customer isn't waiting or that message has no time."""
+        from ..helpdesk import parse_time
+
+        return parse_time(waiting_since(rest_turns(conv, holding_ids(self.ctx.db, self.name, str(conv["id"])))))
+
     @staticmethod
     def merged(conv: dict[str, Any]) -> bool:
         """Merged into another conversation (as live_state reads it)."""
@@ -719,8 +726,10 @@ class FreeScout(Connector):
         Closed ones are never asked for. `complete` is False when the listing stopped at `pages`."""
         rows: list[dict[str, Any]] = []
         pages = pages or self.OPEN_PAGES
-        params = {"mailboxId": mailbox, "status": "active,pending", "sortField": "updatedAt", "sortOrder": "desc",
-                  "pageSize": PAGE_SIZE}
+        # state=published: a ticket deleted to the trash keeps its status and changes its state. Rows in any other state
+        # are dropped as well, should FreeScout ignore the filter.
+        params = {"mailboxId": mailbox, "status": "active,pending", "state": "published", "sortField": "updatedAt",
+                  "sortOrder": "desc", "pageSize": PAGE_SIZE}
         for page in range(1, pages + 1):
             if page > 1:
                 await self.pace()
@@ -729,8 +738,9 @@ class FreeScout(Connector):
             data = r.json() or {}
             convs = (data.get("_embedded") or {}).get("conversations", [])
             rows += [{"id": str(c["id"]), "number": c.get("number"), "status": c.get("status"),
-                      "mailboxId": str(c.get("mailboxId") or mailbox)}
-                     for c in convs if str(c.get("status") or "").lower() in ("active", "pending")]
+                      "mailboxId": str(c.get("mailboxId") or mailbox), "updatedAt": c.get("updatedAt")}
+                     for c in convs if str(c.get("status") or "").lower() in ("active", "pending")
+                     and str(c.get("state") or "published").lower() == "published"]
             total = int((data.get("page") or {}).get("totalPages") or 0)
             if len(convs) < PAGE_SIZE or (total and page >= total):
                 return rows, True

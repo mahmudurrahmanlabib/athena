@@ -408,8 +408,10 @@ def cmd_sync_helpdesk(args: argparse.Namespace) -> None:
         print(f"{verb} {result.changed} of {result.checked} cases"
               + (f"; {result.gone} no longer in the helpdesk" if result.gone else "")
               + (f"; {result.closed} {'would be ' if args.dry_run else ''}closed" if result.closed else "")
-              + (f"; {result.held} closes held for a later pass (see the audit log, or use --no-close-limit)"
-                 if result.held else "")
+              + (f"; {result.not_found} not found, closed only if still gone on a pass a day later"
+                 if result.not_found else "")
+              + (f"; {result.held} closes held for a later pass (see the audit log"
+                 + (")" if args.no_close_limit else ", or use --no-close-limit)") if result.held else "")
               + (f"; {result.errors} couldn't be read" if result.errors else "") + ".")
 
     asyncio.run(go())
