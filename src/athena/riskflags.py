@@ -21,7 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from .db import AuditEvent, Case, Customer, Message, now
 from .db_flags import CaseFlag
 from .events import OPEN_STATUSES
-from .helpdesk import brought_in_at, brought_in_quiet
+from .helpdesk import brought_in_quiet, stored_before
 from .owner_sla import send_private
 from .ownership import owner_now
 from .policy import Level
@@ -220,9 +220,9 @@ class RiskFlags:
                 .order_by(Message.created_at, Message.id).limit(500)).all()
         raised = 0
         for m, case in rows:
-            brought = brought_in_at(case)
-            # A message from before Athena brought the ticket in (issue #180) is old news: no refund, legal or VIP flag for it.
-            old = brought is not None and m.created_at <= brought
+            # A message the bring-in had read in (issue #180) is old news: no refund, legal or VIP flag for it. Decided by
+            # the helpdesk's times, as the quiet is (helpdesk.note_wrote_after), never by when Athena brought it in.
+            old = stored_before(case, m.created_at)
             for signal, snippets in ({} if old else detect(m.body)).items():
                 type = SIGNAL_FLAGS[signal]
                 reason = {"refund": "The customer mentions a refund, chargeback or cancellation.",

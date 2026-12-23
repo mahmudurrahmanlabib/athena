@@ -1786,7 +1786,7 @@ def test_intakes_retry_of_a_message_the_bring_in_read_never_reopens_a_case_a_per
         case = s.get(Case, case_id)
         assert case.status == "closed"
     assert inbound(athena, case_id) == 2  # the message is kept
-    [kept] = audits(athena, "case.message_kept_closed")
+    [kept] = audits(athena, "case.message_kept")
     assert kept.case_id == case_id and kept.detail["status"] == "closed"
     assert audits(athena, "case.reopened") == []
 
@@ -1905,3 +1905,77 @@ def test_the_held_list_is_kept_when_the_notice_fails(tmp_path, monkeypatch, fake
     monkeypatch.setattr(athena.dispatcher, "notify_team", real)
     assert asyncio.run(athena.dispatcher.notify_brought_in_drafts()) == 1
     assert "1 brought-in ticket has a draft" in ch.notices[-1][0]
+
+
+# ----- helpdesk time against the mark's newest (round 5) ----------------------------------------------------------------
+
+
+def test_a_new_message_the_finishing_pass_failed_to_store_reopens_a_case_a_person_closed_when_intake_retries_it(
+        tmp_path, monkeypatch, fake):
+    from athena import closing
+
+    athena, case_id = half_built(tmp_path, monkeypatch, fake)
+    new = thread(fake, 11, "customer", minutes_ago=-1)  # the customer writes again; the finishing pass reads it first
+
+    async def new_fails(ev):
+        if ev.event_type == "case.message.received" and ev.payload.get("external_message_id") == str(new):
+            raise RuntimeError("the database is locked")
+        return None
+
+    athena.intake.interceptors[:] = [new_fails]
+    waited_out(athena)
+    bring(athena)
+    assert inbound(athena, case_id) == 2
+    with athena.db.session() as s:  # a person closes the case before intake's retry stores the new message
+        closing.close(s.get(Case, case_id), actor="helpdesk:test", identity=None)
+    athena.intake.interceptors[:] = []
+    retried(athena)
+    case = cases_by_ref(athena)["11"]
+    assert inbound(athena, case_id) == 3 and case.status not in ("closed", "resolved") and case.needs_attention
+    assert audits(athena, "case.message_kept") == [] and len(audits(athena, "case.reopened")) == 1
+
+
+@pytest.mark.parametrize("skew", ["behind", "ahead"])
+def test_risk_flags_tell_old_from_new_by_the_helpdesks_own_times(tmp_path, monkeypatch, fake, skew):
+    from athena.connectors.freescout import CLOCK_SKEW
+    from athena.db_flags import CaseFlag
+
+    ahead = CLOCK_SKEW.total_seconds() / 60 if skew == "ahead" else -1.5  # FreeScout's clock two minutes ahead, or 1.5 behind
+    conversation(fake, 11, minutes_ago=-ahead if skew == "ahead" else 300)  # ahead: written just now, stored as now
+    fake.convs[11]["threads"][0]["body"] = "I want a refund and I will talk to my lawyer"
+    athena = build(tmp_path, monkeypatch)
+    bring(athena)
+    asyncio.run(athena.riskflags._scan_messages(now()))
+    assert count(athena, CaseFlag) == 0  # the message read in is old news
+    thread(fake, 11, "customer", minutes_ago=-ahead - 0.5)  # half a minute later by FreeScout's clock, the customer writes again
+    fake.convs[11]["threads"][-1]["body"] = "Still nothing. I want a refund, or my lawyer will hear about it."
+    poll(athena)
+    asyncio.run(athena.riskflags._scan_messages(now()))
+    with athena.db.session() as s:
+        assert sorted(f.type for f in s.scalars(select(CaseFlag))) == ["legal", "refund"]
+
+
+def test_intakes_retry_of_an_old_message_leaves_a_case_waiting_on_the_customer_as_it_is(tmp_path, monkeypatch, fake):
+    conversation(fake, 11, minutes_ago=300)
+    thread(fake, 11, "customer", minutes_ago=250)
+    thread(fake, 11, "message", minutes_ago=200)  # the team answered last: the case waits on the customer
+    athena = build(tmp_path, monkeypatch, ack=False)
+    seen = [0]
+
+    async def second_fails(ev):
+        if ev.event_type == "case.message.received":
+            seen[0] += 1
+            if seen[0] == 2:
+                raise RuntimeError("the database is locked")
+        return None
+
+    athena.intake.interceptors.append(second_fails)
+    bring(athena)
+    case = cases_by_ref(athena)["11"]
+    assert case.status == "awaiting_customer" and inbound(athena, case.id) == 1
+    retried(athena)
+    case = cases_by_ref(athena)["11"]
+    assert case.status == "awaiting_customer" and not case.needs_attention and case.waiting_since is None
+    assert inbound(athena, case.id) == 2
+    [kept] = audits(athena, "case.message_kept")
+    assert kept.detail["status"] == "awaiting_customer"

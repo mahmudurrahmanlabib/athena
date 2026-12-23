@@ -1119,3 +1119,56 @@ def test_permissions_are_worked_out_as_discord_does():
     deny_all["permission_overwrites"].append({"id": "9", "allow": str(dc.VIEW_CHANNEL), "deny": "0"})
     assert dc.permissions_in(GUILD, ME, ["9"], roles, deny_all) & dc.VIEW_CHANNEL
     assert dc.permissions_in(GUILD, ME, [], [{"id": GUILD, "permissions": "8"}], deny_all) == ~0
+
+
+# ----- tickets brought in from the helpdesk (issue #180) ----------------------------------------------------------
+
+
+def approval_cards(fake: FakeDiscord) -> list[dict[str, Any]]:
+    return [x for msgs in fake.messages.values() for x in msgs if x.get("components") and "Approval needed" in x["content"]]
+
+
+async def brought_in(athena: Athena, body: str) -> str:
+    """A case for a ticket brought in from the helpdesk while its customer was already waiting."""
+    from athena.db import now
+    from athena.helpdesk import BROUGHT_IN
+
+    case_id = (await athena.ingest(message_event(body=body))).case_id
+    with athena.db.session() as s:
+        case = s.get(Case, case_id)
+        case.meta = {**(case.meta or {}), BROUGHT_IN: {"at": now().isoformat()}}
+    return case_id
+
+
+async def test_a_brought_in_tickets_background_draft_gets_no_card_on_discord_and_the_days_notice_reaches_the_team(tmp_path):
+    from athena.dispatch import BROUGHT_IN_NS
+
+    athena, bot, fake = build(tmp_path)
+    quiet = await brought_in(athena, "Backups fail")
+    await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body="Hi, backups work again.", case_id=quiet),
+                                   background=True)
+    assert approval_cards(fake) == []  # no card for it, in the team channel or a thread
+    polled = (await athena.ingest(message_event(body="Export fails", thread="t2", key="m2"))).case_id
+    await drafted(athena, polled)
+    assert len(approval_cards(fake)) == 1  # an ordinary ticket's draft keeps its card
+
+    held = athena.db.kv_get(BROUGHT_IN_NS, "held")
+    athena.db.kv_set(BROUGHT_IN_NS, "held", {**held, "first": 0, "last": 0})  # the held drafts have settled
+    assert await athena.dispatcher.notify_brought_in_drafts() == 1
+    assert [x for x in fake.sent(TEAM) if "1 brought-in ticket has a draft waiting for approval" in x]
+
+
+async def test_a_brought_in_tickets_background_draft_is_no_direct_message_nudge(tmp_path):
+    from datetime import timedelta
+
+    from athena.db import TeamMember, now
+
+    athena, bot, fake = build(tmp_path)
+    quiet = await brought_in(athena, "Backups fail")
+    held = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body="Hi", case_id=quiet), background=True)
+    polled = (await athena.ingest(message_event(body="Export fails", thread="t2", key="m2"))).case_id
+    ordinary = await drafted(athena, polled)
+    member = TeamMember(surface="discord", chat_user_id=LEAD, principal_id="lead", opted_in_at=now() - timedelta(days=1),
+                        timezone="UTC", work_days=[0, 1, 2, 3, 4, 5, 6], work_start="00:00", work_end="23:59")
+    nudged = {k for k, _, _ in athena.team.nudges(member, athena.identity.get("lead"), now())}
+    assert f"approval:{ordinary.id}" in nudged and f"approval:{held.id}" not in nudged

@@ -692,6 +692,8 @@ class TeamDesk:
                 Case.first_response_at.is_(None), Case.created_at <= at - timedelta(minutes=self.config.policy.first_response_minutes / 2),
                 mine))))
         for d in drafts:
+            if self.athena.dispatcher.card_held(d):
+                continue  # issue #180: a brought-in ticket's draft gets no card anywhere; the day's one notice counts it
             described = self.athena.dispatcher.describe(d)
             out.append((f"approval:{d.id}", ChatBot.headline(described), described))
         if self.config.feature("owner_sla"):

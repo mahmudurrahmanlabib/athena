@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from . import closing, jev_supervisor
 from .db import Case, Customer, Database, DevIssue, Draft, Event, Incident, IncidentResource, Message, Product, ScheduledJob, new_id, now
 from .followups import note_inbound
-from .helpdesk import BROUGHT_IN, display_name, note_wrote_after, parse_time, person_for, status_after
+from .helpdesk import BROUGHT_IN, display_name, note_wrote_after, parse_time, person_for, read_in_before, status_after
 from .products import ProductStore, product_for_repo
 from .redact import forget_known, redact
 
@@ -232,7 +232,7 @@ class Intake:
         # The message's own id at the source, or this event's: a second run of the same event finds it recorded.
         message_key = str(p.get("external_message_id") or "").strip() or ev.event_id
         reopened = False
-        kept_closed: str | None = None  # issue #180: the status a closed case keeps when the bring-in reads a message in
+        kept_closed: str | None = None  # issue #180: the status a case keeps for a message the bring-in had read
         held: tuple[str, str] | None = None  # (the address it came from, the one replies still go to)
         with self.db.session() as s:
             case = s.get(Case, ev.case_id) if ev.case_id else None
@@ -283,10 +283,11 @@ class Intake:
                 s.add(case)
                 s.flush()
             else:
-                if case.status in ("resolved", "closed") and p.get("bring_in"):
-                    # Issue #180: the bring-in reads old messages (its first pass, an intake retry of one, or the pass
-                    # that finishes the case); none of them is the customer writing again. A case a person closed or
-                    # resolved meanwhile keeps its status: the message is kept, and nothing else changes.
+                if case.status in ("resolved", "closed", "awaiting_customer") and read_in_before(case, parse_time(p.get("at"))):
+                    # Issue #180: a message the helpdesk dates no later than the newest one the bring-in read in (an
+                    # intake retry of one, or a pass that finishes the case) is not the customer writing again. A case
+                    # a person closed or resolved meanwhile, or one waiting on the customer, keeps its status: the
+                    # message is kept, and nothing else changes. A newer one reopens it as any customer message does.
                     kept_closed = case.status
                 elif case.status in ("resolved", "closed"):
                     case.status, case.resolved_at, case.closed_at = "investigating", None, None
@@ -349,8 +350,8 @@ class Intake:
                         s.add(ScheduledJob(kind=jev_supervisor.JUDGE_REPLY, case_id=case_id, due_at=now(), payload={},
                                            dedupe_key=f"{case_id}:{jev_supervisor.JUDGE_REPLY}:{ev.event_id}"))
         if kept_closed is not None:
-            self.db.audit(self.org_id, ev.source, "case.message_kept_closed", case_id, event_id=ev.event_id, status=kept_closed,
-                          why="read in by the bring-in, not the customer writing again")
+            self.db.audit(self.org_id, ev.source, "case.message_kept", case_id, event_id=ev.event_id, status=kept_closed,
+                          why="read in by the bring-in before, not the customer writing again")
             return IngestResult(event_id=ev.event_id, case_id=case_id)
         self.db.audit(self.org_id, ev.source, "case.reopened" if reopened else ("case.created" if created else "case.message"), case_id, event_id=ev.event_id)
         if held is not None:

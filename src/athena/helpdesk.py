@@ -146,6 +146,30 @@ def brought_in_at(case: Any) -> datetime | None:
     return parse_time(mark.get("at")) if isinstance(mark, dict) else None
 
 
+def read_in_before(case: Any, said: datetime | None) -> bool:
+    """Whether a customer message on a brought-in case is one the bring-in had already read (issue #180): the helpdesk
+    dates it no later than the newest message the bring-in read in. Helpdesk time against helpdesk time, never Athena's
+    clock. With no mark, no `newest` or no time, the message counts as new: it reopens and alerts as any other."""
+    mark = (getattr(case, "meta", None) or {}).get(BROUGHT_IN)
+    newest = parse_time(mark.get(NEWEST_READ)) if isinstance(mark, dict) else None
+    return newest is not None and said is not None and said <= newest
+
+
+def stored_before(case: Any, stored: datetime) -> bool:
+    """read_in_before for a message already stored, by its stored time (risk flags). That time is the helpdesk's, or
+    Athena's clock when the helpdesk's ran ahead of it, so an old message's is never later than `newest`. A new message
+    whose time was cut back that way is still caught: the first one set `wrote_after` (note_wrote_after, which had the
+    helpdesk's time), and no new message is stored earlier than that."""
+    mark = (getattr(case, "meta", None) or {}).get(BROUGHT_IN)
+    if not isinstance(mark, dict):
+        return False
+    wrote = parse_time(mark.get(WROTE_AFTER))
+    if wrote is not None and stored >= wrote:
+        return False
+    newest = parse_time(mark.get(NEWEST_READ)) or parse_time(mark.get("at"))  # a mark from before NEWEST_READ: its own time
+    return newest is not None and stored <= newest
+
+
 CLOSED_BY_CHECK = "closed_by_check"  # case.meta: {"reason", "why", "at"}, closed by the daily helpdesk check (issue #180)
 NOBODY_TO_ASK = ("spam", "deleted", "moved", "merged")  # such a close invites no review: the ticket isn't one to rate
 
