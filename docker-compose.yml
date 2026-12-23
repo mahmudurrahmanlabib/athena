@@ -5,6 +5,7 @@
 #   https         Caddy in front, with automatic HTTPS for ATHENA_DOMAIN
 #   n8n           n8n workflows                      (or connect your own: Settings → Services)
 #   uptime-kuma   Uptime Kuma monitors               (or connect your own: Settings → Services)
+#   browser       a web browser for Athena (deploy/browser; switch it on in Settings → Services → Browser)
 #   freescout-mcp ma-04/freescout-mcp for people's own FreeScout (or run your own: Settings → Connections → FreeScout)
 services:
   athena:
@@ -21,6 +22,7 @@ services:
       - athena-data:/data
     ports:
       - "127.0.0.1:8088:8088"
+    networks: [default, browser]
     # Open files. Docker's default (1024) is one slow leak away from a backend that is "Up" and answers nothing
     # (issue 50); this leaves room to notice one first.
     ulimits:
@@ -75,6 +77,7 @@ services:
       - webui-work:/work
     ports:
       - "${WEBUI_BIND:-127.0.0.1}:3000:3000"
+    networks: [default, browser]      # chats run `athena acp` here, which calls the browser too
     depends_on: [athena]
 
   caddy:
@@ -121,6 +124,29 @@ services:
     ports:
       - "127.0.0.1:3001:3001"          # its webhook to Athena: http://athena:8088/webhooks/monitoring
 
+  browser:
+    # Chromium for Athena's browser tools (docs/DEPLOYMENT.md, "The browser"). Nothing is published: only `athena` and
+    # `webui` share its network, and every call needs BROWSER_SERVICE_TOKEN. It never gets .env: a page that broke out
+    # of Chromium would find no other secret here, and no database or companion on its network.
+    build: ./deploy/browser
+    image: athena-browser:local
+    profiles: [browser]
+    restart: unless-stopped
+    environment:
+      BROWSER_SERVICE_TOKEN: ${BROWSER_SERVICE_TOKEN:-}   # openssl rand -hex 32; the service won't start without it
+      BROWSER_SANDBOX: ${BROWSER_SANDBOX:-1}              # leave on: 0 runs Chromium without its own sandbox
+    expose: ["8090"]
+    networks: [browser]
+    init: true
+    read_only: true
+    tmpfs: ["/tmp:size=768m,mode=1777"]
+    mem_limit: 2g
+    pids_limit: 512
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp:./deploy/browser/seccomp.json             # Docker's own rules, plus what Chromium's sandbox needs
+
   freescout-mcp:
     # People's own FreeScout (docs/DEPLOYMENT.md, docs/CONNECTORS.md): https://github.com/ma-04/freescout-mcp in HTTP
     # mode, built from GitHub at a pinned commit. One server for the team; each person's FreeScout sign-in travels in
@@ -137,13 +163,16 @@ services:
       MCP_HOST: 0.0.0.0                            # inside the container only: nothing is published
       MCP_PORT: "8787"
       MCP_ALLOW_PUBLIC_BIND: "1"                   # needed for 0.0.0.0; the compose network is the only way in
-      # FREESCOUT_REPLY_ENABLED stays unset, so freescout-mcp has no tool that emails a customer. Customer replies go out
+      # FREESCOUT_REPLY_ENABLED stays unset here, so this server has no tool that emails a customer. Customer replies go out
       # only after an approval in Athena, through the Admin's `freescout` API connector.
     expose: ["8787"]
     read_only: true
     tmpfs: [/tmp]
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
+
+networks:
+  browser:   # apart from the rest, so the browser can't even look up the database or the companions
 
 volumes:
   athena-data:

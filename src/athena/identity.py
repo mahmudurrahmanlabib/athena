@@ -34,7 +34,7 @@ MANAGE_ROLES = RolesWith("people")  # may change People (and, by default, Settin
 SEE_ALL_ROLES = RolesWith("see_all")  # see every product and case, and the Admin pages
 READ_ONLY_ROLES = RolesWith("change", holding=False)  # see, never change
 READ_ONLY_WORDS = "Viewers can look but not change anything"
-CHAT_SURFACES = ("slack", "mattermost", "telegram")
+CHAT_SURFACES = ("slack", "mattermost", "telegram", "discord")
 
 
 def normalize_role(role: str | None, default: str = "engineer") -> str:
@@ -77,19 +77,31 @@ class Principal:
     slack_user_id: str | None = None
     mattermost_user_id: str | None = None
     telegram_id: int | None = None
+    discord_user_id: str | None = None
 
     def __post_init__(self) -> None:
         if self.role not in ROLES:  # an old role name (athena.yaml, a row not migrated yet) is read as its new role
             object.__setattr__(self, "role", normalize_role(self.role))
 
     def chat_id(self, surface: str) -> str | None:
-        """Their user id on a chat surface (slack, mattermost, telegram), as a string."""
+        """Their user id on a chat surface (slack, mattermost, telegram, discord), as a string."""
         value = self.telegram_id if surface == "telegram" else getattr(self, f"{surface}_user_id", None)
         return str(value) if value else None
 
     @property
     def display_name(self) -> str:
         return self.name or self.id
+
+
+class Operator(str):
+    """Whoever runs the install, acting without an account: the command line, first-run setup and athena.yaml. They may do
+    what an Admin may. A kind of name, not a name: an account called "cli", or one that was deleted, is never the operator."""
+
+
+CLI = Operator("cli")
+SETUP = Operator("setup")
+ATHENA_YAML = Operator("athena.yaml")
+GONE_WORDS = "your account was removed or turned off: ask an Admin"
 
 
 @runtime_checkable
@@ -103,11 +115,26 @@ class IdentityProvider(Protocol):
     def all(self) -> list[Principal]: ...
 
 
+def actor_role(identity: IdentityProvider, by: str | None) -> str | None:
+    """The role someone acts with right now: "admin" for the operator, their live account's role, None for an account that
+    was deleted or turned off. Ask at the moment of the change: a page checks who is asking when a request starts, and the
+    account may be gone by the time its form has arrived."""
+    if isinstance(by, Operator):
+        return "admin"
+    who = identity.get(by)
+    return normalize_role(who.role) if who is not None else None
+
+
+def is_admin(identity: IdentityProvider, by: str | None) -> bool:
+    """Whether a change by `by` may do what only an Admin does. The one answer everywhere."""
+    return actor_role(identity, by) == "admin"
+
+
 def principal_from_reviewer(r: Reviewer) -> Principal:
     role = normalize_role(r.role) if r.role else ("lead" if r.max_level >= 4 else "engineer")
     return Principal(id=r.id, name=r.name, email=r.email, role=role, max_level=r.max_level,
                      slack_user_id=r.slack_user_id or None, mattermost_user_id=r.mattermost_user_id or None,
-                     telegram_id=r.telegram_id or None)
+                     telegram_id=r.telegram_id or None, discord_user_id=r.discord_user_id or None)
 
 
 class ConfigIdentityProvider:

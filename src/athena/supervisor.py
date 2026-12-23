@@ -18,7 +18,9 @@ from . import jev_supervisor as judged
 from .autosend import AutoSender
 from .db import Case, Customer, Database, DevIssue, Draft, Message, Outbound, ScheduledJob, now
 from .events import OPEN_STATUSES
+from .evidence import as_list
 from .helpdesk import brought_in_quiet
+from .investigations import evidence_text
 from .policy import Level
 
 if TYPE_CHECKING:
@@ -69,7 +71,7 @@ class Supervisor:
 
     def resolve(self, case_id: str, *, root_cause: str, resolution: str, evidence: list[str], actor: str) -> Case:
         """Resolution needs evidence. Confidence alone is not proof."""
-        if not evidence or not any(str(e).strip() for e in evidence):
+        if not evidence or not any(evidence_text(e).strip() for e in as_list(evidence)):
             raise ValueError("resolution requires verification evidence (health check, customer confirmation, deployed fix, ...)")
         with self.db.session() as s:
             case = s.get(Case, case_id)

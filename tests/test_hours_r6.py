@@ -19,6 +19,7 @@ from athena.agent_setup import sync_team_member, week_summary
 from athena.config import FEATURES
 from athena.db import TeamMember, now
 from athena.db_accounts import User
+from athena.identity import CLI
 from athena.profile import Profile, ProfileError, clean_schedule, days_label, get_profile, update_profile
 from athena.runtime import Athena
 from athena.team import TeamDesk, day_ranges, on_shift
@@ -50,7 +51,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
     a = Athena(make_config(tmp_path, products=["Klasio"], features=features), client=FakeClient([]))
     a.accounts.hasher = FAST  # type: ignore[union-attr]
     for email, role, name in (("ada@example.com", "admin", "Ada Admin"), ("sam@example.com", "engineer", "Sam Rivera")):
-        user, temp = a.accounts.create(email=email, role=role, name=name, by="test")  # type: ignore[union-attr]
+        user, temp = a.accounts.create(email=email, role=role, name=name, by=CLI)  # type: ignore[union-attr]
         a.accounts.change_password(user.id, temp, PW)  # type: ignore[union-attr]
     return a
 

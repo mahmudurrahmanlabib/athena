@@ -98,7 +98,7 @@
       {% endfor %}
     </ul>
     {% if not yaml_ack %}
-    <label class="toggle ack-toggle"><input type="checkbox" role="switch" name="auto_acknowledge" value="on" form="wizard-form"{% if auto_ack %} checked{% endif %}><span class="toggle-track" aria-hidden="true"></span><span class="toggle-text"><span>Acknowledge new cases</span><small>A templated “we've received your request” as soon as a case comes in (L2).</small></span></label>
+    <label class="toggle ack-toggle"><input type="checkbox" role="switch" name="auto_acknowledge" value="on" form="wizard-form"{% if auto_ack %} checked{% endif %}><span class="toggle-track" aria-hidden="true"></span><span class="toggle-text"><span>Acknowledge new cases</span><small>A templated “we've received your request” as soon as a case comes in (L2). Off unless you turn it on: nobody reads it before the customer does.</small></span></label>
     {% endif %}
     <p class="muted mb-0">Approving a draft binds to its exact revision. Edit it afterwards and it needs approving again. Every send happens once, even if someone double-clicks.</p>
   </aside>

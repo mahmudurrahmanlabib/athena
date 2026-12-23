@@ -9,7 +9,7 @@
 #                        127.0.0.1 and you reach it through an SSH tunnel.
 #   --admin-email EMAIL  create the first Admin and print their temporary password
 #   --sqlite             SQLite instead of PostgreSQL
-#   --with LIST          companions to bundle, comma-separated: n8n,uptime-kuma (default: none)
+#   --with LIST          companions to bundle, comma-separated: n8n,uptime-kuma,browser (default: none)
 #   --build-webui        build the chat app from ./webui instead of pulling ghcr.io/mahmudurrahmanlabib/athena-webui
 #   --webui-src PATH     build it from another AgentWebUI checkout (implies --build-webui)
 #   --no-start           write the files only
@@ -57,7 +57,7 @@ docker info >/dev/null 2>&1 || die "can't talk to Docker: is it running, and are
 # ----- choices ------------------------------------------------------------------------------------
 [ -n "$DOMAIN" ] || ask DOMAIN "Public domain for HTTPS (empty: local only, reach it by SSH tunnel)" ""
 [ -n "$ADMIN_EMAIL" ] || ask ADMIN_EMAIL "Email of the first Admin (empty: create one later)" ""
-[ -n "$WITH" ] || ask WITH "Bundle companions (n8n,uptime-kuma, or empty)" ""
+[ -n "$WITH" ] || ask WITH "Bundle companions (n8n,uptime-kuma,browser, or empty)" ""
 
 PROFILES="core"
 [ "$DB" = postgres ] && PROFILES="$PROFILES,postgres"
@@ -66,9 +66,9 @@ IFS=',' read -r -a extras <<< "$WITH"
 for e in ${extras[@]+"${extras[@]}"}; do
   e="$(echo "$e" | tr -d ' ')"
   case "$e" in
-    n8n|uptime-kuma) PROFILES="$PROFILES,$e" ;;
+    n8n|uptime-kuma|browser) PROFILES="$PROFILES,$e" ;;
     "") ;;
-    *) die "unknown companion '$e' (n8n or uptime-kuma)" ;;
+    *) die "unknown companion '$e' (n8n, uptime-kuma or browser)" ;;
   esac
 done
 PUBLIC_URL="http://127.0.0.1:3000"
@@ -94,6 +94,7 @@ else
       echo "ATHENA_DATABASE_URL=postgresql+psycopg://athena:$PG_PASSWORD@db:5432/athena"
     fi
     echo "N8N_ENCRYPTION_KEY=$(secret)"
+    echo "BROWSER_SERVICE_TOKEN=$(secret)"
     echo "# A model key, so Athena can draft and investigate (it runs supervisor-only without one):"
     echo "ANTHROPIC_API_KEY="
     echo "# OPENROUTER_API_KEY="
@@ -138,6 +139,11 @@ connectors:
 
 reviewers: []                    # people are accounts now: athena users add ... (below)
 YAML
+  case ",$PROFILES," in
+    *,browser,*)  # the tools; an Admin still switches the service on in Settings → Services → Browser
+      sed -i.bak 's/^  watched_pages: true .*/&\
+  browser_tools: true            # Athena opens public pages in the bundled browser/' athena.yaml && rm -f athena.yaml.bak ;;
+  esac
 fi
 
 # ----- the chat app's image ---------------------------------------------------------------------------
@@ -181,6 +187,6 @@ Next:
      It prints a temporary password; sign in with it and choose your own.
   2. Put a model key in .env (ANTHROPIC_API_KEY or another provider), then: docker compose up -d
   3. In the console, finish setup at /setup: the model, your workspace and people, connections, tools and
-     the first product. Settings → Services has n8n and Uptime Kuma.
+     the first product. Settings → Services has n8n, Uptime Kuma and the browser.
   4. Check everything: docker compose exec athena athena doctor
 EOF

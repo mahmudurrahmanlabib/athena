@@ -222,8 +222,7 @@ class Pager:
             if target:
                 await bot.post(target, text, rows=[Row("", [Button("I've got it", ACK_ACTION, page["id"], style="primary")])])
                 sent.append(f"{bot.surface} DM")
-            if first:
-                channel = alert_channel or str(bot.setting("alert_channel") or bot.channel)
+            if first and (channel := bot.page_channel(alert_channel)):
                 shout = "<!channel>" if bot.surface == "slack" else "@channel"
                 await bot.post(channel, f"{shout} " + bot.markup(bot.escape(f"{self._text(page)} Paging {who.display_name}.")),
                                rows=[Row("", [Button("I've got it", ACK_ACTION, page["id"], style="primary")])])

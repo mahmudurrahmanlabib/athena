@@ -26,6 +26,8 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import or_, select
 
 from .db import Approval, Case, Customer, Draft, Knowledge
+from .evidence import as_list
+from .investigations import evidence_text
 from .knowledge import MATCH, qa_body, qa_parts, question_score, says_otherwise
 from .learning import _NUMBERISH, _SENTENCE, SIMILAR, classify, corrected_facts
 
@@ -136,7 +138,7 @@ class KnowledgeCandidates:
         return self.athena.evals.scrub(text, names)
 
     def _evidence_note(self, evidence: list[Any], names: list[str]) -> str:
-        lines = [self._scrub(e if isinstance(e, str) else str(e), names)[:300] for e in evidence[:5]]
+        lines = [self._scrub(evidence_text(e), names)[:300] for e in as_list(evidence)[:5]]
         return "Evidence:\n" + "\n".join(f"- {x}" for x in lines) if lines else ""
 
     def _customer_scope(self, case_id: str | None) -> str | None:

@@ -64,7 +64,7 @@ def test_services_store_secrets_encrypted_and_show_them_masked(athena):
         athena.services.save("n8n", by="lead", mode="bundled", values={"password": "x"})
     with pytest.raises(AccountError, match="unknown service"):
         athena.services.save("grafana", by="lead", mode="off")
-    off = athena.services.save("n8n", by="lead", mode="off")
+    off = athena.services.save("n8n", by="cto", mode="off", admin=True)
     assert not off["connected"]
 
 

@@ -27,6 +27,7 @@ from athena.config import ConnectorConfig
 from athena.connectors import freescout as fs_mod
 from athena.db import Case, now
 from athena.events import InboundEvent
+from athena.identity import CLI
 from athena.remote_mcp import my_queue
 from athena.runtime import Athena
 from athena.scope import scope_for
@@ -141,7 +142,7 @@ def build(tmp_path, monkeypatch, *, store: bool = False, **settings: Any) -> Ath
     athena.accounts.hasher = FAST
     for email, role in (("alex@example.com", "admin"), ("sam@example.com", "engineer"),
                         ("tom@example.com", "engineer"), ("kim@example.com", "engineer"), ("lou@example.com", "lead")):
-        user, temp = athena.accounts.create(email=email, role=role, by="test")
+        user, temp = athena.accounts.create(email=email, role=role, by=CLI)
         athena.accounts.change_password(user.id, temp, PW)
     ids = {p.slug: p.id for p in athena.products.all()}
     for who, project in (("sam", "klasio"), ("tom", "klasio"), ("kim", "dokan")):

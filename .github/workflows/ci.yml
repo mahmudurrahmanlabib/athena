@@ -64,6 +64,62 @@ jobs:
       - run: ruff check src tests webui
       - run: pytest -q -n auto
 
+  s3:  # uploads and backups in a real S3-compatible bucket and on a real PostgreSQL (the other tests use a fake and SQLite)
+    needs: gate
+    if: github.event_name != 'schedule' && needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ATHENA_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+      ATHENA_TEST_S3_KEY: athena-ci
+      ATHENA_TEST_S3_SECRET: athena-ci-not-a-secret
+      ATHENA_TEST_POSTGRES_URL: postgresql://athena:athena-ci-not-a-secret@127.0.0.1:55432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"  # what the image runs
+          cache: pip
+          cache-dependency-path: requirements.lock
+      - run: pip install -r requirements.lock && pip install --no-deps -e ".[dev]"
+      - name: Start MinIO  # MinIO no longer publishes images of its own; this is Chainguard's build, pinned by digest
+        run: |
+          docker run -d --name minio -p 127.0.0.1:9000:9000 -e MINIO_ROOT_USER="$ATHENA_TEST_S3_KEY" \
+            -e MINIO_ROOT_PASSWORD="$ATHENA_TEST_S3_SECRET" \
+            chainguard/minio@sha256:bfa661bc333439608b9b8c84e97db9c9129345c03f200de971f75ab80f97f01b server /tmp/data
+          curl -sf --retry 30 --retry-delay 1 --retry-all-errors "$ATHENA_TEST_S3_ENDPOINT/minio/health/ready" || { docker logs minio; exit 1; }
+      - name: Start PostgreSQL 16  # the image docker-compose.yml uses, and the client programs of the same version
+        run: |
+          docker run -d --name db -p 127.0.0.1:55432:5432 -e POSTGRES_USER=athena -e POSTGRES_PASSWORD="$ATHENA_TEST_S3_SECRET" pgvector/pgvector:pg16
+          for _ in $(seq 60); do docker exec db pg_isready -q -h 127.0.0.1 -U athena && break; sleep 1; done
+          sudo apt-get update -q && sudo apt-get install -yq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y && sudo apt-get install -yq postgresql-client-16
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+          /usr/lib/postgresql/16/bin/pg_dump --version
+      - name: Test against both  # a skipped test here means a server wasn't used
+        run: |
+          pytest -q -rs tests/test_storage_minio.py tests/test_backups_servers.py | tee out.txt
+          ! grep -q skipped out.txt
+        shell: bash  # with pipefail
+
+  image:  # the Docker image builds, has pg_dump 16, and can make and restore a backup as its own user
+    needs: gate
+    if: github.event_name != 'schedule' && needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -t athena-ci .
+      - run: docker run --rm athena-ci pg_dump --version | tee /dev/stderr | grep -q ' 16\.'
+      - run: |  # the folders of docs/DEPLOYMENT.md: everything in the volume at /data
+          docker run --rm -e ATHENA_SECRET_KEY=ci-not-a-secret-ci-not-a-secret-00 \
+            -e ATHENA_DATA_DIR=/data -e ATHENA_OVERRIDE=/data/athena.override.yaml athena-ci sh -ec '
+            athena backup create && athena backup restore "$(ls /data/backups | head -1)" && athena backup list'
+
   webui:  # the chat app in webui/ (Athena's copy of AgentWebUI) keeps its own package and tests
     needs: gate
     if: github.event_name != 'schedule' && needs.gate.outputs.run == 'true'
@@ -88,6 +144,45 @@ jobs:
       - run: pip install -r requirements.lock && pip install --no-deps -e ".[dev]"
       - run: pytest -q -n auto
       - run: node --test tests/js/*.test.mjs  # the reply renderer (static/js/markdown.js); no npm, Node's own runner
+
+  browser:  # the browser service (deploy/browser): its image, its sandbox as compose starts it, and the tests with real Chromium
+    needs: gate
+    if: github.event_name != 'schedule' && needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BROWSER_SERVICE_TOKEN: ci-only-not-a-secret-0000000000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.lock
+            deploy/browser/requirements.lock
+      - run: echo "POSTGRES_PASSWORD=unused" > .env && docker compose --profile browser up -d --build --wait --wait-timeout 90 browser
+      - name: Chromium starts in its sandbox, and nothing is published
+        run: |
+          docker compose exec -T browser python - <<'PY'
+          import json, os, urllib.request
+          call = urllib.request.Request("http://127.0.0.1:8090/v1/status", b"{}", {"Authorization": "Bearer " + os.environ["BROWSER_SERVICE_TOKEN"]})
+          got = json.load(urllib.request.urlopen(call, timeout=60))
+          print(got)
+          assert got["ok"] and got["sandbox"] is True
+          PY
+          test -z "$(docker inspect "$(docker compose ps -q browser)" --format '{{range $p, $b := .NetworkSettings.Ports}}{{range $b}}{{.HostPort}}{{end}}{{end}}')"
+      - if: failure()
+        run: docker compose logs browser
+      - run: docker compose --profile browser down
+      - run: pip install -r requirements.lock && pip install -r deploy/browser/requirements.lock && pip install --no-deps -e ".[dev]"
+      - run: playwright install --with-deps --only-shell chromium
+      - run: pytest -q -n 2 tests/test_browser_service.py tests/test_browser_tools.py
+        env:
+          REQUIRE_BROWSER: "1"
+          BROWSER_SANDBOX: "0"  # the runner itself doesn't allow Chromium's sandbox; the step above checked it in the container
 
   upstream:  # weekly: today's releases of every dependency, unpinned, to notice upstream breakage before a lockfile bump
     if: github.event_name == 'schedule'

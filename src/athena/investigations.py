@@ -22,6 +22,7 @@ A draft made here carries `meta["investigation"]`, which is how every surface ma
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -109,9 +110,18 @@ class Result:
 # ----- evidence: plain strings (Athena's own drafts) or {claim, source, link, checked} ---------------------
 
 
+ATTACHMENT = re.compile(r"\batt_[0-9a-f]{12}\b")
+
+
 def is_web_link(url: Any) -> bool:
     """An http(s) address with no spaces or control characters: the only kind a surface turns into a link."""
     return isinstance(url, str) and url.lower().startswith(("http://", "https://")) and url.isprintable() and " " not in url
+
+
+def screenshot_link(value: Any) -> str | None:
+    """Where a cited screenshot (att_…) opens. That page checks who may see the case it belongs to."""
+    found = ATTACHMENT.search(value) if isinstance(value, str) else None
+    return f"/attachments/{found.group()}" if found else None
 
 
 def evidence_view(item: Any) -> dict[str, Any]:
@@ -120,10 +130,10 @@ def evidence_view(item: Any) -> dict[str, Any]:
     if isinstance(item, dict) and "claim" in item:
         link = item.get("link")
         checked = item.get("checked")
-        return {"text": str(item.get("claim") or ""), "url": link if is_web_link(link) else None,
+        return {"text": str(item.get("claim") or ""), "url": link if is_web_link(link) else screenshot_link(link) or screenshot_link(item.get("claim")),
                 "source": str(item.get("source") or "") or None, "checked": checked if isinstance(checked, bool) else None}
     text = item if isinstance(item, str) else json.dumps(item, default=str) if isinstance(item, (dict, list)) else str(item)
-    return {"text": text, "url": text if is_web_link(text) else None, "source": None, "checked": None}
+    return {"text": text, "url": text if is_web_link(text) else screenshot_link(text), "source": None, "checked": None}
 
 
 def evidence_text(item: Any) -> str:

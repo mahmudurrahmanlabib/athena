@@ -26,6 +26,7 @@ from . import knowledge_repo
 from .crawl import Crawler, CrawlError, CrawlLimits, Progress, normalize
 from .db import Knowledge, Product, QuestLog, now
 from .db_sources import CRAWLED_KINDS, SCHEDULES, SOURCE_KINDS, TRUST_LEVELS, KnowledgeReview, ProductSource, SourcePage
+from .storage import StorageError
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -470,12 +471,25 @@ class Sources:
         product = self.athena.products.get(product_id)
         if product is None:
             raise SourceError(f"unknown product {product_id}")
-        src = self._uploads_source(product_id, "internal" if visibility == "internal" else "official", actor)
-        report = SyncReport(source_id=src.id, kind=src.kind)
-        self._store(src, product, [_Doc(f"upload:{name}", _title(text, PurePosixPath(name).stem), text)], False, report, actor or "upload")
-        with self.db.session() as s:
-            page = s.scalars(select(SourcePage).where(SourcePage.source_id == src.id, SourcePage.url == f"upload:{name}")).first()
-            entry = s.get(Knowledge, page.knowledge_id)
+        # The file itself is kept first (Settings → Storage), so an entry never claims an original that was lost.
+        storage = self.athena.storage
+        try:
+            kept = await asyncio.to_thread(storage.keep, name, data, by=actor or "upload",
+                                           content_type="application/pdf" if ext == ".pdf" else "text/plain; charset=utf-8")
+        except StorageError as e:
+            raise SourceError(f"{name} wasn't added: {e} (Settings → Storage)") from e
+        try:
+            src = self._uploads_source(product_id, "internal" if visibility == "internal" else "official", actor)
+            report = SyncReport(source_id=src.id, kind=src.kind)
+            self._store(src, product, [_Doc(f"upload:{name}", _title(text, PurePosixPath(name).stem), text)], False, report,
+                        actor or "upload")
+            with self.db.session() as s:
+                page = s.scalars(select(SourcePage).where(SourcePage.source_id == src.id, SourcePage.url == f"upload:{name}")).first()
+                entry = s.get(Knowledge, page.knowledge_id)
+        except BaseException:
+            await asyncio.to_thread(storage.discard, kept)
+            raise
+        await asyncio.to_thread(storage.attach, kept.id, entry.id)
         self.db.audit(self.org_id, actor or "upload", "knowledge.uploaded", knowledge_id=entry.id, product_id=product_id, file=name)
         return entry
 

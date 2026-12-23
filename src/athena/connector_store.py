@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,10 +21,11 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from .accounts import AccountError
-from .config import ConnectorConfig
+from .config import ADDRESS_FIELDS, INBOUND_ONLY_SETTINGS, ConnectorConfig
 from .connectors.base import REGISTRY
 from .db import Database
 from .db_connectors import ConnectorRecord
+from .identity import GONE_WORDS
 from .redact import remember
 from .secretbox import SecretBox, mask
 
@@ -40,12 +42,6 @@ _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 # Settings that are secret for one type only: an incoming webhook's URL is its credential.
 SECRET_BY_TYPE = {"chat_webhook": frozenset({"url"})}
-
-
-# Where a connector connects (config_layer.ADDRESS_FIELDS): its stored key is sent there.
-ADDRESS_FIELDS = ("url", "base_url", "host", "imap_host", "smtp_host")
-# Secrets that only check what comes in (webhooks, Slack's signature): never sent to the address, so they may stay.
-INBOUND_ONLY = ("webhook_secret", "signing_secret")
 
 
 def is_secret(key: str, connector_type: str | None = None) -> bool:
@@ -103,6 +99,12 @@ class ConnectorStore:
         self.org_id = org_id
         self.box = box
         self.yaml_names = yaml_names or set()
+        # The role someone has right now, None once their account is gone; the runtime sets it (identity.actor_role).
+        self.role_of: Callable[[str], str | None] = lambda by: "admin"
+
+    def _acting(self, by: str) -> None:
+        if self.role_of(by) is None:
+            raise AccountError(GONE_WORDS)
 
     def _load(self, r: ConnectorRecord) -> StoredConnector:
         secrets = self.box.decrypt_json(r.secrets) if r.secrets else {}
@@ -126,6 +128,7 @@ class ConnectorStore:
     def create(self, *, type: str, name: str, settings: dict[str, Any], by: str, enabled: bool = True,
                owner_user_id: str | None = None, shared_with_team_id: str | None = None, product_id: str | None = None,
                admin: bool = False) -> StoredConnector:
+        self._acting(by)
         if type not in REGISTRY:
             raise AccountError(f"unknown connector type '{type}'. Known: {', '.join(sorted(REGISTRY))}")
         if not _NAME.match(name or ""):
@@ -152,6 +155,7 @@ class ConnectorStore:
     def update(self, name: str, *, by: str, settings: dict[str, Any] | None = None, enabled: bool | None = None,
                remove: list[str] | None = None, admin: bool = False, **fields: Any) -> StoredConnector:
         """Change settings. A secret sent back masked (`••••…`) or empty keeps its stored value; `remove` drops keys."""
+        self._acting(by)
         current = self.get(name)
         if current is None:
             raise AccountError("no such connector")
@@ -172,7 +176,7 @@ class ConnectorStore:
             plain.pop(k, None)
             secret.pop(k, None)
         if not admin and any(plain.get(k) != (r.settings or {}).get(k) for k in ADDRESS_FIELDS) and any(
-                secret.get(k) == v for k, v in current.secrets.items() if k not in INBOUND_ONLY):
+                secret.get(k) == v for k, v in current.secrets.items() if k not in INBOUND_ONLY_SETTINGS):
             raise AccountError("Only Admins change where a connector connects while it keeps its stored key: the key "
                                "goes with it. Enter a new key with the new address.")
         with self.db.session() as s:
@@ -190,6 +194,7 @@ class ConnectorStore:
         return StoredConnector(r, secret)
 
     def delete(self, name: str, *, by: str) -> None:
+        self._acting(by)
         with self.db.session() as s:
             r = s.scalars(select(ConnectorRecord).where(ConnectorRecord.name == name)).first()
             if r is None:

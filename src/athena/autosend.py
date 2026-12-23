@@ -65,7 +65,7 @@ from .code_tools import READ_MARK as CODE_READ
 from .db import Case, Customer, Database, Draft, Knowledge, Message, Product, now
 from .db_autosend import AutoSend
 from .db_flags import CaseFlag
-from .dispatch import DispatchError
+from .dispatch import AUTO_SEND, UNSURE, DispatchError
 from .helpdesk import team_answered
 from .investigations import evidence_text
 from .knowledge import KnowledgeStore
@@ -85,7 +85,7 @@ log = logging.getLogger("athena.autosend")
 FEATURE = "auto_send"
 DELAY = timedelta(seconds=60)
 LATE = timedelta(minutes=15)  # a send found this long after it was due (or 3 loop intervals) waits for a person instead
-VIA = "auto_send"  # approvals.via on the approval Athena records for the person
+VIA = AUTO_SEND  # approvals.via on the approval Athena records for the person
 KINDS = ("reply", "info_request", "followup")
 ROUTINE_MAX_CHARS = 1200
 # Fixed wording from code (the supervisor's follow-up templates), not a model's: there is no confidence to read and no
@@ -124,6 +124,7 @@ REASONS = {
     "too_long": f"Routine replies are at most {ROUTINE_MAX_CHARS} characters.",
     "cap": "This person's daily auto-send limit is reached.",
     "team_cap": "The team's daily auto-send limit is reached.",
+    "last_send_unsure": UNSURE[0].upper() + UNSURE[1:] + ".",
     "changed": "The draft changed after it was scheduled.",
     "reassigned": "The case was reassigned after it was scheduled.",
     "late": "Athena wasn't running when it was due, so it waits for a person.",
@@ -450,7 +451,12 @@ class AutoSender:
         return self.config.feature(FEATURE)
 
     def evaluate(self, draft: Draft | None, case: Case | None, *, at: datetime | None = None, reserved: str | None = None) -> Verdict:
-        return evaluate(self.db, draft, case, config=self.config, identity=self.dispatcher.identity, at=at, reserved=reserved)
+        verdict = evaluate(self.db, draft, case, config=self.config, identity=self.dispatcher.identity, at=at, reserved=reserved)
+        if verdict.plan is not None and draft is not None:
+            with self.db.session() as s:
+                if self.dispatcher.last_send_unsure(s, draft):
+                    return _no("last_send_unsure", mode=verdict.mode, user_id=verdict.user_id)
+        return verdict
 
     def plan_auto_send(self, draft: Draft | None, case: Case | None) -> AutoSendPlan | None:
         return self.evaluate(draft, case).plan

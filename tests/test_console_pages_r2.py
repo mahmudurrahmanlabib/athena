@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from athena import access, goals, routines
 from athena.config import FEATURES
 from athena.db import Product
+from athena.identity import CLI
 from athena.profile import update_profile
 from athena.runtime import Athena
 from athena.web.app import create_app
@@ -34,11 +35,11 @@ def athena(tmp_path, monkeypatch) -> Athena:
     athena = Athena(make_config(tmp_path, features=features, products=["Klasio", "Dokan"]), client=FakeClient([]))
     athena.accounts.hasher = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
     for name, role in PEOPLE.items():
-        user, temp = athena.accounts.create(email=f"{name}@example.com", role=role, by="test", name=name.title())
+        user, temp = athena.accounts.create(email=f"{name}@example.com", role=role, by=CLI, name=name.title())
         athena.accounts.change_password(user.id, temp, PW)
     klasio = athena.products.resolve("Klasio")
-    access.set_user_projects(athena.db, _uid(athena, "sam"), [klasio.id], by="test")
-    access.set_user_projects(athena.db, _uid(athena, "priya"), [klasio.id], by="test")
+    access.set_user_projects(athena.db, _uid(athena, "sam"), [klasio.id], by=CLI)
+    access.set_user_projects(athena.db, _uid(athena, "priya"), [klasio.id], by=CLI)
     return athena
 
 
@@ -197,9 +198,9 @@ def test_goals_follow_the_project_switcher(athena, alex):
 def test_goals_count_the_people_on_the_project(athena, alex):
     alex.cookies.set(PROJECT_COOKIE, _pid(athena, "klasio"))
     assert "2 people work this product" in alex.get("/goals").text  # Sam and Priya, directly
-    team = athena.access.create_team("Klasio crew", by="test")
-    athena.access.set_members(team.id, [_uid(athena, "nadia")], by="test")
-    athena.access.set_products(team.id, [_pid(athena, "klasio")], by="test")
+    team = athena.access.create_team("Klasio crew", by=CLI)
+    athena.access.set_members(team.id, [_uid(athena, "nadia")], by=CLI)
+    athena.access.set_products(team.id, [_pid(athena, "klasio")], by=CLI)
     people = {p.id for p in goals.project_people(athena, _pid(athena, "klasio"))}
     assert people == {_uid(athena, n) for n in ("sam", "priya", "nadia")}  # members and team members, no unassigned admin
     assert "3 people work this product" in alex.get("/goals").text

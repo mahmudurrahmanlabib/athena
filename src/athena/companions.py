@@ -1,4 +1,4 @@
-"""Companion services (PRD R4): n8n and Uptime Kuma, bundled (a compose profile) or connected (an existing instance).
+"""Companion services (PRD R4): n8n, Uptime Kuma and the browser, bundled (a compose profile) or connected (an existing instance).
 
 Behind `features: {companion_services: true}`. Settings live in the database (kv `services/<name>`): the mode
 (off | bundled | existing), the URL, plain settings, and secrets encrypted with the server key (secretbox). Secrets are
@@ -8,16 +8,23 @@ Uptime Kuma: with an API key (Kuma → Settings → API Keys), `/monitor` and th
 monitor's status from Kuma's Prometheus `/metrics` (read-only; the key can do nothing else). When it is connected, Athena proposes monitors for a product's website, docs and app URLs. A person picks
 them, and creating them is an L2 action draft through the dispatcher (`uptime_kuma_add_monitors`): policy runs it, or
 a reviewer approves it when the team set L2 to need one. Nothing here talks to Kuma outside that path.
+
+The browser (browser.py) is set up here too, by Admins only: its settings decide which sites Athena may open.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlparse
 
 from .accounts import AccountError
+from .browser import BUNDLED_URL as BROWSER_URL
+from .browser import FEATURE as BROWSER_FEATURE
+from .browser import Browser, BrowserError
+from .browser import clean_settings as clean_browser
 from .connector_store import masked
 from .db import Database, Product
 from .redact import remember
@@ -34,6 +41,7 @@ MONITOR_KINDS = ("website", "docs", "app", "status")
 KUMA_TOOL = "uptime_kuma_add_monitors"
 KUMA_STATUS_TOOL = "uptime_kuma_status"
 KUMA_STATES = {0: "down", 1: "up", 2: "pending", 3: "maintenance"}  # Kuma's monitor_status values
+SECRET_WORDS = {"api_key": "API key", "password": "password"}  # how an error names a service's secret
 KUMA_CACHE_SECONDS = 20  # Kuma allows 60 API-key requests a minute; a busy chat shouldn't use them up
 
 
@@ -46,6 +54,8 @@ class ServiceSpec:
     fields: tuple[str, ...]
     secrets: tuple[str, ...]
     help: str
+    admin_only: bool = False  # only Admins change it; Leads may look and test
+    clean: Callable[[dict[str, Any]], dict[str, Any]] | None = None  # checks the settings; raises ValueError
 
 
 SPECS = {
@@ -55,6 +65,9 @@ SPECS = {
                                ("username", "password", "api_key"), ("password", "api_key"),
                                "Uptime monitors. Point its webhook notification at /webhooks/monitoring. An API key "
                                "(Kuma → Settings → API Keys) lets /monitor read every monitor's status."),
+    "browser": ServiceSpec("browser", "Browser", "browser", BROWSER_URL, ("domains", "vision", "api_key"), ("api_key",),
+                           "A web browser for Athena: she opens public pages, reads them and keeps screenshots with the case.",
+                           admin_only=True, clean=clean_browser),
 }
 
 
@@ -89,9 +102,11 @@ class Services:
     def rows(self) -> list[dict[str, Any]]:
         return [self.row(n) for n in SPECS]
 
-    def save(self, name: str, *, by: str, mode: str, url: str | None = None, values: dict[str, Any] | None = None) -> dict[str, Any]:
+    def save(self, name: str, *, by: str, mode: str, url: str | None = None, values: dict[str, Any] | None = None,
+             clear: Collection[str] = (), admin: bool = False) -> dict[str, Any]:
         """Set one service up: off, bundled (the compose profile; URL defaults to the service's address on the compose
-        network), or an existing instance (URL required). The setup wizard calls this too."""
+        network), or an existing instance (URL required). A stored key goes wherever the URL points, so only an Admin
+        (`admin`) changes the mode or URL while one is kept."""
         spec = _spec(name)
         if mode not in MODES:
             raise AccountError(f"mode is one of {', '.join(MODES)}")
@@ -103,20 +118,41 @@ class Services:
         unknown = set(values or {}) - set(spec.fields)
         if unknown:
             raise AccountError(f"{spec.label} has no setting {', '.join(sorted(unknown))}")
+        if spec.clean is not None and values:
+            try:
+                values = spec.clean(values)
+            except ValueError as e:
+                raise AccountError(str(e)) from None
         raw = self._raw(name)
         plain = dict(raw.get("settings") or {})
-        secret = self.box.decrypt_json(raw.get("secrets")) if raw.get("secrets") else {}
+        stored = self.box.decrypt_json(raw.get("secrets")) if raw.get("secrets") else {}
+        secret = dict(stored)
+        entered = set()
         for k, v in (values or {}).items():
             if k in spec.secrets:
                 if v in (None, "") or (isinstance(v, str) and v.startswith("••••")):
                     continue  # unchanged: the masked value came back
                 secret[k] = str(v)
+                entered.add(k)
             else:
                 plain[k] = "" if v is None else str(v).strip()
-        self.db.kv_set("services", name, {"mode": mode, "url": url if mode != "bundled" or url != spec.bundled_url else "",
-                                          "settings": plain, "secrets": self.box.encrypt_json(secret) if secret else None})
+        for k in clear:  # an empty field means "unchanged", so forgetting a stored secret is asked for by name
+            if k in spec.secrets:
+                secret.pop(k, None)
+        url = url if mode != "bundled" or url != spec.bundled_url else ""  # bundled's own address is the default
+        # By what was entered, never by comparing: the answer would tell a Lead whether a guessed password is right.
+        kept = [k for k in spec.secrets if stored.get(k) and k not in entered and k in secret]
+        if not admin and kept and (mode, url) != (raw.get("mode", "off"), raw.get("url") or ""):
+            keys = " and ".join(SECRET_WORDS[k] for k in kept)
+            if mode == "off" and not url:
+                raise AccountError(f"Only Admins turn {spec.label} off while it keeps its stored {keys}. Ask an Admin to turn it off.")
+            raise AccountError(f"Only Admins change {spec.label}'s mode or URL while it keeps its stored {keys}, which would go "
+                               f"to the new address. Enter a new {keys} with the change, or ask an Admin to make it.")
+        self.db.kv_set("services", name, {"mode": mode, "url": url, "settings": plain,
+                                          "secrets": self.box.encrypt_json(secret) if secret else None})
         remember(secret)
-        self.db.audit(self.org_id, by, "service.saved", service=name, mode=mode, changed=sorted(values or {}))
+        self.db.audit(self.org_id, by, "service.saved", service=name, mode=mode, changed=sorted(values or {}),
+                      **({"cleared": sorted(clear)} if clear else {}))
         return self.row(name)
 
 
@@ -372,12 +408,17 @@ class Kuma:
 def wire(athena: Athena) -> None:
     """Set up what Phase 3 §4 adds to a running Athena, each part behind its flag."""
     cfg = athena.config
-    athena.services = athena.kuma = athena.watches = None
+    athena.services = athena.kuma = athena.watches = athena.browser = None
     if cfg.feature("companion_services"):
         athena.services = Services(athena.db, cfg.organization_id, athena.secret_box)
         athena.kuma = Kuma(athena, athena.services)
         athena.toolbox.register(athena.kuma.tool())
         athena.toolbox.register(athena.kuma.status_tool())
+        if cfg.feature(BROWSER_FEATURE):
+            athena.browser = Browser(athena, athena.services)
+            for tool in athena.browser.tools():
+                athena.toolbox.register(tool)
+            athena.dispatcher.on_reject.append(athena.browser.on_reject)
     if cfg.feature("watched_pages"):
         from .watch import WatchStore
 
@@ -419,10 +460,31 @@ def webhook_workflows(base_url: str, data: Any) -> list[dict[str, Any]]:
     return out
 
 
+async def _browser_steps(athena: Athena, services: Services, transport: Any) -> list[dict[str, Any]]:
+    browser = getattr(athena, "browser", None) or Browser(athena, services)
+    if transport is not None:
+        browser = Browser(athena, services)
+        browser.transport = transport
+    try:
+        got = await browser.request("status", {}, seconds=30)
+    except BrowserError as e:
+        return [{"ok": None if e.code == "off" else False, "text": "No secret yet" if e.code == "off" else "The secret was refused"
+                 if e.code == "unauthorized" else "The browser didn't start", "sub": str(e)[:300]}]
+    steps = [{"ok": True, "text": "The secret was accepted", "sub": ""},
+             {"ok": got.get("ok") is True, "text": "Chromium starts" if got.get("ok") is True else "Chromium didn't start",
+              "sub": f"{got.get('browser') or ''} · {got.get('open', 0)} pages open, {got.get('waiting', 0)} waiting for a person"}]
+    if got.get("ok") is True and got.get("sandbox") is False:
+        steps.append({"ok": None, "text": "Chromium's sandbox is off", "sub": "BROWSER_SANDBOX=0. Turn it back on unless the server can't run it"})
+    if not athena.config.feature(BROWSER_FEATURE):
+        steps.append({"ok": None, "text": "Browser tools are off", "sub": "Turn on the feature browser_tools, then restart Athena"})
+    return steps
+
+
 async def check_service(athena: Athena, services: Services, slug: str, *, transport: Any = None) -> dict[str, Any]:
     """Read-only checks for one companion service, remembered in kv so the page shows them later.
     n8n: it answers, and its API key lists workflows (those that start with a webhook are kept for the page).
-    Uptime Kuma: it answers, and Athena can sign in (when python-socketio is installed)."""
+    Uptime Kuma: it answers, and Athena can sign in (when python-socketio is installed).
+    Browser: it answers, takes its secret, and can start Chromium."""
     import httpx
 
     from .db import now
@@ -439,7 +501,7 @@ async def check_service(athena: Athena, services: Services, slug: str, *, transp
         url = cfg["url"]
         async with httpx.AsyncClient(timeout=8.0, transport=transport, follow_redirects=False) as http:
             try:
-                r = await http.get(f"{url}/healthz" if name == "n8n" else url)
+                r = await http.get(f"{url}/healthz" if name in ("n8n", "browser") else url)
                 up = r.status_code < 500
                 steps.append({"ok": up, "text": f"Answers at {url}" if up else f"{url} answered HTTP {r.status_code}",
                               "sub": "Same compose network as Athena" if cfg["mode"] == "bundled" else f"HTTP {r.status_code}"})
@@ -463,6 +525,8 @@ async def check_service(athena: Athena, services: Services, slug: str, *, transp
                                           else f"n8n's API answered HTTP {r.status_code}", "sub": "Create a key under Settings → n8n API"})
                     except (httpx.HTTPError, ValueError) as e:
                         steps.append({"ok": False, "text": "Couldn't list workflows", "sub": type(e).__name__})
+        if name == "browser" and steps[-1]["ok"]:
+            steps += await _browser_steps(athena, services, transport)
         if name == "uptime_kuma" and steps[-1]["ok"]:
             kuma = getattr(athena, "kuma", None)
             if not cfg.get("username") or not cfg.get("password"):

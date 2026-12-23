@@ -1,0 +1,84 @@
+{% extends "settings_layout.html" %}{% set tab = 'backups' %}
+{% import "_ui.html" as ui %}
+{#- Settings → Backups (Admins). web/backups.py, athena/backups.py. Fields a schedule doesn't need are hidden with CSS
+    :has() (companions.css: .st-form, .bk-*), and the page reloads itself while a backup runs, so it needs no script. -#}
+{% block title %}Backups{% endblock %}
+{% block head %}{% if state.running and not problem %}<meta http-equiv="refresh" content="5;url=/settings/backups">{% endif %}<link rel="stylesheet" href="/static/companions.css?v={{ static_v() }}"><link rel="stylesheet" href="/static/fidelity.css?v={{ static_v() }}">{% endblock %}
+{% block content %}
+{{ ui.page_head("Backups", "A copy of everything Athena knows: cases, drafts, knowledge, people, connectors and settings.") }}
+{% if problem %}{{ ui.callout(problem, 'bad', role='alert') }}{% elif saved %}{{ ui.callout(saved, 'ok', role='status') }}{% endif %}
+
+<section class="section">
+  <div class="card bk-now">
+    {{ ui.tile('refresh', 'info lg') if state.running else ui.tile({'ok': 'check-circle', 'warn': 'alert-triangle', 'bad': 'alert-circle'}[state.level], state.level ~ ' lg') }}
+    <div>
+      <h2>{{ 'A backup is running' if state.running else state.word }}</h2>
+      {% if state.running %}<p>Started {{ ago(state.running.started_at) }}. You can leave this page.</p>
+      {% elif state.detail %}<p>{{ state.detail[:1]|upper }}{{ state.detail[1:] }}{{ '.' if state.detail[-1:] not in '.?' }}</p>{% endif %}
+      <p>Last good backup: {% if state.last_good %}<b>{{ ago(state.last_good.started_at) }}</b> ({{ when(state.last_good.started_at) }}){% else %}<b>none yet</b>{% endif %}
+        {%- if state.next %} · Next: {{ when(state.next) }}{% endif %}</p>
+      {% if state.command_line_copy %}<p>The command line last copied the database {{ ago(state.command_line_copy) }}.</p>{% endif %}
+    </div>
+    <form method="post" action="/settings/backups/run"><input type="hidden" name="token" value="{{ csrf }}">
+      <button{% if not state.last_good %} class="primary"{% endif %}{% if state.running %} disabled{% endif %}>{{ ui.icon('archive', 16) }}Back up now</button></form>
+  </div>
+</section>
+
+{% call ui.callout(tone='warn', title='Keep the secret key somewhere else') %}<span>It is never in a backup. Without it, a restored Athena can’t read its saved tokens and API keys. Keep <code>.env</code> (it holds <code>ATHENA_SECRET_KEY</code>), or <code>secret.key</code> from the data folder, in your password manager{% if v.encrypt %}, with <code>{{ key_env }}</code>: nobody can open an encrypted backup without it{% endif %}.</span>{% endcall %}
+
+<section class="section">
+  {{ ui.section_head("Schedule") }}
+  <form method="post" action="/settings/backups" class="card stack st-form" autocomplete="off">
+    <input type="hidden" name="token" value="{{ csrf }}">
+    {{ ui.seg("every", every.items()|list, value=v.every, label="How often") }}
+    <div class="st-two bk-when">
+      <div class="field bk-day"><label class="field-label" for="f-weekday">Day</label>
+        <select id="f-weekday" name="weekday">{% for d in days %}<option value="{{ loop.index0 }}"{% if loop.index0|string == v.weekday|string %} selected{% endif %}>{{ d }}</option>{% endfor %}</select></div>
+      <div class="bk-hour">{{ ui.field("Time", "time", v.time, type="time", hint="In " ~ zone ~ " time.") }}</div>
+      <div class="bk-minute">{{ ui.field("Minutes past the hour", "minute", v.time[3:]|int(0), type="number", attrs='min="0" max="59"') }}</div>
+    </div>
+    <div class="choices cols" role="radiogroup" aria-label="Where backups go">
+      {{ ui.choice('to', 'local', 'This server', 'In ' ~ folder ~ '. If this server’s disk is lost, so are they.', checked=v.to != 's3') }}
+      {{ ui.choice('to', 's3', 'The bucket', ('In ' ~ bucket ~ ', away from this server.') if bucket else 'Set one up in Settings → Storage first.', checked=v.to == 's3', disabled=not bucket and v.to != 's3') }}
+    </div>
+    <div class="st-two">
+      {{ ui.field("Keep the newest", "keep_last", v.keep_last, type="number", hint="How many backups. 0 turns this rule off.", attrs='min="0" max="1000"') }}
+      {{ ui.field("Keep for days", "keep_days", v.keep_days, type="number", hint="0 turns this rule off. With both, a backup stays while either rule keeps it.", attrs='min="0" max="3650"') }}
+    </div>
+    {{ ui.toggle("encrypt", checked=v.encrypt, label="Encrypt backups", hint=(key_problem ~ ". Add it there and restart Athena.") if key_problem else "With " ~ key_env ~ " from .env.", disabled=key_problem and not v.encrypt) }}
+    <p class="note mb-0">Older backups that no rule keeps are deleted after each good one. The last good backup always stays, and so does any file Athena didn’t make.</p>
+    <div class="cluster"><button class="primary">Save</button></div>
+  </form>
+</section>
+
+<section class="section">
+  {{ ui.section_head("Backups") }}
+  {% for x in problems %}{{ ui.callout("Couldn’t look there. " ~ x ~ ".", 'warn') }}{% endfor %}
+  {% if rows %}
+  <div class="list bk-list">
+    {% for b in rows %}{% set word, tone = words[b.status] %}
+    <div class="row">
+      <span class="row-main"><span class="row-title">{{ when(b.started_at) }}</span>
+        <span class="row-meta">{% if b.size %}{{ size(b.size) }} · {% endif %}{{ backends[b.destination] }} · {{ triggers[b.trigger] }}{% if b.seconds is not none %} · took {{ '%.0f'|format(b.seconds) if b.seconds >= 1 else 'under 1' }} s{% endif %}{% if b.encrypted %} · encrypted{% endif %}</span>
+        {% if b.error %}<span class="row-meta">{{ b.error[:1]|upper }}{{ b.error[1:] }}</span>{% endif %}</span>
+      <span class="row-end">{{ ui.pill(word, tone, dot=true) }}{% if b.status == 'ok' %}<a class="btn sm" href="/settings/backups/{{ b.id }}/download" aria-label="Download the backup of {{ when(b.started_at) }}">{{ ui.icon('download', 16) }}Download</a>{% endif %}</span>
+    </div>{% endfor %}
+  </div>
+  {% else %}{{ ui.empty("No backups yet", "Pick a schedule above, or make one now.", "archive") }}{% endif %}
+  {% if found %}<details class="fold"><summary>{{ ui.icon('archive', 16) }}<span>{{ found|length }} more archive{{ 's' if found|length != 1 }} found, not made by this database</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+    <div class="fold-body"><ul>{% for f in found %}<li><code>{{ f.name }}</code> · {{ f.size }} · {{ f.place }}</li>{% endfor %}</ul><p class="note mb-0">From before a restore, or copied here. They can be restored. Athena never deletes them.</p></div></details>{% endif %}
+</section>
+
+<section class="section">
+  {{ ui.section_head("Restore") }}
+  <div class="card stack">
+    <p class="mb-0">Restoring replaces everything, so it is done on the server, with Athena and the chat app stopped:</p>
+    <div><code>athena backup list</code><br><code>athena backup restore &lt;name&gt;</code></div>
+    <p class="note mb-0">It checks the whole backup before it changes anything, and keeps what was there. The steps for Docker are in docs/DEPLOYMENT.md, “Restore”. Try it once on another computer: that is how you know it works.</p>
+  </div>
+</section>
+
+{% call ui.dev_details() %}
+<p class="note">JSON: <code>GET /api/backups</code>, <code>POST /api/backups</code>, <code>PUT /api/backups/settings</code>, <code>GET /api/backups/&lt;id&gt;/download</code>. Command line: <code>athena backup create</code>. {{ 'The database is copied with SQLite’s own backup.' if sqlite else 'The database is copied with pg_dump.' }}</p>
+{% endcall %}
+{% endblock %}

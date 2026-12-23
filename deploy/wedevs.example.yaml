@@ -112,7 +112,7 @@ connectors:
     customer_intake: false
 
   # FreeScout through the team's freescout-mcp, signed in as the support agent Athena drafts for. Approved replies
-  # become FreeScout reply drafts that agent sends. If production has the API & Webhooks module, use the
+  # become FreeScout reply drafts that agent sends (`send_replies: true` emails them instead). If production has the API & Webhooks module, use the
   # `freescout` connector below instead (enable one, not both).
   - type: freescout_mcp
     name: helpdesk

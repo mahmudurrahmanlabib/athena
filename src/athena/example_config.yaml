@@ -52,7 +52,7 @@ model:
 policy:
   human_approval_from: 3          # L3+ (individual customer messages, production changes) waits for a human
   auto_allowed_up_to: 2           # L2 (templated acks, engineering tickets, team notices) runs by policy
-  auto_acknowledge: true
+  auto_acknowledge: false         # true: a templated "we've received your request" goes out with nobody reading it first
   # team_name: Your Company Support
   followups_require_approval: true
   first_followup_hours: 24
@@ -99,6 +99,7 @@ reviewers:
     telegram_id: ${ATHENA_LEAD_TELEGRAM_ID:-0}
     # slack_user_id: U012AB3CD    # approves from Slack buttons; or match by `email`
     # mattermost_user_id: 8xk3...  # approves from Mattermost buttons
+    # discord_user_id: "123456789012345678"  # approves from Discord buttons; keep the quotes
     acp: true                    # approves from an ACP client (Zed, etc.)
   - id: agent1
     name: Support Engineer
@@ -113,16 +114,21 @@ connectors:
     api_key: ${FREESCOUT_API_KEY}
     user_id: 1                   # FreeScout user that replies are posted as
     mailbox_id: 1
+    # assignees: [-1, 12]        # only tickets assigned to these FreeScout user ids; -1 is unassigned
     poll_seconds: 60
 
   # The same inbox without the API module, through freescout-mcp (https://github.com/ma-04/freescout-mcp),
-  # logged in as a support agent. It has no send tool, so approved replies (and auto-acks) become FreeScout
-  # reply drafts that agent sends. Polling only; no webhook. Enable this or `freescout`, not both.
+  # logged in as a support agent. Approved replies become FreeScout reply drafts that agent sends, unless
+  # `send_replies` is on. Polling only; no webhook. Enable this or `freescout`, not both.
   - type: freescout_mcp
     name: helpdesk-mcp
     enabled: false
     mailbox_id: 1                # omit to poll every mailbox the agent can see
     folders: [unassigned, mine, assigned]
+    # assignees: [-1, 12]        # only tickets assigned to these FreeScout user ids; -1 is unassigned
+    max_pages: 10                # list pages (50 conversations each) read per folder per poll, at least 4
+    send_replies: false          # true: approved replies are emailed to the customer (docs/CONNECTORS.md)
+    ticket_actions: false        # true: Athena may propose tags, a status or closing; a person approves each
     poll_seconds: 120            # every changed conversation is a page load on FreeScout
     command: node
     args: [/opt/freescout-mcp/dist/index.js]
@@ -131,6 +137,8 @@ connectors:
       FREESCOUT_COOKIE: ${FREESCOUT_COOKIE}       # and/or FREESCOUT_USER + FREESCOUT_PASSWORD
       FREESCOUT_USER: ${FREESCOUT_USER}
       FREESCOUT_PASSWORD: ${FREESCOUT_PASSWORD}
+      # FREESCOUT_REPLY_ENABLED: "1"              # needed for send_replies
+      # FREESCOUT_REPLY_MAILBOXES: "1"            # the mailbox ids it may reply in
     # Or a shared freescout-mcp-http server instead of command/args/env:
     # url: http://100.64.0.5:8787/mcp
     # headers: {Authorization: "Bearer ${FREESCOUT_MCP_TOKEN}", X-FreeScout-Cookie: "${FREESCOUT_COOKIE}"}
@@ -200,6 +208,15 @@ connectors:
     command_token: ${MATTERMOST_COMMAND_TOKEN} # the /athena slash command's token
     # alert_channel: <channel id>
     # websocket: true             # mentions and DMs over Mattermost's WebSocket API
+
+  # A Discord bot that reads customers' questions (docs/CONNECTORS.md#discord-bot). Needs features: {discord_bot: true}.
+  - type: discord
+    name: discord-bot
+    enabled: false
+    bot_token: ${DISCORD_BOT_TOKEN}
+    channel: "112233445566778899"    # the team's own channel: approval cards and alerts. Keep every id in quotes
+    channels:                        # what Athena reads: channels, forums or threads
+      - {id: "223344556677889900", name: "#help", product: klasio}
 
   - type: chat_webhook           # simple mode: one-way notices through an incoming webhook
     name: slack-webhook
@@ -278,6 +295,7 @@ connectors:
 #   nudges_per_hour: 3     # DMs a person gets in an hour of their shift, besides the briefing and handoff
 #   handoff_to_channel: true
 #   mattermost_bot: true   # type: mattermost connector
+#   discord_bot: true      # type: discord connector
 #   accounts: true         # email + password sign-in, Settings → Users and Access, 2FA (docs/ACCOUNTS.md)
 #   team_scope: true       # teams own products; people see their teams' work (needs accounts)
 #   connector_store: true  # connectors added through /api/connectors, secrets encrypted with ATHENA_SECRET_KEY
@@ -434,3 +452,21 @@ mcp_servers: []
 #    url: https://mcp.acme.internal/actions
 #    headers: {Authorization: "Bearer ${HOSTING_MCP_TOKEN}"}
 #    level: 4                     # restarts and config changes: explicit privileged approval
+
+# Where original uploads are kept (and backups sent to a bucket): this server's data folder, or an S3-compatible bucket
+# (AWS S3, Cloudflare R2, MinIO, Backblaze B2, DigitalOcean Spaces). Easier in Settings → Storage, which wins over this
+# once saved. Needs `pip install ".[s3]"`; the Docker image has it. docs/DEPLOYMENT.md, "File storage".
+# storage:
+#   backend: s3                              # local (default) | s3
+#   s3:
+#     endpoint: https://<account>.r2.cloudflarestorage.com   # leave out for AWS S3
+#     region: auto
+#     bucket: athena-data
+#     prefix: athena/                        # optional folder in the bucket
+#     access_key_id: ${S3_ACCESS_KEY_ID}     # leave both out to use the server's own identity (IAM role, workload identity)
+#     secret_access_key: ${S3_SECRET_ACCESS_KEY}
+
+# The folder of Settings → Backups' archives on this server. The default is backups/ in the data folder; another disk is
+# safer. The schedule and the rest are on that page. docs/DEPLOYMENT.md, "Backups".
+# backups:
+#   dir: /mnt/backups/athena

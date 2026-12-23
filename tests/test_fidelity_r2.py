@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from athena.config import FEATURES
 from athena.db import AuditEvent
+from athena.identity import CLI
 from athena.profile import get_profile
 from athena.runtime import Athena
 from athena.web.app import create_app
@@ -37,7 +38,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
     a.accounts.hasher = FAST  # type: ignore[union-attr]
     for email, role, name in (("ada@example.com", "admin", "Ada Admin"), ("sam@example.com", "engineer", "Sam Rivera"),
                               ("nadia@example.com", "lead", "Nadia Karim")):
-        user, temp = a.accounts.create(email=email, role=role, name=name, by="test")  # type: ignore[union-attr]
+        user, temp = a.accounts.create(email=email, role=role, name=name, by=CLI)  # type: ignore[union-attr]
         a.accounts.change_password(user.id, temp, PW)  # type: ignore[union-attr]
     return a
 

@@ -30,6 +30,25 @@ MUTATING_KINDS = frozenset({"edit", "delete", "move", "execute"})
 
 
 @dataclass
+class ToolResult:
+    """What a tool gives back when plain text isn't all of it. The picture reaches only models that can be shown one."""
+
+    text: str
+    image: bytes | None = None  # a PNG
+
+
+@dataclass
+class Prepared:
+    """What Tool.prepare found: the input to run (with what pins it to what the reviewer saw), the change in words, and
+    how to let go of what was set aside when the person says no."""
+
+    tool_input: dict[str, Any]
+    summary: str
+    release: Callable[[], Awaitable[None]]
+    evidence: list[str] = field(default_factory=list)  # shown on the draft, like any evidence
+
+
+@dataclass
 class Tool:
     name: str
     description: str
@@ -47,6 +66,9 @@ class Tool:
     # Runs before any approval card: raises ValueError with a message the person can act on (who may, what's allowed),
     # or returns the change in plain words for the card ("Set Klasio's First response time goal to 30 min").
     preview: Callable[[dict[str, Any], ToolContext], str] | None = None
+    # Runs once the call may go ahead or be asked about: pins down what exactly would happen (the page a click is on), so
+    # an approval holds for that and nothing else. Raises ValueError with why it can't.
+    prepare: Callable[[dict[str, Any], ToolContext], Awaitable[Prepared]] | None = None
     # The runs (ToolContext.origin) that are offered this tool; None: every run. An MCP server's `origins` set it.
     origins: frozenset[str] | None = None
 

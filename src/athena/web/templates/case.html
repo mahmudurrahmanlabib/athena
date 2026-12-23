@@ -47,6 +47,17 @@
 
 {% if drafts %}<h2>Drafts</h2>{% for d in drafts %}{% include "_draft.html" %}{% endfor %}{% endif %}
 
+{% if screenshots %}
+<h2 id="screenshots">Screenshots</h2>
+<p class="note">Pages as Athena's browser saw them. Only your team can open these; they are never sent to the customer.</p>
+<div class="shots">
+{% for x in screenshots %}<figure class="shot">
+  <a href="/attachments/{{ x.id }}" target="_blank" rel="noopener" title="Open full size"><img src="/attachments/{{ x.id }}" alt="{{ x.caption or 'Screenshot' }}" loading="lazy"></a>
+  <figcaption>{{ x.caption or 'Screenshot' }}<small>{% if x.source_url %}{{ x.source_url|truncate(90, true) }} · {% endif %}{{ x.created_at.strftime('%d %b %Y %H:%M') }} UTC · <span class="mono">{{ x.id }}</span></small></figcaption>
+</figure>{% endfor %}
+</div>
+{% endif %}
+
 {% if snap.engineering_issues %}
 <h2>Engineering</h2>
 <table><tr><th>Issue</th><th>State</th><th>Owner</th><th>Next update</th></tr>
