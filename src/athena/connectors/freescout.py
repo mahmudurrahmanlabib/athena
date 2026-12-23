@@ -1335,6 +1335,23 @@ class _McpPoll:
     failed: RuntimeError | None = None
 
 
+def _tag_answer(tool: str, out: Any) -> tuple[list[str], list[str] | None, list[str] | None]:
+    """freescout-mcp's answer to add_tag or remove_tag: the names it changed, and the ticket's tags before and after
+    (None when it didn't say). Anything else raises ValueError, so the record says the ticket may have changed."""
+    def names(value: Any, what: str) -> list[str]:
+        if not isinstance(value, list):
+            raise ValueError(f"freescout-mcp's answer to {tool} had {what} Athena can't read")
+        return [str(t) for t in value]
+
+    if not isinstance(out, dict):
+        raise ValueError(f"freescout-mcp's answer to {tool} wasn't one Athena can read")
+    key = "added" if tool == "add_tag" else "removed"
+    done = names(out.get(key) if out.get(key) is not None else [], f"a list of tags {key}")
+    before = None if out.get("tags_before") is None else names(out["tags_before"], "a list of the tags before")
+    after = None if out.get("tags_after") is None else names(out["tags_after"], "a list of the tags after")
+    return done, before, after
+
+
 @register
 class FreeScoutMcp(Connector):
     """FreeScout through freescout-mcp (https://github.com/ma-04/freescout-mcp), for accounts without the API module.
@@ -1556,13 +1573,14 @@ class FreeScoutMcp(Connector):
                         continue
                     calling = True
                     out = await self.call(tool, {"conversation_id": cid, "tags": names})
+                    # Still unsure until the answer is read: the call ran, so an answer Athena can't read may hide a change.
+                    done, before, after = _tag_answer(tool, out)
                     calling = False
-                    done = [str(t) for t in (out.get("added") if tool == "add_tag" else out.get("removed")) or []]
                     (added if tool == "add_tag" else removed).extend(done)
-                    if out.get("tags_before") is not None and "ticket_tags_read" not in d.meta:
-                        d.meta["ticket_tags_read"] = list(out["tags_before"])
-                    if out.get("tags_after") is not None:
-                        d.meta["ticket_tags_written"] = list(out["tags_after"])
+                    if before is not None and "ticket_tags_read" not in d.meta:
+                        d.meta["ticket_tags_read"] = before
+                    if after is not None:
+                        d.meta["ticket_tags_written"] = after
             d.meta["ticket_tags"] = {"added": added, "removed": removed}
         except Exception as e:  # noqa: BLE001 - the reply is out; a tag problem is shown, never raised
             if added or removed:

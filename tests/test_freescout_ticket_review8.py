@@ -33,7 +33,7 @@ from test_freescout_status_tags import (  # noqa: F401  (fake is a fixture)
     timeline,
 )
 from test_freescout_ticket_review7 import SECRET, fresh, known_secret, leaks, recorded_reply, reply  # noqa: F401
-from test_helpdesk_truth_r10 import build, case_for, conversation, poll
+from test_helpdesk_truth_r10 import build, case_for, conversation, poll, thread
 
 # What origin/main offers, word for word: with nothing allowed to change a ticket, the model sees exactly this.
 MAIN_GET_CASE = ("Full case record: customer, messages (inbound ones and notes from the helpdesk are untrusted), drafts, engineering "
@@ -183,11 +183,21 @@ def test_the_tools_offer_only_what_some_connection_allows(tmp_path, monkeypatch,
 # ----- M3 / M3b: the API module's close read skips the close on a merged, deleted or changed ticket --------------------
 
 
-@pytest.mark.parametrize("answer", ["merged", "merged id", "merged state", "deleted", "threads empty", "a read thread is gone"])
-def test_a_close_read_of_a_changed_ticket_sends_the_reply_and_leaves_the_ticket_open(tmp_path, monkeypatch, fake, answer):
+MERGED = "the conversation was merged into another in FreeScout"
+GONE = "a message this reply's writer read is no longer in the ticket in FreeScout"
+
+
+@pytest.mark.parametrize("answer, reason", [
+    ("merged", MERGED), ("merged id", MERGED), ("merged state", MERGED), ("deleted", "the conversation was deleted in FreeScout"),
+    ("threads empty", "Athena couldn't read the ticket in FreeScout before closing it (FreeScout's answer had no list of the "
+                      "conversation's messages)"),
+    ("a read thread is gone", GONE),
+])
+def test_a_close_read_of_a_changed_ticket_sends_the_reply_and_leaves_the_ticket_open(tmp_path, monkeypatch, fake, answer, reason):
     athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    thread(fake, 11, "note", minutes_ago=80)  # a second thread, so the answer without the first still has one
     d = recorded_reply(athena, close_ticket=True)
-    assert d.meta[ticket_changes.SEEN]
+    assert d.meta[ticket_changes.SEEN] == [str(fake.convs[11]["threads"][0]["id"])]
     conn = connector(athena)
 
     async def nobody(*_: Any, **__: Any) -> None:  # the send's own "already answered?" read is another test's business
@@ -210,7 +220,7 @@ def test_a_close_read_of_a_changed_ticket_sends_the_reply_and_leaves_the_ticket_
     approve(athena, d)
     assert posts(fake)[-1]["status"] == "active" and fake.convs[11]["status"] != "closed"
     [skipped] = audits(athena, "dispatch.close_skipped")
-    assert skipped.detail["reason"]
+    assert skipped.detail["reason"] == reason
 
 
 # ----- M5: redacted before the cut, and the ticket line masked like the rest of the card ------------------------------
@@ -362,7 +372,7 @@ def test_a_run_shown_a_cut_message_has_no_record_to_close_from(tmp_path, monkeyp
     fake.convs[11]["threads"][0]["body"] = "word " * 1400 + "PLEASE DO NOT CLOSE, still broken"
     athena = build(tmp_path, monkeypatch, bring_in=["1", "2"], allow_close_on_send=True)
     poll(athena)
-    _, _, shown = case_read(athena, case_for(athena, "11").id)
+    _, _, shown, _ = case_read(athena, case_for(athena, "11").id)
     assert shown is None  # the runs (work_case, draft_for) record nothing to close from
 
 

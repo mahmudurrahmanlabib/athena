@@ -180,8 +180,10 @@ async def test_a_tag_list_freescout_mcp_cant_search_is_never_taken_as_whole(open
     await w.behave(tags=mode)
     ticket, notes = await ticket_changes.check(w.conn, "reply", {"close": True, "tags_add": ["billing-refund"]})
     assert ticket == {"close": True} and len(notes) == 1 and notes[0].endswith("so the tag change was left out")
-    with pytest.raises(ValueError, match="so the tag change wasn't saved"):
+    assert words in notes[0]  # this reason, not any error from inside the tag search
+    with pytest.raises(ValueError, match="so the tag change wasn't saved") as refused:
         await ticket_changes.check(w.conn, "reply", {"tags_add": ["billing-refund"]}, strict=True)
+    assert words in str(refused.value)
 
 
 async def test_a_server_without_the_tag_tools_keeps_the_close_and_leaves_the_tags_out(open_world):
@@ -208,6 +210,37 @@ async def test_a_tag_call_that_fails_leaves_the_reply_sent_once_and_says_whether
     [failed] = w.audits("dispatch.tags_failed")
     assert bool(failed.detail.get("unsure")) is unsure
     assert await w.calls("send_reply") == 1 and await w.calls("add_tag") == 1
+
+
+def unreadable_list(out: dict[str, Any]) -> Any:
+    return [out]
+
+
+def unlistable_before(out: dict[str, Any]) -> Any:
+    return {**out, "tags_before": 5}
+
+
+def added_as_text(out: dict[str, Any]) -> Any:
+    return {**out, "added": "billing"}
+
+
+@pytest.mark.parametrize("answer", [unreadable_list, unlistable_before, added_as_text])
+async def test_an_answer_athena_cant_read_after_a_tag_write_is_recorded_as_unsure(open_world, monkeypatch, answer):
+    """add_tag ran (the tag is on the ticket), but its answer can't be read: the ticket may have changed, so the record
+    says so, as for a lost answer."""
+    w = await ticket_world(open_world)
+    d = tagging(w, tags_add=["billing"])
+    real = fs_mod.McpConnection.call
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> Any:
+        text = await real(self, name, arguments)
+        return json.dumps(answer(json.loads(text))) if name == "add_tag" else text
+
+    monkeypatch.setattr(fs_mod.McpConnection, "call", call)
+    assert (await w.approve(d)).status == "sent" and await w.calls("add_tag") == 1
+    [failed] = w.audits("dispatch.tags_failed")
+    assert failed.detail.get("unsure") is True
+    assert "freescout-mcp's answer to add_tag" in failed.detail["error"] and w.audits("dispatch.tags_set") == []
 
 
 async def test_a_send_that_cannot_be_confirmed_changes_no_tags(open_world):
@@ -254,19 +287,25 @@ def new_customer_thread_without_id(conv: dict[str, Any]) -> None:
     conv["threads"].append({"type": "customer", "date": "Oct 29, 2026 09:00", "body": "PLEASE DO NOT CLOSE, still broken"})
 
 
-@pytest.mark.parametrize("change", [
-    pytest.param(lambda c: c.update(id=8), id="another-conversation"),
-    pytest.param(lambda c: c.update(threads=[]), id="no-threads"),
-    pytest.param(new_customer_thread_without_id, id="a-thread-without-its-id"),
-    pytest.param(None, id="no-answer"),
-    pytest.param(lambda c: c.update(merged_into=9), id="merged"),
-    pytest.param(lambda c: c.update(mergedIntoId=9), id="merged-id"),
-    pytest.param(lambda c: c.update(state="merged"), id="merged-state"),
-    pytest.param(lambda c: c.update(state="deleted"), id="deleted"),
-    pytest.param(lambda c: c.update(threads=[t for t in c["threads"] if t["thread_id"] != 71]), id="a-read-thread-is-gone"),
+CANT = "Athena couldn't read the ticket in FreeScout before closing it"
+NO_ID = f"{CANT} (freescout-mcp's answer had a message without its id, or none at all)"
+MERGED = "the conversation was merged into another in FreeScout"
+
+
+@pytest.mark.parametrize("change, reason", [
+    pytest.param(lambda c: c.update(id=8), f"{CANT} (freescout-mcp's answer wasn't this conversation)", id="another-conversation"),
+    pytest.param(lambda c: c.update(threads=[]), NO_ID, id="no-threads"),
+    pytest.param(new_customer_thread_without_id, NO_ID, id="a-thread-without-its-id"),
+    pytest.param(None, f"{CANT} (no answer in time)", id="no-answer"),
+    pytest.param(lambda c: c.update(merged_into=9), MERGED, id="merged"),
+    pytest.param(lambda c: c.update(mergedIntoId=9), MERGED, id="merged-id"),
+    pytest.param(lambda c: c.update(state="merged"), MERGED, id="merged-state"),
+    pytest.param(lambda c: c.update(state="deleted"), "the conversation was deleted in FreeScout", id="deleted"),
+    pytest.param(lambda c: c.update(threads=[t for t in c["threads"] if t["thread_id"] != 71]),
+                 "a message this reply's writer read is no longer in the ticket in FreeScout", id="a-read-thread-is-gone"),
 ])
 async def test_a_close_read_that_cant_stand_behind_the_close_sends_the_reply_and_leaves_the_ticket_open(open_world, monkeypatch,
-                                                                                                         change):
+                                                                                                         change, reason):
     monkeypatch.setattr(fs_mod, "CLOSE_READ_SECONDS", 0.5, raising=False)
     w = await ticket_world(open_world)
     d = closing(w)
@@ -274,7 +313,7 @@ async def test_a_close_read_that_cant_stand_behind_the_close_sends_the_reply_and
     assert (await asyncio.wait_for(w.approve(d), 15)).status == "sent"
     assert [s.get("status") for s in (await record(w))["sent"]] == [None]
     [skipped] = w.audits("dispatch.close_skipped")
-    assert skipped.detail["reason"]
+    assert skipped.detail["reason"] == reason
 
 
 async def test_a_close_read_that_drops_the_session_still_sends_the_reply_once_without_the_close(open_world, monkeypatch):

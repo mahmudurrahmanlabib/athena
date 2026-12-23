@@ -18,7 +18,7 @@ import httpx
 from sqlalchemy import or_, select
 
 from . import investigations, no_reply, permissions, product_voice, technical_level, ticket_changes
-from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, now
+from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, Outbound, now
 from .helpdesk import is_team_reply
 from .identity import Principal, read_only, read_only_words
 from .policy import NOT_REVIEWERS, Level
@@ -483,26 +483,30 @@ def _newest_first(msgs: list[Any]) -> list[Any]:
 
 MESSAGE_CHARS = 6000  # a message longer than this is cut in the case record
 CUT_NOTE = "A message was too long to show whole, so this ticket can't be closed from here."
+UNANSWERED_NOTE = ("A customer message older than the ones shown here has no reply after it, so this ticket can't be closed from "
+                   "here.")
 
 
 def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[str, Any]:
     return case_read(athena, case_id, messages=messages)[0]
 
 
-def case_read(athena: Athena, case_id: str, *, messages: int = 30) -> tuple[dict[str, Any], list[str], list[str] | None]:
+def case_read(athena: Athena, case_id: str, *, messages: int = 30) -> tuple[dict[str, Any], list[str], list[str] | None, str | None]:
     """The case record, and for a close on send (issue 178) the helpdesk threads behind it: those older than the
-    newest `messages` (not in the record, counted as read), and those of the messages it shows, newest first ("" for
-    one without a helpdesk id). All from one read of the case's messages, so a message stored meanwhile is in neither.
-    The shown threads are None when the record cuts a message (MESSAGE_CHARS): a cut message wasn't read whole, so
-    nothing read from this record may close the ticket."""
+    newest `messages` (not in the record), and those of the messages it shows, newest first ("" for one without a
+    helpdesk id). All from one read of the case's messages, so a message stored meanwhile is in neither. The shown
+    threads are None, with the reason last, when nothing read from this record may close the ticket: it cuts a message
+    (MESSAGE_CHARS), so that message wasn't read whole; or a customer message older than the record has no reply to the
+    customer after it (`_unanswered`), so nobody here read it. An older one that was answered counts as read."""
     with athena.db.session() as s:
         case = s.get(Case, case_id)
         if case is None or case.org_id != athena.config.organization_id:
             raise ValueError(f"unknown case {case_id}")
         customer = s.get(Customer, case.customer_id) if case.customer_id else None
-        every = _newest_first(list(s.execute(select(Message.id, Message.external_id, Message.created_at)
+        every = _newest_first(list(s.execute(select(Message.id, Message.external_id, Message.created_at, Message.direction)
                                              .where(Message.case_id == case_id)).all()))
         shown_rows, older = every[:messages], every[messages:]
+        unanswered = _unanswered(s, case_id, every, messages)
         by_id = {m.id: m for m in s.scalars(select(Message).where(Message.id.in_([r.id for r in shown_rows])))} if shown_rows else {}
         msgs = [by_id[r.id] for r in shown_rows if r.id in by_id]
         drafts = list(s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status.in_(("pending", "approved", "failed")))))
@@ -541,7 +545,25 @@ def case_read(athena: Athena, case_id: str, *, messages: int = 30) -> tuple[dict
 
         snapshot["flags"] = [as_dict(f) for f in athena.riskflags.active(case_id)]
     cut = any(not is_team_reply(m) and len(redact(m.body or "")) > MESSAGE_CHARS for m in msgs)
-    return snapshot, [str(r.external_id) for r in older if r.external_id], None if cut else [str(m.external_id or "") for m in msgs]
+    why = CUT_NOTE if cut else UNANSWERED_NOTE if unanswered else None
+    return snapshot, [str(r.external_id) for r in older if r.external_id], None if why else [str(m.external_id or "") for m in msgs], why
+
+
+def _unanswered(s: Any, case_id: str, every: list[Any], messages: int) -> bool:
+    """Issue 178: a customer message older than the newest `messages` (so not in the case record) with no reply to the
+    customer after it. Notes and run logs never count as an answer, and neither does an acknowledgment or a holding
+    reply Athena sent: they don't answer what the customer wrote. A teammate's reply in the helpdesk does."""
+    from .dispatch import HOLDING_KINDS
+
+    holding = {str(ref) for ref in s.scalars(select(Outbound.provider_ref).join(Draft, Draft.id == Outbound.draft_id).where(
+        Draft.case_id == case_id, Draft.kind.in_(HOLDING_KINDS), Outbound.status == "sent")) if ref}
+    answered = False
+    for n, r in enumerate(every):  # newest first
+        if r.direction == "outbound" and not (r.external_id and str(r.external_id) in holding):
+            answered = True
+        elif n >= messages and r.direction == "inbound" and not answered:
+            return True
+    return False
 
 
 def whole_items(result: dict[str, Any], key: str) -> int:
@@ -690,16 +712,17 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                      "needs_attention": c.needs_attention} for c in rows]
 
     async def get_case(i: dict[str, Any], ctx: ToolContext) -> Any:
-        record, older, shown = case_read(athena, i["case_id"])
+        record, older, shown, why = case_read(athena, i["case_id"])
         # A chat or an MCP client has no case task: the product's tone, sign-off and brief come with the record.
         voice = product_voice.for_case(athena, record["case"])
         if not closes(i["case_id"]):  # a marker is only for a close on send: without one, the answer is as before issue 178
             return {**record, "product_voice": voice} if voice else record
         # Issue 178: a marker for exactly what this answer shows, first so the cut at MAX_RESULT_CHARS never takes it.
-        # Messages older than the newest 30 count as read; of those 30, only the ones the answer holds whole. When even
-        # the newest doesn't fit, there is no marker, and a reply written from this answer never closes the ticket.
-        if shown is None:  # a cut message wasn't read whole: no marker, and the writer is told why
-            return {"ticket_note": CUT_NOTE, **record, **({"product_voice": voice} if voice else {})}
+        # Messages older than the newest 30 count as read when each customer message among them was answered; of those
+        # 30, only the ones the answer holds whole. When even the newest doesn't fit, there is no marker, and a reply
+        # written from this answer never closes the ticket.
+        if shown is None:  # a cut message, or an older one nobody answered: no marker, and the writer is told why
+            return {"ticket_note": why, **record, **({"product_voice": voice} if voice else {})}
         out = {"read_marker": ticket_changes.MARKER_PREFIX + "x" * 24, **record, **({"product_voice": voice} if voice else {})}
         whole = whole_items(out, "messages_newest_first")
         if shown and not whole:

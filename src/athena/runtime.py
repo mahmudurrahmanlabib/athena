@@ -807,9 +807,9 @@ class Athena:
             case.needs_attention = False  # claim it; new activity will raise the flag again
             learning = bool((case.meta or {}).get("learning_pending"))
         run_ctx = ctx or ToolContext(origin="proactive", case_id=case_id)
-        snapshot, older, shown = case_read(self, case_id)
+        snapshot, older, shown, _ = case_read(self, case_id)
         # Issue 178: the task holds this record whole, so the run was shown every thread in it, and those before it.
-        if shown is not None:  # a record that cuts a message records nothing to close from
+        if shown is not None:  # a record that cuts a message, or misses an unanswered one, records nothing to close from
             ticket_changes.ran_read(run_ctx.extra, case_id, [t for t in [*older, *shown] if t])
         if learning:
             reason = "This case is closed. Put on the knowledge hat: capture anything reusable it taught, then stop."
@@ -908,7 +908,7 @@ class Athena:
         else:
             reason = f"{name} asked for a draft reply on this case. " + self.draft_steps(ctx)
             work = f"Draft requested by {name}"
-        snapshot, older, shown = case_read(self, case_id)
+        snapshot, older, shown, _ = case_read(self, case_id)
         if shown is not None:  # issue 178: as in work_case
             ticket_changes.ran_read(ctx.extra, case_id, [t for t in [*older, *shown] if t])
         task = self._case_task(case_id, reason, snapshot=snapshot, work=work)

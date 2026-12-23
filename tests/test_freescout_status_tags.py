@@ -1711,25 +1711,37 @@ def test_a_read_marker_that_isnt_this_cases_gives_no_record(tmp_path, monkeypatc
     never_closes(athena, fake, last_draft(athena))
 
 
-def long_ticket(athena, fake, count: int = 40) -> None:
+def long_ticket(athena, fake, count: int = 40, *, answered: bool = False) -> None:
+    """`count` customer messages; `answered` puts a teammate's reply after the ten oldest, so the newest 30 are the
+    customer's and the older ones were answered."""
     from test_helpdesk_truth_r10 import thread
 
     for n in range(count - 1):
         thread(fake, 11, "customer", minutes_ago=80 - n)
+        if answered and n == 8:
+            thread(fake, 11, "message", minutes_ago=80 - n - 0.5)
     poll(athena)
 
 
 @pytest.mark.parametrize("how", ["work_case", "draft_for"])
 def test_a_forty_message_ticket_a_run_works_closes(tmp_path, monkeypatch, fake, how):
     athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    long_ticket(athena, fake, answered=True)
+    model_that_drafts(athena, fake, monkeypatch)
+    closes(athena, fake, worked(athena, how))  # the record shows the newest 30; the ten older ones were answered, so read
+
+
+@pytest.mark.parametrize("how", ["work_case", "draft_for"])
+def test_a_forty_message_ticket_whose_older_messages_nobody_answered_never_closes(tmp_path, monkeypatch, fake, how):
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
     long_ticket(athena, fake)
     model_that_drafts(athena, fake, monkeypatch)
-    closes(athena, fake, worked(athena, how))  # the case record shows the newest 30; the ten older ones count as read
+    never_closes(athena, fake, worked(athena, how))  # nobody read the ten older ones: the run records nothing
 
 
 def test_a_forty_message_ticket_closes_when_the_newest_messages_were_shown(tmp_path, monkeypatch, fake):
     athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
-    long_ticket(athena, fake)
+    long_ticket(athena, fake, answered=True)
     case_id = case_for(athena, "11").id
     out = asyncio.run(athena.toolbox.call("get_case", {"case_id": case_id}, ASK))
     shown = json.loads(out.content)
@@ -1737,7 +1749,7 @@ def test_a_forty_message_ticket_closes_when_the_newest_messages_were_shown(tmp_p
     kept = athena.db.kv_get(ticket_changes.MARKERS, shown["read_marker"])
     with athena.db.session() as s:
         stored = {m.external_id for m in s.scalars(select(Message).where(Message.case_id == case_id)) if m.external_id}
-    assert len(stored) >= 40 and set(kept["seen"]) == stored  # the ten older ones count as read
+    assert len(stored) >= 41 and set(kept["seen"]) == stored  # the ten older ones were answered, so they count as read
     closes(athena, fake, (draft_reply(athena, close_ticket=True, read_marker=shown["read_marker"]), last_draft(athena))[1])
 
 
