@@ -51,6 +51,7 @@ from .events import CUSTOMER_FACING_KINDS, OPEN_STATUSES
 from .helpdesk import (
     BROUGHT_IN,
     CLOSED_BY_CHECK,
+    HELD,
     LAST_READ,
     NEWEST_READ,
     SYNC_NS,
@@ -287,18 +288,19 @@ async def _careful(call: Callable[[], Awaitable[T]]) -> T:
         raise
 
 
-async def _helpdesk_answers(conn: Any) -> bool:
-    """Whether the helpdesk answers as itself: its mailbox list reads and still holds a mailbox this connection brings
-    in. A "not found" from a helpdesk that fails this is no proof a ticket was deleted."""
+async def _helpdesk_answers(conn: Any) -> set[str] | None:
+    """The mailboxes the helpdesk lists, when it answers as itself: its mailbox list reads and still holds a mailbox
+    this connection brings in. None otherwise: a "not found" from such a helpdesk is no proof a ticket was deleted."""
     try:
         names = await _careful(conn.list_mailboxes)
     except RateLimited:
         raise  # asked to slow down: the pass stops, it doesn't carry on reading
     except Exception as e:  # noqa: BLE001 - not answering is the answer
         log.warning("sync: the mailbox list of %s didn't read: %s", conn.name, e)
-        return False
+        return None
     wanted = conn.mailboxes_wanted()
-    return bool(names) and (wanted is None or any(str(b) in names for b in wanted))
+    listed = {str(b) for b in names or ()}
+    return listed if listed and (wanted is None or any(str(b) in listed for b in wanted)) else None
 
 
 @dataclass
@@ -322,13 +324,18 @@ class _CloseGuard:
     closes: int = 0
     ready: bool | None = None
     held: str | None = None
+    listed: set[str] = field(default_factory=set)  # the mailboxes the helpdesk listed (_helpdesk_answers)
+    unlisted: set[str] = field(default_factory=set)  # mailboxes off that list whose "not found" was held, this pass
 
-    async def allows(self, checked: int) -> bool:
+    async def allows(self, checked: int, mailbox: str | None = None) -> bool:
+        """`mailbox`: the case's own, for a "not found". Its tickets prove nothing while the helpdesk doesn't list it
+        (renumbered, or the API key no longer sees it), however well another mailbox answers."""
         if self.held is not None:
             return False
         if self.ready is None:
             try:
-                self.ready = await _helpdesk_answers(self.conn)
+                listed = await _helpdesk_answers(self.conn)
+                self.ready, self.listed = listed is not None, listed or set()
             except RateLimited as e:
                 self.hold(f"FreeScout asked Athena to slow down ({e})", checked)
                 raise
@@ -337,6 +344,13 @@ class _CloseGuard:
             if not self.ready:
                 return self.hold("the helpdesk's mailbox list didn't read, or no longer holds a mailbox this connection "
                                  "brings in", checked)
+        if mailbox is not None and str(mailbox) not in self.listed:
+            if str(mailbox) not in self.unlisted and not self.dry_run:  # one audit line a mailbox a pass
+                self.athena.db.audit(self.athena.config.organization_id, "athena", "helpdesk.closes_held", None,
+                                     connector=self.conn.name, mailbox=str(mailbox), closed=self.closes, checked=checked,
+                                     why="the helpdesk's mailbox list doesn't hold this case's mailbox")
+            self.unlisted.add(str(mailbox))
+            return False
         if self.limited and (self.closes >= GONE_MAX or self.closes + 1 > GONE_SHARE * checked + GONE_ALLOW):
             return self.hold(f"{self.closes} cases were closed for a deleted, moved or merged ticket out of {checked} "
                              "checked; the rest wait for the next pass", checked)
@@ -477,7 +491,7 @@ async def _not_found(athena: Athena, conn: Any, guard: _CloseGuard, cases: list[
         if time.time() - first < GONE_CONFIRM:
             result.not_found += 1
             continue
-        if await guard.allows(checked):
+        if await guard.allows(checked, case.get("mailbox_id")):
             _close_gone(athena, conn, case, ("deleted", "its ticket is gone from the helpdesk (deleted)"), result, dry_run)
             if not dry_run:
                 missing.pop(case["id"], None)
@@ -622,6 +636,7 @@ class BringInResult:
     errors: int = 0
     reopened: int = 0  # of `brought`, cases the check had closed as deleted, moved or merged, open again
     busy: str | None = None  # another bring-in holds the lease (_lease): who, and since when
+    slowed: bool = False  # FreeScout asked to slow down (a 429) and a connection stopped: tried again later (`tick`)
     mailboxes: dict[str, dict[str, Any]] = field(default_factory=dict)  # "<connector>:<mailbox>" -> its counts
     mark: str | None = field(default=None, repr=False)  # the mark of the last ticket left UNFINISHED
     owner: int | None = field(default=None, repr=False)  # the owner of the last ticket left to its OWNER
@@ -680,11 +695,20 @@ class _Passed:
             return False
         if "owner" in got:
             # Left to its owner by its read: read again once it changes, or once the setting takes that owner in (a
-            # change of `assignees` doesn't move `updatedAt`).
-            return got.get("u") == row.get("updatedAt") and hasattr(self.conn, "takes") and not self.conn.takes(got["owner"])
+            # change of `assignees` doesn't move `updatedAt`), or the listing names another owner (FreeScout may give
+            # no `updatedAt`, or a new owner in the same second). A ticket with no such time is read each pass.
+            return self.left_to_owner(row) and got.get("u") is not None and got.get("u") == row.get("updatedAt")
         if got.get("next") is not None:
             return time.time() < float(got["next"])
         return got.get("u") is not None and got.get("u") == row.get("updatedAt")
+
+    def left_to_owner(self, row: dict[str, Any]) -> bool:
+        """Whether this listed ticket is, as far as is known, someone's the connection leaves out: its read said so, the
+        setting still leaves that owner out, and the listing names no other owner."""
+        got = self.seen.get(row["id"]) or self.unfinished.get(row["id"]) or {}
+        if "owner" not in got or not hasattr(self.conn, "takes") or self.conn.takes(got["owner"]):
+            return False
+        return (listed := _owner(row)) is None or listed == got["owner"]
 
     def note(self, row: dict[str, Any], box: str, outcome: str, mark: str | None, owner: int | None = None) -> None:
         ref, was = row["id"], self.seen.get(row["id"]) or self.unfinished.get(row["id"]) or {}
@@ -845,6 +869,7 @@ async def bring_in(athena: Athena, *, mailbox: str | None = None, dry_run: bool 
             except RateLimited as e:
                 log.warning("bring in: %s stopped for this pass: %s", conn.name, e)
                 result.errors += 1
+                result.slowed = True
     except LeaseLost as e:
         log.warning("bring in stopped: %s", e)
         result.errors += 1
@@ -890,6 +915,8 @@ async def _bring_in_connector(athena: Athena, conn: Any, result: BringInResult, 
                 log.warning("bring in: listing %s mailbox %s failed: %s", conn.name, box, e)
                 result.errors += 1
                 continue
+            if not dry_run:  # a listing can be long (many pages, a slow helpdesk): renewed after it too, not only a read
+                _renew(athena)
             if complete:
                 passed.listed[box] = {row["id"] for row in rows}
             # Someone else's tickets (`assignees`, #168) are never read, cost none of the cap, and aren't counted as open
@@ -912,8 +939,10 @@ async def _bring_in_connector(athena: Athena, conn: Any, result: BringInResult, 
                     finishing = passed.mark_of(ref)
                     if finishing is None and (not _wanted(known.get(ref)) or (hasattr(conn, "merged") and conn.merged(row))):
                         continue
-                    if finishing is None and _left_to_poll(poll, row):
-                        continue  # the poll has yet to reach it: it takes it in as a live ticket, notices and all
+                    if finishing is None and ref not in known and _left_to_poll(poll, row):
+                        # The poll has yet to reach it: it takes it in as a live ticket, notices and all. Not a ticket
+                        # whose case the check closed: only the bring-in undoes that close (_reopen), the poll never does.
+                        continue
                     if passed.skip(row):
                         result.passed += 1
                         continue
@@ -944,18 +973,29 @@ async def _bring_in_connector(athena: Athena, conn: Any, result: BringInResult, 
                         if gap:
                             await asyncio.sleep(gap)
             finally:
+                # A ticket whose read found it someone else's, the listing not saying so, counts with theirs too.
+                owned = {row["id"] for row in rows if passed.left_to_owner(row)}
+                entry["open"], entry["others"] = len(rows) - len(owned), len(theirs) + len(owned)
                 after = _latest_cases(athena, conn.name, refs)
-                entry["with_case"] = sum(1 for ref in refs if (k := after.get(ref)) is not None and k.open)
+                entry["with_case"] = sum(1 for ref in refs if ref not in owned and (k := after.get(ref)) is not None and k.open)
                 result.mailboxes[f"{conn.name}:{box}"] = entry
                 counts[box] = entry
     except LeaseLost:
         lost = True
         raise
     finally:
+        stopped: LeaseLost | None = None
+        if not lost and not dry_run:  # held up since the last renewal: checked once more before anything is written
+            try:
+                _renew(athena)
+            except LeaseLost as e:
+                stopped, lost = e, True
         if not lost:  # the process that took the lease over keeps its own memory: this one writes nothing more
             passed.save()
             if not dry_run and result.mailboxes:
                 athena.db.kv_set(NS, f"open:{conn.name}", counts)
+    if stopped is not None:
+        raise stopped  # the whole bring-in stops (bring_in), the other connections too
 
 
 def _hold_for_owner(athena: Athena, conn: Any, passed: _Passed, row: dict[str, Any], box: str, mark_at: str,
@@ -976,6 +1016,9 @@ def _hold_for_owner(athena: Athena, conn: Any, passed: _Passed, row: dict[str, A
             case_id = case.id
             if case.status in OPEN_STATUSES and (case.waiting_since is not None or case.needs_attention):
                 case.waiting_since, case.needs_attention = None, False
+            if not (mark := (case.meta or {}).get(BROUGHT_IN) or {}).get(HELD):
+                # So the cleared wait doesn't read as the team having answered: no alert, nudge or quest for it.
+                case.meta = {**(case.meta or {}), BROUGHT_IN: {**mark, HELD: True}}
     if was.get("told") == owner:  # once per owner, however often the case came back on the queue meanwhile
         return
     passed.unfinished[ref]["told"] = owner
@@ -1151,6 +1194,8 @@ async def _bring_in_one(athena: Athena, conn: Any, cid: str, names: dict[str, st
         if ((case.meta or {}).get(BROUGHT_IN) or {}).get("at") != mark["at"]:
             result.skipped += 1  # another process took this ticket in meanwhile: its case is its own
             return RACED
+        if (held := (case.meta or {}).get(BROUGHT_IN) or {}).get(HELD):  # back with someone on the list
+            case.meta = {**(case.meta or {}), BROUGHT_IN: {k: v for k, v in held.items() if k != HELD}}
         if case.status in OPEN_STATUSES:
             spoke_last = conn.customer_spoke_last(conv) if hasattr(conn, "customer_spoke_last") else case.waiting_since is not None
             if spoke_last and (case.waiting_since is None or reopened is not None):
@@ -1223,6 +1268,9 @@ async def first_bring_in(athena: Athena, due: dict[str, set[str]]) -> dict[str, 
         log.exception("first bring-in failed")
         result = BringInResult(errors=1)
     _mark_swept(athena, result, due)
+    if result.slowed:  # every bring-in waits ten minutes, then one pass for all mailboxes (`tick`); Health says why
+        athena.db.kv_set(NS, "bring_in_due", time.time() + BUSY_RETRY)
+        athena.db.kv_set(NS, "last", {**(athena.db.kv_get(NS, "last") or {}), "slowed": True})
     athena.db.audit(athena.config.organization_id, "athena", "helpdesk.brought_in", None,
                     mailboxes=sorted(f"{c}:{b}" for c, bs in due.items() for b in bs), **result.summary())
     return result.summary()
@@ -1246,7 +1294,7 @@ async def daily(athena: Athena) -> dict[str, Any]:
                 athena.db.kv_set(NS, "bring_in_due", time.time() + BUSY_RETRY)
             else:
                 brought = await bring_in(athena, limit=max(DAILY_LIMIT - result.checked, BRING_IN_SHARE))
-                last = _with_bring_in(last, brought, result.errors)
+                last = {**_with_bring_in(last, brought, result.errors), **({"slowed": True} if brought.slowed else {})}
                 _after_bring_in(athena, brought)
         else:
             result = await sync(athena, open_only=True, limit=DAILY_LIMIT)
@@ -1267,9 +1315,9 @@ def _with_bring_in(last: dict[str, Any], brought: BringInResult, sync_errors: in
 
 def _after_bring_in(athena: Athena, brought: BringInResult) -> None:
     """A bring-in that found another one running is tried again a little later (`tick`), and audited; one that ran
-    marks the mailboxes it listed as swept."""
+    marks the mailboxes it listed as swept. One FreeScout asked to slow down is tried again a little later too."""
     if brought.busy is None:
-        athena.db.kv_set(NS, "bring_in_due", None)
+        athena.db.kv_set(NS, "bring_in_due", time.time() + BUSY_RETRY if brought.slowed else None)
         _mark_swept(athena, brought)
         return
     athena.db.kv_set(NS, "bring_in_due", time.time() + BUSY_RETRY)
@@ -1299,7 +1347,8 @@ async def bring_in_again(athena: Athena) -> dict[str, Any]:
         return BringInResult(errors=1).summary()
     _after_bring_in(athena, brought)
     last = {k: v for k, v in (athena.db.kv_get(NS, "last") or {}).items() if k not in ("busy", "slowed")}
-    athena.db.kv_set(NS, "last", _with_bring_in(last, brought, int(last.get("sync_errors", 0) or 0)))
+    last = _with_bring_in(last, brought, int(last.get("sync_errors", 0) or 0))
+    athena.db.kv_set(NS, "last", {**last, "slowed": True} if brought.slowed else last)
     return brought.summary()
 
 
@@ -1315,11 +1364,12 @@ def tick(athena: Athena) -> str | None:
     if athena.db.kv_get(NS, "daily") != now().date().isoformat():
         task = asyncio.create_task(daily(athena))
         state = "started"
+    elif _open_tickets(athena) and _bring_in_due(athena):
+        # The put-off pass first: it lists every mailbox, a new one too, so one pass after the wait, not two in a row
+        task = asyncio.create_task(bring_in_again(athena))
+        state = "bringing in"
     elif _open_tickets(athena) and not _bring_in_waits(athena) and (due := _first_bring_in_due(athena)):
         task = asyncio.create_task(first_bring_in(athena, due))
-        state = "bringing in"
-    elif _open_tickets(athena) and _bring_in_due(athena):
-        task = asyncio.create_task(bring_in_again(athena))
         state = "bringing in"
     else:
         return None

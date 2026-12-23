@@ -18,6 +18,7 @@ from .db import Case, Customer, Database, DevIssue, Draft, Event, Incident, Inci
 from .followups import note_inbound
 from .helpdesk import (
     BROUGHT_IN,
+    HELD,
     WROTE_AFTER,
     brought_in_at,
     display_name,
@@ -363,6 +364,7 @@ class Intake:
                     # connection's `assignees` leaves out. It stays off the queue, as the bring-in left it, and no draft
                     # is run for it; it is finished if the ticket comes back to someone on the list.
                     case.waiting_since, case.needs_attention = None, False
+                    case.meta = {**(case.meta or {}), BROUGHT_IN: {**((case.meta or {}).get(BROUGHT_IN) or {}), HELD: True}}
                 if p.get("number") not in (None, ""):
                     case.external_number = str(p["number"])[:40]
                 if not created and held is None:
@@ -740,8 +742,14 @@ class Intake:
             mark = (case.meta or {}).get(BROUGHT_IN)
             waits = parse_time(p.get("waiting_since"))
             untimed = "waiting_since" not in p  # a wait whose message has no readable time (status_event's keep_untimed)
+            mark_at = parse_time(mark.get("at")) if isinstance(mark, dict) else None
+            # Issue #180: the customer still waits from before the bring-in and hasn't written since. FreeScout's time
+            # for that wait can be later than the mark when its clock runs ahead of Athena's; it is the same wait. A
+            # later check or poll keeps it; the bring-in's own passes settle the wait and the mark themselves.
+            old_wait = isinstance(mark, dict) and mark_at is not None and not mark.get(WROTE_AFTER) and not p.get("bring_in") \
+                and case.waiting_since is not None and case.waiting_since <= mark_at
             if target == "awaiting_customer" and (waits is not None or untimed) and isinstance(mark, dict) \
-                    and (waits is None or parse_time(mark.get("at")) is None or waits <= parse_time(mark.get("at"))):
+                    and (waits is None or mark_at is None or waits <= mark_at or old_wait):
                 # A ticket brought in (issue #180) that the helpdesk keeps as pending while the customer still waits
                 # from before: the customer spoke last, so the team owes the answer, as the bring-in decided. A wait
                 # that began after the bring-in is an ordinary one: pending means what it always does.
@@ -763,6 +771,8 @@ class Intake:
                 case.status = changes["status"] = target
             if "waiting_since" in p and case.status != "closed":
                 waiting = parse_time(p.get("waiting_since"))
+                if old_wait and waiting is not None and mark_at is not None and waiting > mark_at:
+                    waiting = case.waiting_since  # the wait from before the bring-in stays, as intake kept it
                 if waiting != case.waiting_since:
                     case.waiting_since = waiting
                     changes["waiting_since"] = waiting.isoformat() if waiting else None

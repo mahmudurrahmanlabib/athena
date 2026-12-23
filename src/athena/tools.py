@@ -711,7 +711,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
 
     async def resolve_case(i: dict[str, Any], ctx: ToolContext) -> Any:
         athena.supervisor.resolve(i["case_id"], root_cause=i["root_cause"], resolution=i["resolution"],
-                                  evidence=i["evidence"], actor=ctx.actor)
+                                  evidence=i["evidence"], actor=ctx.actor, background=background_run(ctx))
         return "Resolved. Customer cases get two scheduled follow-ups; other cases are closed."
 
     async def propose_knowledge(i: dict[str, Any], ctx: ToolContext) -> Any:

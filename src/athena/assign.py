@@ -12,7 +12,8 @@ Per product (`product.settings.auto_assign`, else `policy.auto_assign`, default 
 - assign: the pick is assigned the way "Take it" does (owner_sla.take): in Athena, and in FreeScout when Athena knows
   their FreeScout user.
 A product whose routine is switched off on the Routines page counts as off. A ticket someone pressed "I'm on it" for
-is left alone: somebody already has it.
+is left alone: somebody already has it. So is a ticket brought in from the helpdesk while already waiting (issue #180),
+until its customer writes again.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from sqlalchemy import or_, select
 from . import owner_sla, routines
 from .db import KV, Case, Product, now
 from .events import OPEN_STATUSES
+from .helpdesk import brought_in_quiet
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -80,7 +82,10 @@ async def tick(athena: Athena, at: datetime | None = None) -> dict[str, int] | N
             load[holder] = load.get(holder, 0) + 1
     cap = max(1, int(athena.config.policy.auto_assign_max_open))
     default = mode_of(athena, None, off)
-    candidates = [c for c in waiting if _unowned(c) and c.id not in claimed and modes.get(c.product_id or "", default) != "off"]
+    # A ticket brought in while already waiting (issue #180) is left alone until its customer writes again: no owner
+    # in the helpdesk, no suggestion, and no room in the batch taken from the tickets that came in since
+    candidates = [c for c in waiting if _unowned(c) and c.id not in claimed and modes.get(c.product_id or "", default) != "off"
+                  and not brought_in_quiet(c)]
     by_id = {p.id: p for p in everyone}
     for case in candidates[:BATCH]:
         mode = modes.get(case.product_id or "", default)

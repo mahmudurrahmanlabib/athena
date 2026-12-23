@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from .adoption import adoption, shows_adoption
 from .db import AgentRun, Case, DevIssue, Draft, Incident, ScheduledJob, now
 from .events import OPEN_STATUSES
+from .helpdesk import brought_in_at
 from .scope import Scope
 
 if TYPE_CHECKING:
@@ -47,8 +48,10 @@ def metrics(athena: Athena, days: int = 7, *, scope: Scope | None = None) -> dic
     def minutes(deltas: list[timedelta]) -> float | None:
         return round(median(d.total_seconds() / 60 for d in deltas), 1) if deltas else None
 
+    # A ticket brought in from the helpdesk (issue #180) is no new case, and its wait didn't start at the bring-in
+    created = [c for c in created if brought_in_at(c) is None]
     ack = [c.first_response_at - c.created_at for c in created if c.first_response_at]
-    ttr = [c.resolved_at - c.created_at for c in resolved if c.resolved_at]
+    ttr = [c.resolved_at - c.created_at for c in resolved if c.resolved_at and brought_in_at(c) is None]
     return {
         "window_days": days,
         "new_customer_cases": len(created),

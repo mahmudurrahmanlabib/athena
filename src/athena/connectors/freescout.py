@@ -575,10 +575,10 @@ class FreeScout(Connector):
         return out
 
     def brought_in_case(self, cid: str) -> bool:
-        """Whether Athena's case for this conversation was brought in (issue #180, with its flag on). Its later reads
-        follow the bring-in's: a customer message that isn't published is none, and an untimed wait stays."""
-        if not self.ctx.config.feature("helpdesk_open_tickets"):
-            return False
+        """Whether Athena's case for this conversation was brought in (issue #180). Its later reads follow the
+        bring-in's: a customer message that isn't published is none, and an untimed wait stays. By the case's mark, not
+        the flag: `athena sync helpdesk --missing` brings tickets in with the flag off too, and a case brought in stays
+        read as one after the flag is turned off."""
         from ..helpdesk import BROUGHT_IN
 
         with self.ctx.db.session() as s:

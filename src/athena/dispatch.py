@@ -291,12 +291,16 @@ class Dispatcher:
         return now().replace(tzinfo=ZoneInfo("UTC")).astimezone(zone).date().isoformat()
 
     def brought_in_waiting(self, case_ids: list[str]) -> int:
-        """How many of these cases still have a customer reply waiting for approval: what the notice counts."""
+        """How many of these cases still have a customer reply waiting for approval with its card held: what the notice
+        counts. A ticket whose customer wrote again since alerts as any other, and its draft got its own card, so the
+        notice leaves it out."""
         if not case_ids:
             return 0
         with self.db.session() as s:
-            return int(s.scalar(select(func.count(func.distinct(Draft.case_id))).where(
-                Draft.case_id.in_(case_ids), Draft.status == "pending", Draft.kind.in_(HELD_KINDS))) or 0)
+            drafts = s.scalars(select(Draft).where(
+                Draft.case_id.in_(case_ids), Draft.status == "pending", Draft.kind.in_(HELD_KINDS))).all()
+            held = {d.case_id for d in drafts if (d.meta or {}).get(NOTICE_HELD) == "brought_in"}
+            return sum(1 for cid in held if (case := s.get(Case, cid)) is not None and brought_in_quiet(case))
 
     async def notify_brought_in_drafts(self) -> int | None:
         """The day's one notice for the drafts held from the team channel (_held_for_bring_in): "N brought-in tickets

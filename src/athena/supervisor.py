@@ -19,7 +19,7 @@ from .autosend import AutoSender
 from .db import Case, Customer, Database, DevIssue, Draft, Message, Outbound, ScheduledJob, now
 from .events import OPEN_STATUSES
 from .evidence import as_list
-from .helpdesk import brought_in_quiet
+from .helpdesk import BROUGHT_IN, RESOLVED_UNSEEN, brought_in_quiet
 from .investigations import evidence_text
 from .policy import Level
 
@@ -69,8 +69,9 @@ class Supervisor:
                 j.status = "cancelled"
             return len(jobs)
 
-    def resolve(self, case_id: str, *, root_cause: str, resolution: str, evidence: list[str], actor: str) -> Case:
-        """Resolution needs evidence. Confidence alone is not proof."""
+    def resolve(self, case_id: str, *, root_cause: str, resolution: str, evidence: list[str], actor: str,
+                background: bool = False) -> Case:
+        """Resolution needs evidence. Confidence alone is not proof. `background`: a run nobody asked for resolved it."""
         if not evidence or not any(evidence_text(e).strip() for e in as_list(evidence)):
             raise ValueError("resolution requires verification evidence (health check, customer confirmation, deployed fix, ...)")
         with self.db.session() as s:
@@ -82,6 +83,11 @@ class Supervisor:
             case.needs_attention = False
             case.last_activity_at = now()
             case.meta = {**(case.meta or {}), "verification_evidence": evidence}
+            if isinstance(mark := case.meta.get(BROUGHT_IN), dict):
+                # Issue #180: a ticket brought in and still quiet, resolved by a background run, has had no person on it.
+                # A person resolving it later (after a reopen) is a person acting: the mark goes.
+                unseen = {RESOLVED_UNSEEN: now().isoformat()} if background and brought_in_quiet(case) else {}
+                case.meta = {**case.meta, BROUGHT_IN: {**{k: v for k, v in mark.items() if k != RESOLVED_UNSEEN}, **unseen}}
             resolved_at, kind = case.resolved_at, case.kind
             withdrawn = self._withdraw(s, case_id, "resolve" if kind == "customer" else "close", actor)
         self.db.audit(self.org_id, actor, "case.resolved", case_id, root_cause=root_cause, evidence=evidence)
@@ -284,6 +290,9 @@ class Supervisor:
         with self.db.session() as s:
             stalled = s.scalars(select(Case).where(Case.org_id == self.org_id, Case.last_activity_at <= cutoff,
                                                    Case.status.in_(("new", "triaged", "investigating", "escalated")))).all()
+            # A ticket brought in already waiting (issue #180) was flagged once, at the bring-in: flagging it again here
+            # would start a background run on it each time one claims it, for each old ticket. Until its customer writes.
+            stalled = [c for c in stalled if not brought_in_quiet(c)]
             for c in stalled:
                 c.needs_attention = True
         off = routines.all_switched_off(self.db)
@@ -291,8 +300,6 @@ class Supervisor:
         for c in stalled:
             if "stalled" in off.get(c.product_id or "", ()):
                 continue  # still flagged for attention; only the alert is switched off for this project
-            if brought_in_quiet(c):
-                continue  # brought in already waiting (issue #180): flagged too, but no alert for each one
             if self._once("stall_alert", c.id, at.date().isoformat()):
                 hold, chasing = await self._stall_judged(c, cutoff)
                 if hold:

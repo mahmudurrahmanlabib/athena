@@ -16,7 +16,7 @@ from ..connectors.chat_bot import Button, Row
 from ..db import Case, Customer, Draft, Message, now
 from ..db_feedback import CsatResponse, ReviewInvite
 from ..events import InboundEvent, IngestResult
-from ..helpdesk import NOBODY_TO_ASK, closed_by_check
+from ..helpdesk import NOBODY_TO_ASK, closed_by_check, resolved_unseen
 from ..no_reply import closed_quietly
 from ..owner_sla import send_private
 from ..ownership import owner_now, product_lead
@@ -87,6 +87,8 @@ class Feedback:
         for case in due:
             if not (case.meta or {}).get("verification_evidence"):
                 continue  # only after a verified resolution
+            if resolved_unseen(case):
+                continue  # issue #180: brought in, and resolved by a background run before any person looked at it
             if self._product_settings(case.product_id).get("csat", True) is False or not self._can_deliver(case):
                 continue
             with self.db.session() as s:

@@ -129,13 +129,20 @@ def _read_by_id(mark: dict[str, Any], external_id: str | None) -> bool | None:
     return int(key) <= int(last) if key.isdigit() and last.isdigit() else None
 
 
+HELD = "held_for_owner"  # in the brought-in mark: the bring-in left the half-built case's ticket to someone left out
+
+
 def brought_in_quiet(case: Any) -> bool:
     """Whether the team hears nothing for each case about this ticket (issue #180): no first-response or stall alert,
     owner nudge, SLA digest line or approval card for a draft a background run wrote. Only while the customer still
     waits from before the bring-in and hasn't written since: once they write again, or the team has answered, the case
-    alerts as any other. brought_in_wait above decides what goes to the customer, and stays as it is."""
+    alerts as any other. A case the bring-in left to an owner the connection's `assignees` leaves out (HELD) stays quiet
+    while it is off the queue: its ticket is someone else's. brought_in_wait above decides what goes to the customer,
+    and stays as it is."""
     mark = (getattr(case, "meta", None) or {}).get(BROUGHT_IN)
     waiting = getattr(case, "waiting_since", None)
+    if isinstance(mark, dict) and mark.get(HELD) and waiting is None:
+        return True  # left to an owner the connection leaves out: the wait was cleared for them, not answered
     if not isinstance(mark, dict) or mark.get(WROTE_AFTER) or waiting is None:
         return False
     at = parse_time(mark.get("at"))
@@ -169,6 +176,16 @@ def brought_in_at(case: Any) -> datetime | None:
     """When Athena brought this case's ticket in from the helpdesk (issue #180), or None for any other case."""
     mark = (getattr(case, "meta", None) or {}).get(BROUGHT_IN)
     return parse_time(mark.get("at")) if isinstance(mark, dict) else None
+
+
+RESOLVED_UNSEEN = "resolved_unseen"  # in the brought-in mark: a background run resolved the case while it was still quiet
+
+
+def resolved_unseen(case: Any) -> bool:
+    """Whether a background run resolved this brought-in case while it was still quiet, with no person having acted on it
+    since the bring-in (issue #180): no survey and no follow-up goes to its customer on the AI's word alone."""
+    mark = (getattr(case, "meta", None) or {}).get(BROUGHT_IN)
+    return isinstance(mark, dict) and bool(mark.get(RESOLVED_UNSEEN))
 
 
 SYNC_NS = "helpdesk_sync"  # where the helpdesk check and the bring-in keep what they remember (helpdesk_sync.NS)

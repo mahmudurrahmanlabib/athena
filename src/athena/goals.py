@@ -33,6 +33,7 @@ from .db import AuditEvent, Case, Customer, DevIssue, Draft, Knowledge, Outbound
 from .db_feedback import CsatResponse
 from .db_goals import Goal
 from .events import OPEN_STATUSES
+from .helpdesk import brought_in_quiet
 from .permissions import triages_unassigned
 from .scope import scope_for
 
@@ -437,21 +438,29 @@ def _candidates(athena: Athena, who: Principal, at: datetime, tz: str) -> list[t
     day_end = _utc(local_now(tz, at).date() + timedelta(days=1), tz)
     out: list[tuple[str, str, str, str]] = []
     with athena.db.session() as s:
-        drafts = s.scalars(select(Draft).where(Draft.status == "pending").order_by(Draft.created_at).limit(50)).all()
+        drafts = s.scalars(select(Draft).where(Draft.status == "pending").order_by(Draft.created_at)).all()
         for d in drafts:
             case = s.get(Case, d.case_id) if d.case_id else None
             if d.case_id and not scope.allows_case(case):
                 continue
             if not athena.policy.can_approve(who, d.required_level, case.product_id if case else None):
                 continue
+            if athena.dispatcher.card_held(d):
+                continue  # issue #180: a brought-in ticket's draft gets no card anywhere; the day's one notice counts it
             out.append((f"approval:{d.id}", "approval", d.id, ""))
             if len([o for o in out if o[1] == "approval"]) >= 5:
                 break
+        due = 0
         for c in s.scalars(scope.filter_cases(select(Case).where(
                 Case.org_id == org, Case.kind == "customer", Case.status.in_(OPEN_STATUSES), Case.first_response_at.is_(None),
                 Case.created_at <= at - timedelta(minutes=policy.first_response_minutes / 2), _mine(who)))
-                .order_by(Case.created_at).limit(5)):
+                .order_by(Case.created_at)):
+            if brought_in_quiet(c):
+                continue  # issue #180: the customer waits from before the bring-in, and a person answers that wait
             out.append((f"sla:{c.id}", "sla", c.id, ""))
+            due += 1
+            if due >= 5:
+                break
         for job, _case in s.execute(scope.filter_cases(select(ScheduledJob, Case).join(Case, Case.id == ScheduledJob.case_id).where(
                 ScheduledJob.status == "pending", ScheduledJob.kind.in_(("followup_1", "followup_2")), ScheduledJob.due_at < day_end,
                 _mine(who))).order_by(ScheduledJob.due_at).limit(5)):
