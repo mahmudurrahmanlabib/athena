@@ -420,6 +420,31 @@ Built-in tools available to the model, with their autonomy level:
 
 Connectors add their own tools: FreeScout conversation reader, GitHub issue search and reader, and release lister. Every tool on a configured MCP server becomes an Athena tool at that server's level, with an optional allowlist. A server's `origins` says which runs are offered its tools (docs/CONNECTORS.md). Tool inputs are validated against their schemas, tool output is redacted and truncated, and every tool failure is returned to the model rather than crashing the run.
 
+## Global search
+
+One box finds cases, drafts waiting for approval, knowledge, incidents and engineering issues. It is in the top bar of
+every console page (⌘K, Ctrl+K or `/`); with the chat app in front, it is the chat app's ⌘K palette, also from inside a
+console page shown there. The arrow keys move, Enter opens, Esc closes.
+
+- **What it looks in.** Cases: subject, summary, customer name and email, case id, ticket number, internal notes (the
+  first 6,000 characters), root cause and fix. Drafts: subject, destination, text and id. Knowledge: verified, proposed
+  and waiting for review, also by its id. Incidents: title and affected resources. Engineering issues: title and address.
+  The customer's own messages aren't searched.
+- **How it matches.** Every word must be there, in any order, as the start of a word: `ref pri` finds "Refund for Priya".
+  Case and accents don't matter on SQLite; on PostgreSQL accents do. When few knowledge entries have every word, up to
+  three *close matches* follow, from the knowledge search (by meaning too with `hybrid_search` on).
+- **Only what you may open.** Results are narrowed to your scope before they are ranked, cut or paged. There are no
+  totals, only "Show more". Without `team_scope`, everyone signed in searches everything, as on the pages.
+
+| Role (with `team_scope`) | Finds |
+|---|---|
+| Admin, Lead, Viewer | Everything, as on the pages: they see all products |
+| Engineer | Cases of their products, teams and inboxes, with their drafts and issues; cases without a product when *unassigned cases visible* is on; their products' knowledge. Not incidents, drafts without a case, other people's personal inboxes, or knowledge about a customer whose cases they can't open |
+
+- **Private.** The words travel in the request's body (`POST /api/search`) and are neither logged nor audited. Secrets are
+  redacted before matching, so a search can't confirm a guessed password.
+- **Fast.** The database keeps its own index (`search_docs`: FTS5 on SQLite, GIN on PostgreSQL), filled by triggers.
+
 ## Ways to work with Athena
 
 **Web console** (`athena serve`, HTTP Basic auth per reviewer)

@@ -477,7 +477,7 @@ terminal and no web search of its own. Agents bring their own tools, memory, MCP
 | Shortcut | Action |
 |---|---|
 | `⌘N` / `Ctrl+N` | New chat |
-| `⌘K` | Search chats, actions and settings |
+| `⌘K` | Search chats, actions and settings; with Athena, also cases, drafts to approve, knowledge, incidents and engineering issues, as far as you may open them |
 | `⌘M` | Switch model (in an agent chat: the agent's model menu) |
 | `⌘P` | Go to file (in Files) |
 | `⌘\` | Collapse or expand the sidebar |

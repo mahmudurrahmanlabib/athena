@@ -41,13 +41,14 @@ SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 DURING_CHANGE = {"/api/auth/session", "/api/auth/password", "/api/auth/logout", "/account", "/account/password", "/logout"}
 # The only writes a Viewer may make (round 8: Viewers see everything and change nothing): their own sign-in essentials
 # (sign out, their password, two-factor, an MCP client's sign-in), chatting with Athena (whose tools refuse a Viewer
-# anything that changes something: tools.Toolbox.call), its read-aloud and dictation, and marking their own
-# notifications seen. Every other POST, PUT, PATCH and DELETE is refused in WebAuth.require.
+# anything that changes something: tools.Toolbox.call), its read-aloud and dictation, marking their own notifications
+# seen, and searching (a read; a POST only to keep the words out of addresses). Every other POST, PUT, PATCH and DELETE
+# is refused in WebAuth.require.
 VIEWER_WRITES = frozenset({
     "/api/auth/login", "/api/auth/logout", "/api/auth/password", "/login", "/logout", "/account/password",
     *(f"{base}/{verb}" for base in ("/api/auth/totp", "/account/totp") for verb in ("setup", "enable", "disable")),
     "/oauth/consent", "/api/chat", "/api/chats/messages", "/api/ag-ui", "/api/voice/speak", "/api/voice/transcribe",
-    "/notifications/seen", "/api/me/notifications/seen",
+    "/notifications/seen", "/api/me/notifications/seen", "/api/search",
 })
 LOGIN_ERRORS = {
     "bad_credentials": (401, "Wrong email or password."),
