@@ -63,12 +63,16 @@ Internal entries (`visibility: internal`) help the team and Athena understand a 
 - `draft_reply` and `draft_resolution` refuse a draft that repeats 12 or more consecutive words of an internal entry. A link the entry also has is left out of the draft's count, so a reply that links the same public doc as a ticket note is not refused for the link (issue #88). Any other link in the draft counts as words, so internal text can't hide in an address. In the entry, every link breaks the run: two short phrases around different links don't join into one quote.
   Three more things don't count as a quote, each only for the words it covers (the rest of the draft is still checked):
   - wording inside a ``` code block of the **reply rules of the case's product** (below). Another product's rules
-    exempt nothing, and rule text outside a code block exempts nothing (issue #177);
+    exempt nothing, and rule text outside a code block exempts nothing (issue #177). A fence opens and closes only on
+    a line of its own, so three backticks inside a sentence start nothing, and an unclosed fence approves nothing;
   - words an **earlier reply on the same case** already sent to this customer, when Athena has that reply's text. The
     helpdesk isn't asked (issue #179);
-  - a **short list** in the draft: the matched words are only items of one to three words separated by commas, such as
-    the field names of a settings form in the order the panel shows them. A 12-word sentence with commas is still a
-    quote (issue #179).
+  - a **short list of labels**, such as the field names of a settings form in the order the panel shows them, when
+    the draft and the internal entry both have it as a list (issue #179). In the draft: items of one to three words on
+    one line, split by commas. In the entry: a comma, semicolon, line break, bullet or table cell edge at every place
+    the draft splits, and no item longer than three words. No item may hold an article or a pronoun ("the worker",
+    "your site"): those make a sentence, not a list. So commas a draft adds to internal prose let nothing through, and
+    a 12-word sentence with commas is still a quote.
 - The refusal names the repeated words, so the writer can see what to reword.
 
 MCP imports only call tools their server marks `readOnlyHint`. For a tool that isn't marked, a lead must check it and set `settings.read_only_confirmed: true`. The tool's answer can be a JSON list of documents (`title`, and one of `body`, `content`, `text` or `markdown`, plus `url` or `id`), or a single text.
@@ -187,11 +191,13 @@ alike. This needs no feature flag, and it does not need `get_product` or a learn
 ### Reply rules
 
 A product's reply rules are the team's standing instructions for every reply on it: no apologies, how an update request
-is worded, the closing policy. They need no feature flag.
+is worded, the closing policy. They need no feature flag: the product's page opens with `product_onboarding` off too,
+with its rules, tone, logo and access, and without sources, the brief and learning.
 
 - **Who writes them.** A Lead or Admin who can see the product, directly: on its page (Reply rules), with
   `PUT /api/products/{id}/rules`, or with `athena product rules <slug> --file rules.md` (`-` reads standard input;
-  `--as <person>` names who made the change, else the audit says `cli`). Anyone who can see the product reads them
+  `--as <id or email>` names who made the change, who must be a Lead or Admin who can see the product; else the audit
+  says `cli`). The API refuses a body without `rules` as text (`""` clears them). Anyone who can see the product reads them
   (`GET /api/products/{id}/rules`, the page, `athena product rules <slug>`). A Lead narrowed to some products can't
   read or change another's.
 - **Up to 8,000 characters.** Every save is audited (`product.rules_changed`) and the text it replaces is kept: the
@@ -204,7 +210,8 @@ is worded, the closing policy. They need no feature flag.
 - **The claim check reads them** (with `draft_verification` on): broken rules are listed apart from the claims, as
   `rule_violations`, with the rule, the words that break it and a note. The reviewer sees them on every card. A broken
   rule never blocks a person's approval and doesn't lower the confidence, but it keeps the draft from going out on its
-  own (auto-send), and so does a check that didn't read the rules.
+  own (auto-send), and so does a check that didn't read the rules. The check keeps a fingerprint of the rules it read:
+  if they change before the draft would go out, cleared included, it waits for a person.
 - A product with no rules is worked exactly as before.
 
 ### Tone and sign-off

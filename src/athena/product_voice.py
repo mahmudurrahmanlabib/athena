@@ -24,8 +24,9 @@ channel, whether or not its product set a voice (issue #85).
 
 from __future__ import annotations
 
+import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from .connectors.base import BRANDS
@@ -43,7 +44,7 @@ BRIEF_CHARS = 6000  # a brief is seven short sections; anything past this is sti
 
 # The blocks a run's prompt is built from (runtime._case_task, the chat connectors). Settings text may not open or
 # close one: a tone that held "</product_voice>" would end the team's block early and pass for something else.
-_BLOCK_TAG = re.compile(r"<\s*/?\s*(?:product_voice|product_style|case_record|assignment|case|chat_history|request)\b[^>]*>",
+_BLOCK_TAG = re.compile(r"<\s*/?\s*(?:product_voice|product_style|team_rules|case_record|assignment|case|chat_history|request)\b[^>]*>",
                         re.IGNORECASE)
 
 
@@ -72,12 +73,19 @@ def rules_of(product: Product | None) -> str:
     return _own(product.reply_rules, RULES_CHARS) if product is not None else ""
 
 
-_CODE_BLOCK = re.compile(r"```[^\n]*\n?(.*?)```", re.DOTALL)
+# A fence opens and closes only on a line of its own, and its info string ("```text") holds no backtick: three
+# backticks inside a sentence ("never put ```code``` in a reply") start nothing. An unclosed fence approves nothing.
+_CODE_BLOCK = re.compile(r"^[ \t]*```[^`\n]*\n(.*?)^[ \t]*```[ \t]*$", re.DOTALL | re.MULTILINE)
 
 
 def approved_wording(rules: str | None) -> list[str]:
     """The text inside ``` code blocks in a product's rules: wording the team approved for customers."""
     return [m.group(1) for m in _CODE_BLOCK.finditer(rules or "") if m.group(1).strip()]
+
+
+def rules_hash(rules: str) -> str:
+    """A short fingerprint of the rules text a claim check read, so a later change to the rules is noticed (autosend)."""
+    return hashlib.sha256(rules.encode()).hexdigest()[:16]
 
 
 class VoiceError(ValueError):
@@ -87,7 +95,7 @@ class VoiceError(ValueError):
 def save_rules(db: Database, org_id: str, product_id: str, text: str, *, actor: str, via: str) -> bool:
     """Replace a product's reply rules. The text they replace is kept (RULES_KEPT versions) and the save is audited.
     False when nothing changed. Whoever calls this has checked the person may change this product."""
-    text = (text or "").replace("\r\n", "\n").strip()
+    text = (text or "").replace("\x00", "").replace("\r\n", "\n").strip()
     if len(text) > RULES_CHARS:
         raise VoiceError(f"Reply rules are at most {RULES_CHARS:,} characters; these are {len(text):,}. "
                          "Move long background into the product's knowledge.")
@@ -107,20 +115,27 @@ def save_rules(db: Database, org_id: str, product_id: str, text: str, *, actor: 
     return True
 
 
-def rules_record(product: Product) -> dict[str, Any]:
-    """The rules as the console, the API and the command line show them: the text, who saved it, and earlier versions."""
+def rules_record(product: Product, name_of: Callable[[str], str] | None = None) -> dict[str, Any]:
+    """The rules as the console, the API and the command line show them: the text, who saved it, and earlier versions.
+    `name_of` turns a saver's id into the name people know them by (saved_by_name); without it the id is shown."""
     meta = product.reply_rules_meta or {}
-    return {"rules": product.reply_rules or "", "saved_by": meta.get("saved_by") or "", "saved_at": meta.get("saved_at") or "",
-            "limit": RULES_CHARS,
-            "previous": [{"text": str(v.get("text") or ""), "saved_by": str(v.get("saved_by") or ""), "saved_at": str(v.get("saved_at") or "")}
-                         for v in meta.get("previous") or [] if isinstance(v, dict)]}
+
+    def named(who: str) -> str:
+        return (name_of(who) if name_of and who else who) or who
+
+    previous = [{"text": str(v.get("text") or ""), "saved_by": str(v.get("saved_by") or ""), "saved_at": str(v.get("saved_at") or "")}
+                for v in meta.get("previous") or [] if isinstance(v, dict)]
+    saved_by = str(meta.get("saved_by") or "")
+    return {"rules": product.reply_rules or "", "saved_by": saved_by, "saved_by_name": named(saved_by),
+            "saved_at": meta.get("saved_at") or "", "limit": RULES_CHARS,
+            "previous": [{**v, "saved_by_name": named(v["saved_by"])} for v in previous]}
 
 
 def save_voice(db: Database, org_id: str, product_id: str, *, actor: str, via: str, tone: str | None = None,
                signature: str | None = None) -> list[str]:
     """Save a product's tone and sign-off directly: audited, with no onboarding proposal, approval draft or notice to the
     team, and nothing else about the product changes. None leaves a field as it is. Returns the fields that changed."""
-    wanted = {k: " ".join(v.split()) for k, v in (("tone", tone), ("signature", signature)) if v is not None}
+    wanted = {k: " ".join(v.replace("\x00", "").split()) for k, v in (("tone", tone), ("signature", signature)) if v is not None}
     for key, limit in (("tone", TONE_CHARS), ("signature", SIGNATURE_CHARS)):
         if len(wanted.get(key, "")) > limit:
             raise VoiceError(f"The {'sign-off' if key == 'signature' else key} is at most {limit:,} characters.")

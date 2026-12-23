@@ -339,13 +339,18 @@ def _unverified(draft: Draft) -> str:
 
 
 def _rules_broken(draft: Draft, product: Product | None) -> str:
-    """Why the product's reply rules keep this revision from going out on its own ("" when they don't): the claim check
-    found a broken rule, or the product has rules and the check didn't read them (issue #177)."""
+    """Why the product's reply rules keep this revision from going out on its own ("" when they don't): the product's
+    rules changed since the claim check read them, the check found a broken rule, or the product has rules and the check
+    didn't read them (issue #177). Rules cleared after the check count as changed: whoever cleared them didn't see this
+    reply, so a person sends it."""
     v = (draft.meta or {}).get("verification") or {}
+    rules = product_voice.rules_of(product)
+    if v.get("rules_checked") and v.get("rules_hash") != product_voice.rules_hash(rules):
+        return "The product's reply rules changed after the claim check of this revision read them."
     broken = [x for x in v.get("rule_violations") or [] if isinstance(x, dict)]
     if broken:
         return "It breaks: " + "; ".join(str(x.get("rule") or "")[:120] for x in broken[:3]) + "."
-    if product_voice.rules_of(product) and not v.get("rules_checked"):
+    if rules and not v.get("rules_checked"):
         return "The product has reply rules and the claim check of this revision didn't read them."
     return ""
 

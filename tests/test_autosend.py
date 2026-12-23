@@ -650,6 +650,55 @@ async def test_a_reply_that_breaks_or_skipped_the_reply_rules_waits_for_a_person
 
     skipped = verdict(athena, checked_as())
     assert skipped.reason == "reply_rules" and "didn't read them" in skipped.detail
-    broken = verdict(athena, checked_as(rules_checked=True, rule_violations=[{"rule": "Never promise a date.", "quote": "by Friday"}]))
+    read = product_voice.rules_hash("Never promise a date.")
+    broken = verdict(athena, checked_as(rules_checked=True, rules_hash=read,
+                                        rule_violations=[{"rule": "Never promise a date.", "quote": "by Friday"}]))
     assert broken.reason == "reply_rules" and "Never promise a date." in broken.detail
-    assert verdict(athena, checked_as(rules_checked=True, rule_violations=[])).plan is not None
+    assert verdict(athena, checked_as(rules_checked=True, rules_hash=read, rule_violations=[])).plan is not None
+
+
+async def checked_draft(athena: Athena, rules_read: str | None) -> Draft:
+    """A draft whose claim check passed: with `rules_read`, it also read those reply rules and found none broken."""
+    from athena import product_voice
+
+    d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=ANSWER, case_id=await new_case(athena), evidence=[kb(athena)])
+    check: dict[str, Any] = {} if rules_read is None else {"rules_checked": True, "rules_hash": product_voice.rules_hash(rules_read),
+                                                           "rule_violations": []}
+    with athena.db.session() as s:
+        row = s.get(Draft, d.id)
+        row.meta = {**(row.meta or {}), "verification": {"revision": row.revision, **PASSED_CHECK, **check}}
+    return athena.dispatcher.get(d.id)  # type: ignore[return-value]
+
+
+def save_rules(athena: Athena, text: str) -> None:
+    from athena import product_voice
+
+    product_voice.save_rules(athena.db, "default", klasio(athena), text, actor="lead", via="test")
+
+
+async def test_a_reply_waits_when_the_rules_changed_after_its_check(tmp_path):
+    athena = build(tmp_path, checked=False)
+    save_rules(athena, "Never promise a date.")
+    d = await checked_draft(athena, "Never promise a date.")
+    assert verdict(athena, d).plan is not None
+    save_rules(athena, "Never promise a date.\nNever mention the roadmap.")
+    held = verdict(athena, d)
+    assert held.reason == "reply_rules" and "changed after the claim check" in held.detail
+
+
+async def test_a_reply_checked_before_the_product_had_rules_waits_once_rules_are_added(tmp_path):
+    athena = build(tmp_path, checked=False)
+    d = await checked_draft(athena, None)
+    assert verdict(athena, d).plan is not None
+    save_rules(athena, "Never promise a date.")
+    held = verdict(athena, d)
+    assert held.reason == "reply_rules" and "didn't read them" in held.detail
+
+
+async def test_a_reply_checked_against_rules_that_were_cleared_waits_for_a_person(tmp_path):
+    athena = build(tmp_path, checked=False)
+    save_rules(athena, "Never promise a date.")
+    d = await checked_draft(athena, "Never promise a date.")
+    save_rules(athena, "")
+    held = verdict(athena, d)
+    assert held.reason == "reply_rules" and "changed after the claim check" in held.detail

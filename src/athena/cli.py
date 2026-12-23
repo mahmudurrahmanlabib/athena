@@ -366,6 +366,25 @@ def cmd_product_import(args: argparse.Namespace) -> None:
         print(f"{raw}: {entry.id} ({entry.visibility})")
 
 
+def _rules_author(athena: Any, who: str, product: Any) -> str:
+    """The person --as names (an id or a sign-in email), as long as they could save these rules on the console: they
+    add and edit products and can see this one. A Viewer's name can't be put on a save they couldn't make."""
+    from . import permissions
+    from .identity import read_only
+    from .policy import Level
+    from .scope import scope_for
+
+    person = athena.identity.get(who) or athena.identity.find_by_email(who)
+    if person is None:
+        sys.exit(f"Nobody called '{who}' can sign in here.")
+    may = permissions.allows(person, "products") or (athena.accounts is None and person.max_level >= Level.PRIVILEGED
+                                                     and not read_only(person))
+    if not may or not scope_for(person).allows(product.id):
+        sys.exit(f"{person.name or person.id} can't change {product.name}'s reply rules: that takes a Lead or Admin "
+                 "who can see the product.")
+    return person.id
+
+
 def cmd_product_rules(args: argparse.Namespace) -> None:
     """The team's reply rules for one product: print them, an earlier version, or save new ones. A save is the CLI's
     own (actor "cli") unless --as names a person; it is audited and the text it replaces is kept."""
@@ -388,10 +407,7 @@ def cmd_product_rules(args: argparse.Namespace) -> None:
         return
     actor = "cli"
     if args.actor:
-        person = athena.identity.get(args.actor)
-        if person is None:
-            sys.exit(f"Nobody called '{args.actor}' can sign in here.")
-        actor = person.id
+        actor = _rules_author(athena, args.actor, product)
     if args.restore is not None:
         if not 0 <= args.restore < len(record["previous"]):
             sys.exit(f"No earlier version {args.restore}. See `athena product rules {product.slug} --previous`.")
@@ -409,7 +425,8 @@ def cmd_product_rules(args: argparse.Namespace) -> None:
     if not changed:
         print(f"{product.name}'s reply rules were already that text.")
         return
-    print(f"Saved {product.name}'s reply rules ({len(product_voice.rules_of(athena.products.get(product.id)))} characters). "
+    saved = athena.products.get(product.id)
+    print(f"Saved {product.name}'s reply rules ({len(saved.reply_rules or '') if saved else 0:,} characters). "
           f"The earlier text is kept: `athena product rules {product.slug} --previous`.")
 
 

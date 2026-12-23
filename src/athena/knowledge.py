@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Callable, Collection
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -119,46 +119,79 @@ def _text_grams(body: str, shared: set[str]) -> set[str]:
 
 # A list of labels (issue #179). A reply that names the fields of a settings form in the order the panel shows them
 # repeats any internal note that lists them the same way, yet quotes nothing: they are words the customer sees on their
-# own screen. A matched run is let through when, in the draft, it is only a comma-separated list of short items.
+# own screen. A matched run is let through only when it is such a list in the reply and in the internal entry alike:
+# - in the reply, items of one to LIST_ITEM_WORDS words on one line, split by commas ("and"/"or" may open an item);
+# - in the entry, a separator (comma, semicolon, line break, bullet, pipe) between the same two words at every place the
+#   reply splits, and no item longer than LIST_ITEM_WORDS. So commas a reply adds to unbroken internal prose let
+#   nothing through;
+# - no item holds an article or a pronoun: those make a clause ("restart the worker, clear the cache"), not a label.
 LIST_ITEM_WORDS = 3
 _LIST_JOINERS = frozenset(("and", "or"))
+_NOT_A_LABEL = frozenset("a an the it its this that these those your our their my his her we you they i".split())
+_IN_ITEM = re.compile(r"[ \t]+")
+_COMMA = re.compile(r"[ \t]*,[ \t]*")
+_ENTRY_SEPARATOR = re.compile(r"[,;|\n\u2022]")
 
 
-def _raw_words(text_: str) -> tuple[list[str], list[str]]:
-    """A draft's words, lower-cased, and what stands between each word and the next."""
-    found = list(_WORD.finditer(text_))
-    return [m.group().lower() for m in found], [text_[a.end():b.start()] for a, b in zip(found, found[1:], strict=False)]
+class _Words:
+    """A text's words, lower-cased, what stands between each word and the next, and where each run of words starts."""
+
+    def __init__(self, text_: str) -> None:
+        found = list(_WORD.finditer(text_))
+        self.words = [m.group().lower() for m in found]
+        self.gaps = [text_[a.end():b.start()] for a, b in zip(found, found[1:], strict=False)]
+        self.at: dict[str, list[int]] = {}
+        n = INTERNAL_QUOTE_WORDS
+        for i in range(len(self.words) - n + 1):
+            self.at.setdefault(" ".join(self.words[i:i + n]), []).append(i)
 
 
-def _only_a_list(words: list[str], gaps: list[str], start: int) -> bool:
-    """Whether the run of words from `start` is a comma-separated list of items of one to LIST_ITEM_WORDS words and
-    nothing else: between two words there is only a space or a comma, and "and"/"or" may open an item. A sentence with
-    commas has a longer stretch between two of them, or other punctuation, and stays a quote."""
-    items: list[list[str]] = [[words[start]]]
-    for k in range(start, start + INTERNAL_QUOTE_WORDS - 1):
-        gap = gaps[k].strip()
-        if gap == ",":
+def _items(words: list[str], cuts: Collection[int]) -> list[list[str]]:
+    """A run of words split after each offset in `cuts`."""
+    items: list[list[str]] = [[]]
+    for k, word in enumerate(words):
+        items[-1].append(word)
+        if k in cuts:
             items.append([])
-        elif gap:
+    return items
+
+
+def _short_labels(items: list[list[str]]) -> bool:
+    return len(items) >= 2 and all(
+        0 < len(item[1:] if len(item) > 1 and item[0] in _LIST_JOINERS else item) <= LIST_ITEM_WORDS
+        and not _NOT_A_LABEL.intersection(item) for item in items)
+
+
+def _draft_cuts(draft: _Words, gram: str) -> list[frozenset[int]] | None:
+    """Where the draft splits a matched run into list items, for each place it has the run; None unless every place
+    is a list of short labels on one line."""
+    n, out = INTERNAL_QUOTE_WORDS, []
+    for start in draft.at.get(gram) or ():
+        cuts = set()
+        for k in range(n - 1):
+            gap = draft.gaps[start + k]
+            if _COMMA.fullmatch(gap):
+                cuts.add(k)
+            elif not _IN_ITEM.fullmatch(gap):
+                return None  # a line break or other punctuation: not one inline list
+        if not _short_labels(_items(draft.words[start:start + n], cuts)):
+            return None
+        out.append(frozenset(cuts))
+    return out or None
+
+
+def _entry_lists(entry: _Words, gram: str, draft_cuts: list[frozenset[int]]) -> bool:
+    """Whether the internal entry has the run as a list too, split at least where the draft splits it."""
+    n, places = INTERNAL_QUOTE_WORDS, entry.at.get(gram)
+    if not places:
+        return False  # the run crosses a link in the entry: read it as a quote
+    for start in places:
+        cuts = {k for k in range(n - 1) if _ENTRY_SEPARATOR.search(entry.gaps[start + k])}
+        if any(not wanted <= cuts for wanted in draft_cuts):
             return False
-        items[-1].append(words[k + 1])
-    if len(items) < 2:
-        return False
-    return all(len(item[1:] if len(item) > 1 and item[0] in _LIST_JOINERS else item) <= LIST_ITEM_WORDS for item in items)
-
-
-def _lists(text_: str) -> Callable[[str], bool]:
-    """For a draft: whether a matched run is, everywhere the draft has it, only a list of short items."""
-    words, gaps = _raw_words(text_)
-    n = INTERNAL_QUOTE_WORDS
-    at: dict[str, list[int]] = {}
-    for i in range(len(words) - n + 1):
-        at.setdefault(" ".join(words[i:i + n]), []).append(i)
-
-    def listed(gram: str) -> bool:
-        places = at.get(gram)
-        return bool(places) and all(_only_a_list(words, gaps, i) for i in places)
-    return listed
+        if not _short_labels(_items(entry.words[start:start + n], cuts)):
+            return False
+    return True
 
 
 def _words_of(grams: set[str], words: list[str]) -> str:
@@ -529,15 +562,15 @@ class KnowledgeStore:
           approved for customers (#177). Another product's rules exempt nothing;
         - (with `case_id`) an earlier reply stored on the case already sent it to this customer (#179). Only replies
           whose text Athena has count; the helpdesk isn't asked;
-        - in the text, it is only a comma-separated list of short items, such as the field names of a settings form
-          (#179).
+        - it is only a list of short labels, such as the field names of a settings form, in the text and in the entry
+          alike (#179; see LIST_ITEM_WORDS).
         Each exception covers only the runs it matches: the rest of the text is still checked."""
         pieces = _pieces(text_)
         links = {value for kind, value in pieces if kind == "u"}
         everything = _grams(_draft_words(pieces, set()))  # no shared link: every link read as words
         if not everything:
             return None  # fewer words than a run, even with every link read as words
-        listed: Callable[[str], bool] | None = None
+        draft_words: _Words | None = None
         with self.db.session() as s:
             public: dict[tuple[str | None, frozenset[str]], set[str]] = {}
             on_case: dict[frozenset[str], set[str]] = {}
@@ -560,9 +593,10 @@ class KnowledgeStore:
                     if key not in on_case:
                         on_case[key] = self._case_grams(s, case_id, shared)
                     quoted -= on_case[key]
-                if quoted:
-                    listed = listed or _lists(text_)
-                    quoted = {g for g in quoted if not listed(g)}
+                if quoted:  # only now is the entry read as a list: once per matched entry, not once per entry
+                    draft_words = draft_words or _Words(text_)
+                    entry_words = _Words(learned[1] if learned else entry.body)
+                    quoted = {g for g in quoted if not ((cuts := _draft_cuts(draft_words, g)) and _entry_lists(entry_words, g, cuts))}
                 if quoted:
                     return InternalQuote(entry=entry, words=_words_of(quoted, _draft_words(pieces, shared)))
         return None
@@ -581,7 +615,7 @@ class KnowledgeStore:
         """Runs of words a draft on this case may repeat: the approved wording in its product's reply rules, and the
         replies already sent on it whose text Athena has."""
         case = s.get(Case, case_id)
-        if case is None:
+        if case is None or case.org_id != self.org_id:
             return set()
         out: set[str] = set()
         product = s.get(Product, case.product_id) if case.product_id else None

@@ -163,10 +163,10 @@ async def test_a_tone_save_changes_the_tone_only_and_tells_nobody(tmp_path):
 
 def with_accounts(tmp_path: Any, monkeypatch: Any, **features: bool) -> Athena:
     monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
-    athena = build(tmp_path, accounts=True, product_onboarding=True, **features)
+    athena = build(tmp_path, **{"accounts": True, "product_onboarding": True, **features})
     athena.accounts.hasher = FAST  # type: ignore[union-attr]
     for email, role, name in (("ada@example.com", "admin", "Ada Admin"), ("sam@example.com", "engineer", "Sam Rivera"),
-                              ("nadia@example.com", "lead", "Nadia Karim")):
+                              ("nadia@example.com", "lead", "Nadia Karim"), ("vic@example.com", "viewer", "Vic Viewer")):
         user, temp = athena.accounts.create(email=email, role=role, name=name, by="test")  # type: ignore[union-attr]
         athena.accounts.change_password(user.id, temp, PW)  # type: ignore[union-attr]
     return athena
@@ -251,6 +251,63 @@ def test_a_lead_narrowed_to_one_product_cannot_reach_another(tmp_path, monkeypat
     assert not product(athena, "FlyWP").reply_rules and product(athena, "Klasio").reply_rules == "Be warm."
 
 
+def test_the_product_page_rules_and_voice_work_with_product_onboarding_off(tmp_path, monkeypatch):
+    athena = with_accounts(tmp_path, monkeypatch, product_onboarding=False)
+    flywp = pid(athena, "FlyWP")
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        login(c, "nadia")
+        assert f'href="/products/{flywp}"' in c.get("/settings/projects").text
+        page = c.get(f"/products/{flywp}")
+        assert page.status_code == 200 and 'id="f-rules"' in page.text and 'id="voice-h"' in page.text
+        assert "Start learning" not in page.text and 'id="sources-h"' not in page.text  # learning stays behind the flag
+        saved = c.post(f"/products/{flywp}/rules", data={"token": token(page.text), "rules": RULES})
+        assert saved.status_code == 200 and "Saved the reply rules." in saved.text and "Last saved by Nadia Karim" in saved.text
+        voiced = c.post(f"/products/{flywp}/voice", data={"token": token(page.text), "tone": "Warm.", "signature": "The FlyWP Team"})
+        assert voiced.status_code == 200 and "Saved the tone and sign-off." in voiced.text
+        assert c.get(f"/products/{flywp}/learning").status_code == 404
+    assert product(athena, "FlyWP").reply_rules == RULES and product(athena, "FlyWP").tone == "Warm."
+
+
+def test_a_restore_that_is_not_a_plain_number_is_refused_politely(tmp_path, monkeypatch):
+    athena = with_accounts(tmp_path, monkeypatch)
+    flywp = pid(athena, "FlyWP")
+    set_rules(athena, "FlyWP", "Be brief.")
+    set_rules(athena, "FlyWP", RULES)
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        login(c, "nadia")
+        csrf = token(c.get(f"/products/{flywp}").text)
+        for odd in ("\u00b2", "-1", "7"):
+            r = c.post(f"/products/{flywp}/rules", data={"token": csrf, "restore": odd}, follow_redirects=False)
+            assert r.status_code == 303 and "error=" in r.headers["location"]
+    assert product(athena, "FlyWP").reply_rules == RULES
+
+
+def test_an_api_save_without_rules_text_keeps_the_rules(tmp_path, monkeypatch):
+    athena = with_accounts(tmp_path, monkeypatch)
+    flywp = pid(athena, "FlyWP")
+    set_rules(athena, "FlyWP", RULES)
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        login(c, "nadia")
+        for body in ({}, {"reply_rules": "Say yes."}, {"rules": None}, {"rules": 5}, {"rules": ["Say yes."]}):
+            r = c.put(f"/api/products/{flywp}/rules", json=body)
+            assert r.status_code == 400 and "as text" in r.json()["detail"], body
+        assert product(athena, "FlyWP").reply_rules == RULES
+        for body in ({"tone": 5}, {"signature": ["The team"]}, {"tone": {"x": 1}}):
+            assert c.put(f"/api/products/{flywp}/voice", json=body).status_code == 400, body
+        assert not product(athena, "FlyWP").tone
+        assert c.put(f"/api/products/{flywp}/rules", json={"rules": ""}).json()["changed"] is True  # clearing on purpose
+    assert product(athena, "FlyWP").reply_rules == ""
+
+
+def test_saved_rules_tone_and_sign_off_lose_nul_characters(tmp_path):
+    athena = build(tmp_path)
+    set_rules(athena, "FlyWP", "Be\x00 brief.")
+    product_voice.save_voice(athena.db, "default", pid(athena, "FlyWP"), actor="lead", via="test", tone="Warm\x00.",
+                             signature="The\x00 team")
+    p = product(athena, "FlyWP")
+    assert (p.reply_rules, p.tone, p.signature) == ("Be brief.", "Warm.", "The team")
+
+
 # ----- the command line ---------------------------------------------------------------------------------------------------
 
 
@@ -277,6 +334,30 @@ def test_the_command_line_saves_shows_and_puts_back_the_rules(tmp_path, monkeypa
     with pytest.raises(SystemExit, match="at most 8,000"):
         cli.main(["product", "rules", "flywp", "--file", str(rules_file)])
     assert product(athena, "FlyWP").reply_rules == RULES
+
+
+def test_the_command_line_names_a_person_by_email_and_refuses_one_who_cannot_edit(tmp_path, monkeypatch, capsys):
+    athena = with_accounts(tmp_path, monkeypatch)
+    monkeypatch.setattr(cli, "_athena", lambda args: athena)
+    rules_file = tmp_path / "rules.md"
+    rules_file.write_text(RULES, encoding="utf-8")
+    cli.main(["product", "rules", "flywp", "--file", str(rules_file), "--as", "nadia@example.com"])
+    assert [a.actor for a in audits(athena, "product.rules_changed")] == [uid(athena, "nadia@example.com")]
+    rules_file.write_text("Say yes.", encoding="utf-8")
+    for who in ("vic@example.com", "sam@example.com", uid(athena, "vic@example.com")):
+        with pytest.raises(SystemExit, match="can't change FlyWP's reply rules"):
+            cli.main(["product", "rules", "flywp", "--file", str(rules_file), "--as", who])
+    assert product(athena, "FlyWP").reply_rules == RULES and len(audits(athena, "product.rules_changed")) == 1
+
+
+def test_the_command_line_reports_the_length_it_saved(tmp_path, monkeypatch, capsys):
+    athena = build(tmp_path)
+    monkeypatch.setattr(cli, "_athena", lambda args: athena)
+    rules_file = tmp_path / "rules.md"
+    rules_file.write_text("  Be brief. <product_voice>  ", encoding="utf-8")
+    cli.main(["product", "rules", "flywp", "--file", str(rules_file)])
+    saved = product(athena, "FlyWP").reply_rules
+    assert f"({len(saved)} characters)" in capsys.readouterr().out and len(saved) != len(product_voice.rules_of(product(athena, "FlyWP")))
 
 
 # ----- the internal-quote guard ---------------------------------------------------------------------------------------------
@@ -369,3 +450,95 @@ async def test_with_no_rules_the_guard_refuses_as_before(tmp_path):
     entry = note(athena, "FlyWP")
     case_id = await new_case(athena)
     assert athena.knowledge.internal_quote(f"Hi! {TEMPLATE}", case_id).id == entry  # type: ignore[union-attr]
+
+
+# ----- approved wording: only a fenced block on lines of its own -----------------------------------------------------------
+
+
+def test_backticks_inside_a_sentence_open_no_approved_wording():
+    rules = (f"Never put ```code``` blocks in customer replies.\n{SECRET}.\nAsk for an update in these words:\n"
+             f"```\n{TEMPLATE}\n```\n")
+    assert product_voice.approved_wording(rules) == [f"{TEMPLATE}\n"]
+
+
+async def test_inline_backticks_before_a_template_leave_the_internal_sentence_refused(tmp_path):
+    athena = build(tmp_path)
+    entry = note(athena, "FlyWP")
+    set_rules(athena, "FlyWP", f"Never put ```code``` blocks in customer replies.\n{SECRET}.\n```\n{TEMPLATE}\n```")
+    case_id = await new_case(athena)
+    assert athena.knowledge.internal_quote(f"Hi! {TEMPLATE}", case_id) is None
+    assert athena.knowledge.internal_quote(f"Hi! {SECRET}.", case_id).id == entry  # type: ignore[union-attr]
+
+
+def test_an_unclosed_fence_approves_nothing():
+    assert product_voice.approved_wording(f"Use this:\n```\n{TEMPLATE}\n") == []
+    assert product_voice.approved_wording(f"Use this: ```{TEMPLATE}```") == []
+
+
+def test_two_fenced_blocks_and_an_info_string_are_each_approved_wording():
+    rules = "First:\n```\nHello there.\n```\nThen:\n  ```text\nThanks for waiting.\n  ```\nNot this ```one```."
+    assert product_voice.approved_wording(rules) == ["Hello there.\n", "Thanks for waiting.\n"]
+    assert product_voice.approved_wording("```te`xt\nNo.\n```") == []  # a backtick in the info string opens nothing
+
+
+# ----- a list is a list only when the reply and the internal entry both have it as one --------------------------------------
+
+
+PROSE = "customer billing dispute stays private until finance team signs off next quarter review meeting"
+
+
+async def test_commas_a_draft_adds_to_internal_prose_let_nothing_through(tmp_path):
+    athena = build(tmp_path)
+    entry = note(athena, "FlyWP", f"Heads up: {PROSE}.")
+    note(athena, "FlyWP")
+    case_id = await new_case(athena)
+    chopped = "customer billing, dispute stays, private until, finance team, signs off, next quarter, review meeting"
+    assert athena.knowledge.internal_quote(f"Hi! {chopped}.", case_id).id == entry  # type: ignore[union-attr]
+    reviewer = ("Their server sits, on the old, cluster in rack, nine so restart, the queue worker, by hand before, "
+                "replying again")
+    assert athena.knowledge.internal_quote(reviewer, case_id) is not None
+
+
+async def test_a_list_spread_over_lines_in_the_draft_is_not_an_inline_list(tmp_path):
+    athena = build(tmp_path)
+    entry = note(athena, "FlyWP", f"PHP settings form, in panel order: {FIELDS}. Billing dispute stays with us.")
+    case_id = await new_case(athena)
+    for joiner in (",\n", ",\n\n", "\n"):
+        body = "Please raise the " + joiner.join(FIELDS.split(", ")) + " fields, then try again."
+        assert athena.knowledge.internal_quote(body, case_id).id == entry, joiner  # type: ignore[union-attr]
+
+
+async def test_a_sentence_of_short_clauses_stays_refused(tmp_path):
+    athena = build(tmp_path)
+    sentence = note(athena, "FlyWP", "To fix it restart the worker clear the cache and wait for the queue to drain.")
+    case_id = await new_case(athena)
+    body = "To fix it, restart the worker, clear the cache, and wait for the queue to drain."
+    assert athena.knowledge.internal_quote(body, case_id).id == sentence  # type: ignore[union-attr]
+    # The note has the same commas: still a sentence, as its items are clauses ("the worker"), not labels.
+    athena2 = build(tmp_path / "two")
+    same = note(athena2, "FlyWP", body)
+    case2 = await new_case(athena2)
+    assert athena2.knowledge.internal_quote(body, case2).id == same  # type: ignore[union-attr]
+
+
+async def test_a_list_the_note_writes_as_bullets_may_be_repeated_with_commas(tmp_path):
+    athena = build(tmp_path)
+    bullets = "\n".join(f"- {item}" for item in FIELDS.split(", "))
+    note(athena, "FlyWP", f"PHP settings form, in panel order:\n{bullets}\nBilling dispute stays with us for now.")
+    table = "| " + " | ".join(FIELDS.split(", ")) + " |"
+    note(athena, "FlyWP", f"Same form as a table:\n{table}\nNothing else here.")
+    case_id = await new_case(athena)
+    assert athena.knowledge.internal_quote(f"Please raise the {FIELDS} under PHP settings, then save.", case_id) is None
+
+
+async def test_a_case_of_another_organization_exempts_nothing(tmp_path):
+    from athena.knowledge import KnowledgeStore
+
+    athena = build(tmp_path)
+    case_id = await new_case(athena)
+    sent_before(athena, case_id, f"Hi! {SECRET}. Thanks.")
+    other = KnowledgeStore(athena.db, "other-org")
+    other.add("Ticket note", NOTE, status="verified", visibility="internal", product_id=pid(athena, "FlyWP"))
+    assert other.internal_quote(f"As we said, {SECRET}.", case_id) is not None  # the case's earlier reply isn't this org's
+    assert athena.knowledge.internal_quote(f"As we said, {SECRET}.", case_id) is None  # on its own org it counts
+

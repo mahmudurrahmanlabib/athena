@@ -374,7 +374,8 @@ class Verifier:
         except asyncio.CancelledError:
             self._store(draft_id, case_id, revision, None, "cancelled", model_label, by)
             raise
-        self._store(draft_id, case_id, revision, claims, reason, model_label, by, broken=broken)
+        self._store(draft_id, case_id, revision, claims, reason, model_label, by, broken=broken,
+                    rules_seen=product_voice.rules_hash(rules) if rules else "")
 
     async def _ask(self, task: str, *, draft_id: str, case_id: str | None,
                    written: datetime | None = None) -> tuple[str, str, str, dict[str, Any]]:
@@ -450,7 +451,8 @@ class Verifier:
                 r.tool_calls = result.tool_calls  # a checker has no tools: anything but 0 is a call it was stopped at
 
     def _store(self, draft_id: str, case_id: str | None, revision: int, claims: list[dict[str, Any]] | None, reason: str,
-               model_label: str, by: dict[str, Any] | None = None, *, broken: list[dict[str, str]] | None = None) -> None:
+               model_label: str, by: dict[str, Any] | None = None, *, broken: list[dict[str, str]] | None = None,
+               rules_seen: str = "") -> None:
         cfg = self.athena.config.verification
         found: dict[str, Any] = {"revision": revision, "at": _at(), "model": model_label[:160], **(by or {})}
         if claims is None:
@@ -462,7 +464,8 @@ class Verifier:
                 kept = sorted(claims, key=lambda c: ("unsupported", "unverifiable", "supported").index(c["status"]))
             found.update(status="verified", counts=counts, claims=kept[:MAX_CLAIMS], truncated=len(claims) > MAX_CLAIMS)
             if broken is not None:  # the product has reply rules and the checker read them
-                found.update(rules_checked=True, rule_violations=broken[:MAX_VIOLATIONS])
+                # rules_hash: the rules text it read. Auto-send holds the draft once the product's rules differ from it.
+                found.update(rules_checked=True, rules_hash=rules_seen, rule_violations=broken[:MAX_VIOLATIONS])
                 if broken:
                     found["rules_warning"] = (f"This reply breaks {len(broken)} of the team's reply rules for this product. "
                                               "Check before you approve; it won't be sent on its own.")
@@ -489,8 +492,8 @@ class Verifier:
             self.athena.db.audit(self.athena.config.organization_id, "verifier", "draft.not_verified", case_id,
                                  draft_id=draft_id, reason=found["reason"], **detail)
         else:
-            if "rule_violations" in found:
-                detail["rule_violations"] = len(found["rule_violations"])
+            if broken is not None:  # every rule it found broken, as the warning counts them; the draft keeps the first few
+                detail["rule_violations"] = len(broken)
             self.athena.db.audit(self.athena.config.organization_id, "verifier", "draft.verified", case_id,
                                  draft_id=draft_id, **found["counts"], capped="capped_from" in found, **detail)
 

@@ -191,6 +191,13 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
             raise HTTPException(404, f"unknown product {product_id}")
         return p
 
+    def name_of(actor: str) -> str:
+        """Who saved something, as people know them: a person's name, else the id ("cli" for the command line)."""
+        if actor == "cli":
+            return "the command line"
+        found = athena.identity.get(actor)
+        return (found.name or found.id) if found is not None else actor
+
     def is_lead(r: Reviewer) -> bool:
         """A product's sources and settings: "Adds and edits products" (Settings → Roles & permissions; Admins and
         Leads by default). Without accounts (reviewers in athena.yaml) the L4 reviewers stand in for Leads."""
@@ -231,7 +238,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
             **summary(p, entry_counts()),
             "tone": p.tone or "", "signature": p.signature or "", "categories": p.categories or [],
             "settings": p.settings or {}, "brief": p.brief or "", "brief_meta": p.brief_meta or {},
-            "reply_rules": product_voice.rules_record(p),
+            "reply_rules": product_voice.rules_record(p, name_of),
             "sources": source_rows(athena.sources.list(p.id), athena.sources.page_counts(p.id)),
             "proposal": None if prp is None else {"id": prp.id, "draft_id": prp.draft_id, "settings": prp.settings,
                                                   "note": prp.note, "created_by": prp.created_by,
@@ -714,10 +721,11 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
             raise HTTPException(400, str(e)) from e
 
     def save_voice(p: Product, data: Any, by: str, via: str) -> list[str]:
+        fields = {k: data.get(k) for k in ("tone", "signature")}
+        if any(v is not None and not isinstance(v, str) for v in fields.values()):
+            raise HTTPException(400, "Send the tone and the sign-off as text.")
         try:
-            return product_voice.save_voice(athena.db, athena.config.organization_id, p.id, actor=by, via=via,
-                                            tone=None if data.get("tone") is None else str(data.get("tone")),
-                                            signature=None if data.get("signature") is None else str(data.get("signature")))
+            return product_voice.save_voice(athena.db, athena.config.organization_id, p.id, actor=by, via=via, **fields)
         except product_voice.VoiceError as e:
             raise HTTPException(400, str(e)) from e
 
@@ -725,18 +733,20 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
     async def api_rules(product_id: str, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
         """A product's reply rules, who saved them, and the versions they replaced (newest first)."""
         p = visible(product_id, r)
-        return {"product_id": p.id, **product_voice.rules_record(athena.products.get(p.id) or p)}
+        return {"product_id": p.id, **product_voice.rules_record(athena.products.get(p.id) or p, name_of)}
 
     @app.put("/api/products/{product_id}/rules")
     async def api_save_rules(product_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
         p = visible(product_id, r)
         lead(r)
-        changed = save_rules(p, str(payload.get("rules") or ""), r.id, "api")
-        return {"product_id": p.id, "changed": changed, **product_voice.rules_record(athena.products.get(p.id) or p)}
+        if not isinstance(payload.get("rules"), str):  # a misspelt key must not clear the rules; "" clears them on purpose
+            raise HTTPException(400, 'Send the rules as text in "rules" ("" clears them).')
+        changed = save_rules(p, payload["rules"], r.id, "api")
+        return {"product_id": p.id, "changed": changed, **product_voice.rules_record(athena.products.get(p.id) or p, name_of)}
 
     @app.put("/api/products/{product_id}/voice")
     async def api_save_voice(product_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
-        """Tone and sign-off, saved directly. A field left out stays as it is."""
+        """Tone and sign-off, saved directly. A field left out stays as it is; one that is sent must be text."""
         p = visible(product_id, r)
         lead(r)
         changed = save_voice(p, payload, r.id, "api")
@@ -754,7 +764,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         restore = str(form.get("restore") or "")
         if restore:
             earlier = product_voice.rules_record(p)["previous"]
-            if not restore.isdigit() or int(restore) >= len(earlier):
+            if not (restore.isascii() and restore.isdigit()) or int(restore) >= len(earlier):
                 return go(back, error="That earlier version isn't kept any more.")
             text, via, done = earlier[int(restore)]["text"], "console (put back)", "Put back the earlier reply rules."
         else:
@@ -773,7 +783,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         lead(r)
         back = back_to(request, f"/products/{p.id}") + "#voice-h"
         try:
-            changed = save_voice(p, {"tone": form.get("tone"), "signature": form.get("signature")}, r.id, "console")
+            changed = save_voice(p, {k: v for k in ("tone", "signature") if isinstance(v := form.get(k), str)}, r.id, "console")
         except HTTPException as e:
             return go(back, error=str(e.detail))
         return go(back, notice="Saved the tone and sign-off." if changed else "Nothing changed.")
@@ -1295,12 +1305,14 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
 
     # ----- one project -------------------------------------------------------------------------------------------
 
-    @app.get("/products/{product_id}", response_class=HTMLResponse, dependencies=[Depends(enabled)])
+    # Open with features.product_onboarding off too: its reply rules, tone, logo and access work without learning.
+    @app.get("/products/{product_id}", response_class=HTMLResponse)
     async def product_page(product_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
         p = visible(product_id, r)
         d = detail(p)
         all_inboxes = inboxes()
         return page(request, "product.html", r, p=d, product=p, logo=logo_url(p), is_lead=is_lead(r), is_admin=is_admin(r),
+                    learning_on=on(),
                     proposal_json=json.dumps(d["proposal"]["settings"], indent=2) if d["proposal"] else "",
                     members=members_of(p.id), people=people(), teams=teams(), inboxes=all_inboxes,
                     attached=[i for i in all_inboxes if i["product_id"] == p.id], channels=known_channels(),

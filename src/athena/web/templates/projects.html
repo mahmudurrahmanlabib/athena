@@ -29,7 +29,7 @@
       <div class="pj-head">
         {{ ui.project_tile(c, 48) }}
         <span class="pj-head-text">
-          <h2 id="pj-{{ c.id }}">{% if learning_on %}<a href="/products/{{ c.id }}">{{ c.name }}</a>{% else %}{{ c.name }}{% endif %}</h2>
+          <h2 id="pj-{{ c.id }}"><a href="/products/{{ c.id }}">{{ c.name }}</a></h2>
           <span class="pj-meta">{{ c.site or c.description[:80] or 'No sources yet' }}</span>
           <span class="cluster fx-card-state">{{ pj.state_pill(c.state) }}</span>
         </span>
@@ -51,7 +51,7 @@
           {% endfor %}
         </ul>
         {% else %}
-        <p class="pj-muted" style="margin-left:4px">No inbox yet.{% if is_admin and learning_on %} <a href="/products/{{ c.id }}#access">Attach one</a>{% endif %}</p>
+        <p class="pj-muted" style="margin-left:4px">No inbox yet.{% if is_admin %} <a href="/products/{{ c.id }}#access">Attach one</a>{% endif %}</p>
         {% endif %}
       </div>
 
@@ -65,7 +65,7 @@
       <div class="pj-card-foot">
         {% if c.state.key in ('learning', 'paused', 'interrupted', 'failed') and learning_on %}<a href="/products/{{ c.id }}/learning">See what Athena is learning{{ ui.icon('arrow-right', 14) }}</a>
         {% elif c.state.key == 'review' and learning_on %}<a href="/products/{{ c.id }}/review">Review the handover{{ ui.icon('arrow-right', 14) }}</a>{% endif %}
-        {% if learning_on %}<a href="/products/{{ c.id }}#access">Who has access{{ ui.icon('arrow-right', 14) }}</a>{% endif %}
+        <a href="/products/{{ c.id }}#access">Who has access{{ ui.icon('arrow-right', 14) }}</a>
       </div>
     </article>
     {% endfor %}
