@@ -18,16 +18,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from .config import McpServerConfig
-from .connectors.mcp import McpConnection, hint
+from .connectors.mcp import McpConnection, hint, is_destructive
 from .db import now
 from .policy import Level
 from .redact import remember
 from .secretbox import SecretBoxError
+from .tool_levels import may_lower, refusal
 
 if TYPE_CHECKING:
     from .db import Database
@@ -105,7 +107,7 @@ def guard_config(cfg: McpServerConfig) -> McpServerConfig:
 def suggested_level(tool: Any, default: int, url: str | None = None) -> tuple[str, int]:
     """(hint, level) from a tool's MCP annotations: destructive → L5, read-only → at most L1, else the default.
     On Crisp's official server, the guard can raise it (`guarded`)."""
-    if hint(tool, "destructive") and not hint(tool, "readOnly"):
+    if is_destructive(tool):
         return "destructive", 5
     if hint(tool, "readOnly"):
         return "read-only", guarded(url, tool.name, min(default, 1))
@@ -141,6 +143,9 @@ class McpStore:
         self.db = db
         self.box = box
         self.org_id = org_id
+        # The role a person acts with right now (identity.actor_role); set by Athena, which knows people. A store used on
+        # its own (no Athena) has only its caller to answer to.
+        self.role_of: Callable[[str], str | None] = lambda by: "admin"
 
     # ----- rows -------------------------------------------------------------------------
 
@@ -193,9 +198,18 @@ class McpStore:
         if level not in LEVELS:
             raise McpStoreError("the level is L0 to L5")
 
-    def add(self, cfg: McpServerConfig, *, by: str, taken: set[str]) -> None:
+    def _may_level(self, before: McpServerConfig | None, after: McpServerConfig, tools: list[ToolInfo] | None, by: str) -> None:
+        """Only an Admin or a Lead leaves a destructive tool below the level it had (tool_levels.py)."""
+        if may_lower(self.role_of(by)):
+            return
+        if why := refusal(before, after, None if tools is None else {t.name: t.hint == "destructive" for t in tools}):
+            raise McpStoreError(why)
+
+    def add(self, cfg: McpServerConfig, *, by: str, taken: set[str], tools: list[ToolInfo] | None = None) -> None:
+        """`tools`: what the server offers, with each tool's hint; left out, any of them could be destructive."""
         self.check(name=cfg.name, url=cfg.url or "", level=cfg.level, taken=taken)
         cfg = guard_config(cfg)
+        self._may_level(None, cfg, tools, by)
         rows = self._rows()
         remember(*cfg.headers.values())
         rows.append({"name": cfg.name, "url": cfg.url, "headers": {k: self.box.encrypt(v) for k, v in cfg.headers.items()},
@@ -206,8 +220,9 @@ class McpStore:
                       tools=None if cfg.allow is None else len(cfg.allow), headers=sorted(cfg.headers))
 
     def set_tools(self, name: str, *, allow: list[str] | None, levels: dict[str, int], by: str,
-                  origins: list[str] | None | object = ...) -> None:
-        """`origins`: the runs offered this server's tools (None: every run); left out, they stay as they were."""
+                  origins: list[str] | None | object = ..., tools: list[ToolInfo] | None = None) -> None:
+        """`origins`: the runs offered this server's tools (None: every run); left out, they stay as they were.
+        `tools`: what the server offers, as for add."""
         if any(v not in LEVELS for v in levels.values()):
             raise McpStoreError("a level is L0 to L5")
         if origins is not ... and origins is not None and not set(origins) <= set(ORIGIN_CHOICES):  # type: ignore[arg-type]
@@ -216,8 +231,11 @@ class McpStore:
         row = next((r for r in rows if r["name"] == name), None)
         if row is None:
             raise McpStoreError(f"no MCP server named {name} was added here")
-        row["level"], levels = _guard_levels(row["url"], row.get("level", 3), allow, dict(levels))
-        row["allow"], row["levels"] = allow, levels
+        was = guard_config(McpServerConfig(name=name, url=row["url"], level=row.get("level", 3), allow=row.get("allow"),
+                                           levels=dict(row.get("levels") or {})))
+        level, levels = _guard_levels(row["url"], row.get("level", 3), allow, dict(levels))
+        self._may_level(was, was.model_copy(update={"level": level, "allow": allow, "levels": levels}), tools, by)
+        row["level"], row["allow"], row["levels"] = level, allow, levels
         if origins is not ...:
             row["origins"] = None if origins is None else sorted(origins)  # type: ignore[arg-type]
         self._save(rows)

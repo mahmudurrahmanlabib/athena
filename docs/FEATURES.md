@@ -385,6 +385,7 @@ Behind `features: {customer_technical_level: true}` (`src/athena/technical_level
 - **Per-product action levels** (`features: {product_levels: true}`). A lead raises or lowers the level of any tool (`add_note`, `escalate_to_engineering`, an MCP or n8n tool) or draft kind (`draft:reply`, `draft:ack`, …) for one product (`PUT /api/levels/products/{slug}`). Floors are enforced in code:
   - Anything that needs a person by default (L3+, such as individual customer messages) always does.
   - L4 and L5 actions can only be raised.
+  - Only Admins and Leads lower a destructive tool's level, or reset one that was raised.
   - Routine internal work below the approval line can move freely.
 
   The gate uses the case's product, both for tool calls and for new drafts. `GET /api/levels/products/{slug}` shows each action's default, floor, override and effective level.

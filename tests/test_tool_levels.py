@@ -1,0 +1,352 @@
+"""Only Admins and Leads lower the approval level of a destructive tool, whoever else holds `settings` (tool_levels.py):
+on the Tools & MCP page, in Configuration, from chat, for one product, and by whatever lowers one indirectly."""
+
+from __future__ import annotations
+
+import os
+from types import SimpleNamespace
+
+import pytest
+import yaml
+from argon2 import PasswordHasher
+from fastapi.testclient import TestClient
+
+from athena import mcp_store
+from athena.automation.levels import LevelNotAllowed
+from athena.chatsetup import ChatSetup, Refusal
+from athena.config import FILE_ENV, McpServerConfig, load_config
+from athena.config_layer import NotAllowed
+from athena.connectors.mcp import McpConnection
+from athena.db import Product
+from athena.identity import ATHENA_YAML, CLI
+from athena.permissions import GUARDRAILS
+from athena.runtime import Athena
+from athena.tool_levels import LOWER_WORDS
+from athena.tooling import ToolContext
+from athena.web.app import create_app
+
+from conftest import FakeClient
+
+FAST = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
+PW = "correct horse battery staple"
+URL = "https://mcp.example.com/mcp"
+YAML = """\
+organization_id: t
+data_dir: {data}
+model: {{provider: anthropic, name: claude-opus-5-5}}
+mcp_servers:
+  - {{name: panel, url: "https://panel.example.com/mcp", level: 5, levels: {{site_status: 1}}}}
+features: {{accounts: true, setup_ui: true, product_levels: true}}
+"""
+
+
+def tool(name: str, *, destructive: bool = False, read_only: bool = False) -> SimpleNamespace:
+    return SimpleNamespace(name=name, description=name, input_schema={"type": "object", "properties": {}},
+                           annotations=SimpleNamespace(readOnlyHint=read_only, destructiveHint=destructive))
+
+
+TOOLS = [tool("delete_site", destructive=True), tool("purge_cache"), tool("site_status", read_only=True)]
+
+
+@pytest.fixture(autouse=True)
+def _environment_restored():
+    saved, loaded = dict(os.environ), set(FILE_ENV)
+    yield
+    os.environ.clear()
+    os.environ.update(saved)
+    FILE_ENV.clear()
+    FILE_ENV.update(loaded)
+
+
+@pytest.fixture
+def desk(tmp_path, monkeypatch):
+    """Ada (Admin), Lee (Lead), and Eli (Engineer) and Vic (Viewer), who were both given `settings`."""
+    async def fake_open(self, timeout: float = 30.0) -> None:
+        self.tools = list(TOOLS)
+
+    monkeypatch.setattr(McpConnection, "open", fake_open)
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    monkeypatch.delenv("ATHENA_OVERRIDE", raising=False)
+    (tmp_path / "athena.yaml").write_text(YAML.format(data=tmp_path / "data"))
+    athena = Athena(load_config(tmp_path / "athena.yaml"), client=FakeClient([]))
+    athena.accounts.hasher = FAST
+    ids = {}
+    for name, role in (("ada", "admin"), ("lee", "lead"), ("eli", "engineer"), ("vic", "viewer")):
+        athena.accounts.create(email=f"{name}@example.com", name=name, role=role, by=CLI, password=PW, must_change=False)
+        ids[name] = athena.accounts.by_email(f"{name}@example.com").id
+    athena.permissions.save({"engineer": {"perms": {"settings": True, "products": True}},
+                             "viewer": {"perms": {"settings": True, "change": True}}}, actor=athena.identity.get(ids["ada"]))
+    open_clients = []
+
+    def sign_in(name: str) -> TestClient:
+        c = TestClient(create_app(athena, run_loop=False))
+        c.__enter__()
+        open_clients.append(c)
+        assert c.post("/api/auth/login", json={"email": f"{name}@example.com", "password": PW}).status_code == 200
+        c.csrf = c.get("/setup/tools").text.split('name="token" value="')[1].split('"')[0]
+        return c
+
+    yield SimpleNamespace(athena=athena, ids=ids, sign_in=sign_in, home=tmp_path)
+    for c in open_clients:
+        c.__exit__(None, None, None)
+
+
+def hosting(desk, level: int = 3, **levels: int) -> None:
+    """The server `hosting`, added by the operator; delete_site at L5 unless said otherwise."""
+    desk.athena.setup.mcp.add(McpServerConfig(name="hosting", url=URL, level=level, allow=[t.name for t in TOOLS], levels={
+        "delete_site": 5, "purge_cache": 3, "site_status": 1, **levels}), by=CLI, taken=set())
+    desk.athena.apply_setup()
+
+
+def save(c: TestClient, allow: tuple[str, ...] = ("delete_site", "purge_cache", "site_status"), **levels: int):
+    """Save the tools of `hosting` as the page's form does."""
+    form = {"token": c.csrf, "allow": list(allow), **{f"level:{n}": str(v) for n, v in levels.items()}}
+    return c.post("/setup/tools/hosting/tools", data=form, follow_redirects=False)
+
+
+def started(c: TestClient) -> None:
+    assert c.post("/setup/tools/hosting/start", data={"token": c.csrf}, follow_redirects=False).status_code == 303
+
+
+def refused(r) -> bool:
+    return "Only%20Admins%20and%20Leads%20lower" in r.headers["location"]
+
+
+def level_of(desk, name: str = "delete_site") -> int | None:
+    t = desk.athena.toolbox.tools.get(f"mcp__hosting__{name}")
+    return None if t is None else t.level
+
+
+# ----- Setup → Tools & MCP ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("who", ["eli", "vic"])
+def test_someone_with_settings_who_is_no_lead_cannot_lower_a_destructive_tool(desk, who):
+    hosting(desk)
+    c = desk.sign_in(who)
+    started(c)
+    assert refused(save(c, delete_site=0, purge_cache=3, site_status=1))
+    assert refused(save(c, delete_site=4, purge_cache=0, site_status=0))  # several at once: refused as a whole
+    stored = desk.athena.setup.mcp.get("hosting")
+    assert stored["levels"] == {"delete_site": 5, "purge_cache": 3, "site_status": 1} and level_of(desk) == 5
+
+
+@pytest.mark.parametrize("who", ["ada", "lee"])
+def test_an_admin_and_a_lead_lower_a_destructive_tool(desk, who):
+    hosting(desk)
+    c = desk.sign_in(who)
+    started(c)
+    assert "done=saved" in save(c, delete_site=2, purge_cache=3, site_status=1).headers["location"] and level_of(desk) == 2
+
+
+def test_a_lead_without_settings_still_cannot_change_tools(desk):
+    hosting(desk)
+    desk.athena.permissions.save({"lead": {"perms": {"settings": False}}}, actor=desk.athena.identity.get(desk.ids["ada"]))
+    c = desk.sign_in("ada")
+    started(c)
+    lead = TestClient(create_app(desk.athena, run_loop=False))
+    assert lead.post("/api/auth/login", json={"email": "lee@example.com", "password": PW}).status_code == 200
+    r = lead.post("/setup/tools/hosting/tools", data={"token": c.csrf, "level:delete_site": "0"}, follow_redirects=False)
+    assert r.status_code == 403 and level_of(desk) == 5
+
+
+def test_an_engineer_with_settings_still_raises_turns_off_and_changes_other_tools(desk):
+    hosting(desk, delete_site=3)
+    c = desk.sign_in("eli")
+    started(c)
+    assert "done=saved" in save(c, delete_site=4, purge_cache=0, site_status=0).headers["location"]
+    assert (level_of(desk), level_of(desk, "purge_cache"), level_of(desk, "site_status")) == (4, 0, 0)
+    assert "done=saved" in save(c, ("purge_cache",), delete_site=4, purge_cache=0, site_status=0).headers["location"]
+    assert level_of(desk) is None
+    # Back on at the level it had, never below it.
+    assert refused(save(c, delete_site=3, purge_cache=0, site_status=0))
+    assert "done=saved" in save(c, delete_site=4, purge_cache=0, site_status=0).headers["location"] and level_of(desk) == 4
+
+
+def test_a_destructive_tool_cannot_be_lowered_in_two_steps_while_it_is_off(desk):
+    hosting(desk)
+    c = desk.sign_in("eli")
+    started(c)
+    assert refused(save(c, ("purge_cache",), delete_site=1, purge_cache=3))
+    assert "done=saved" in save(c, ("purge_cache",), purge_cache=3).headers["location"]  # off, its level left out
+    assert refused(save(c, purge_cache=3, site_status=1))  # on again: not at the server's default
+    page = c.get("/setup/tools?server=hosting").text
+    assert 'name="level:delete_site" value="5" form="edit-form" checked' in page  # the page offers L5 for it
+    assert "done=saved" in save(c, delete_site=5, purge_cache=3).headers["location"] and level_of(desk) == 5
+
+
+def test_leaving_a_level_out_does_not_drop_a_destructive_tool_to_the_servers_default(desk):
+    hosting(desk)
+    c = desk.sign_in("eli")
+    started(c)
+    assert refused(save(c, purge_cache=3, site_status=1)) and level_of(desk) == 5
+
+
+def test_an_engineer_cannot_add_a_server_with_a_destructive_tool_below_l5(desk):
+    c = desk.sign_in("eli")
+    found = {"token": c.csrf, "name": "hosting", "url": URL, "level": "0"}
+    every = [t.name for t in TOOLS]
+    assert c.post("/setup/tools/check", data=found, follow_redirects=False).status_code == 303
+    page = c.get("/setup/tools?review=1").text
+    assert LOWER_WORDS in page  # said before anyone tries
+    for levels in ({"level:delete_site": "4"}, {}):  # {}: it would run at the server's default
+        r = c.post("/setup/tools/add", data={"token": c.csrf, "allow": every, **levels}, follow_redirects=False)
+        assert refused(r) and "review=1" in r.headers["location"] and desk.athena.setup.mcp.get("hosting") is None
+    r = c.post("/setup/tools/add", data={"token": c.csrf, "allow": every, "level:delete_site": "5", "level:purge_cache": "0"},
+               follow_redirects=False)
+    assert "done=added" in r.headers["location"] and level_of(desk) == 5 and level_of(desk, "purge_cache") == 0
+    # Removing it and adding it again is no way around it.
+    c.post("/setup/tools/hosting/remove", data={"token": c.csrf})
+    c.post("/setup/tools/check", data=found)
+    assert refused(c.post("/setup/tools/add", data={"token": c.csrf, "allow": every, "level:delete_site": "1"}, follow_redirects=False))
+
+
+def test_a_lead_adds_a_server_with_a_destructive_tool_below_l5(desk):
+    c = desk.sign_in("lee")
+    c.post("/setup/tools/check", data={"token": c.csrf, "name": "hosting", "url": URL, "level": "3"})
+    assert LOWER_WORDS not in c.get("/setup/tools?review=1").text
+    r = c.post("/setup/tools/add", data={"token": c.csrf, "allow": ["delete_site"], "level:delete_site": "3"}, follow_redirects=False)
+    assert "done=added" in r.headers["location"] and level_of(desk) == 3
+
+
+def test_the_role_someone_has_when_the_change_is_written_counts(desk):
+    hosting(desk)
+    store, tools = desk.athena.setup.mcp, mcp_store.tool_infos(TOOLS, 3)
+    desk.athena.accounts.update(desk.ids["lee"], role="engineer", by=CLI)
+    with pytest.raises(mcp_store.McpStoreError, match=LOWER_WORDS):
+        store.set_tools("hosting", allow=None, levels={"delete_site": 1}, by=desk.ids["lee"], tools=tools)
+    with pytest.raises(mcp_store.McpStoreError, match=LOWER_WORDS):  # nobody told the store what the tools are
+        store.set_tools("hosting", allow=None, levels={"delete_site": 5, "purge_cache": 1}, by=desk.ids["eli"])
+    store.set_tools("hosting", allow=None, levels={"delete_site": 1}, by=CLI, tools=tools)  # the operator isn't limited
+    assert store.get("hosting")["levels"] == {"delete_site": 1}
+
+
+def test_the_tools_page_and_the_roles_page_say_so_before_anyone_tries(desk):
+    hosting(desk)
+    c, admin = desk.sign_in("eli"), desk.sign_in("ada")
+    started(c)
+    assert LOWER_WORDS in c.get("/setup/tools?server=hosting").text
+    assert LOWER_WORDS not in admin.get("/setup/tools?server=hosting").text
+    assert any(LOWER_WORDS in g for g in GUARDRAILS) and LOWER_WORDS in admin.get("/settings/roles").text
+
+
+# ----- Settings → Configuration, and chat --------------------------------------------------------------------------------
+
+
+def config_level(desk, path: str = "mcp_servers[panel].level") -> int:
+    return next(m for m in desk.athena.config_layer.effective().mcp_servers if m.name == "panel").level
+
+
+async def connected(desk) -> None:
+    await desk.athena.mcp.start(desk.athena.config.mcp_servers)
+
+
+LOWERING = {
+    "the server's default": {"mcp_servers[panel].level": 3},
+    "its own level": {"mcp_servers[panel].levels": {"site_status": 1, "delete_site": 0}},
+    "the approval line": {"policy.human_approval_from": 9, "policy.auto_allowed_up_to": 9},
+    "chat clients' servers": {"acp_client_mcp_level": 1},
+}
+
+
+@pytest.mark.parametrize("how", LOWERING)
+@pytest.mark.parametrize("seen", [True, False])
+async def test_configuration_refuses_an_engineer_who_lowers_a_destructive_tool(desk, how, seen):
+    if seen:
+        await connected(desk)
+    layer = desk.athena.config_layer
+    for who in ("eli", "vic"):
+        with pytest.raises(NotAllowed, match=LOWER_WORDS):
+            layer.set_values(LOWERING[how], by=desk.ids[who])
+    assert not layer.read_override()
+    layer.set_values(LOWERING[how], by=desk.ids["lee"])  # a Lead may, and so may the operator
+    assert layer.read_override()
+    layer.save_raw("", by=ATHENA_YAML)
+
+
+def test_every_configuration_form_refuses_it(desk):
+    c = desk.sign_in("eli")
+    lower = {"mcp_servers[panel].level": "2"}
+    for path, form in (("section/mcp_servers", lower), ("raw", {"yaml": "mcp_servers:\n  - {name: panel, level: 2}\n"}),
+                       ("item", {"s": "mcp_servers", "top": "mcp_servers", "yaml": f"name: hosting\nurl: {URL}\nlevel: 0"})):
+        r = c.post(f"/settings/config/{path}", data={"token": c.csrf, **form}, follow_redirects=False)
+        assert r.status_code == 403 and LOWER_WORDS in r.text.replace("&#39;", "'"), path
+    assert not desk.athena.config_layer.read_override()
+    lead = desk.sign_in("lee")
+    r = lead.post("/settings/config/section/mcp_servers", data={"token": lead.csrf, **lower}, follow_redirects=False)
+    assert r.status_code == 303 and config_level(desk) == 2
+
+
+async def test_resetting_a_raised_level_or_moving_a_server_lowers_it_too(desk):
+    await connected(desk)
+    layer, eli = desk.athena.config_layer, desk.ids["eli"]
+    (desk.home / "athena.yaml").write_text(YAML.format(data=desk.home / "data").replace("level: 5", "level: 3"))
+    layer.set_values({"mcp_servers[panel].level": 5}, by=desk.ids["ada"])
+    for change in (lambda: layer.reset("mcp_servers[panel].level", by=eli), lambda: layer.reset_section("mcp_servers", by=eli),
+                   lambda: layer.save_raw("", by=eli)):
+        with pytest.raises(NotAllowed, match=LOWER_WORDS):
+            change()
+    layer.set_values({"mcp_servers[panel].level": 4}, by=desk.ids["ada"])
+    with pytest.raises(NotAllowed, match=LOWER_WORDS):  # another address: tools nobody has seen, at L4
+        layer.set_values({"mcp_servers[panel].url": URL}, by=eli)
+    assert config_level(desk) == 4
+
+
+def test_a_server_in_configuration_cannot_take_a_stored_servers_place_with_lower_levels(desk):
+    hosting(desk)
+    layer = desk.athena.config_layer
+    entry = {"name": "hosting", "url": URL, "level": 5, "levels": {"purge_cache": 3, "site_status": 1}}
+    with pytest.raises(NotAllowed, match=LOWER_WORDS):
+        layer.add_item("mcp_servers", {**entry, "levels": {"delete_site": 1}}, by=desk.ids["eli"])
+    layer.add_item("mcp_servers", {**entry, "allow": ["delete_site"], "levels": {}}, by=desk.ids["eli"])
+    assert [x["name"] for x in layer.read_override()["mcp_servers"]] == ["hosting"]
+
+
+async def test_configuration_still_takes_an_engineers_other_changes(desk):
+    layer, eli = desk.athena.config_layer, desk.ids["eli"]
+    layer.set_values({"policy.stall_hours": 12, "policy.human_approval_from": 2}, by=eli)  # nothing connected: no matter
+    await connected(desk)
+    layer.set_values({"mcp_servers[panel].levels": {"site_status": 0, "purge_cache": 0, "delete_site": 5}}, by=eli)
+    layer.set_values({"mcp_servers[panel].allow": ["site_status"]}, by=eli)  # delete_site is off
+    layer.set_values({"acp_client_mcp_level": 4}, by=eli)
+    layer.remove_item("mcp_servers", "panel", by=eli)
+    over = yaml.safe_load(layer.read_override_text())
+    assert over["policy"] == {"stall_hours": 12, "human_approval_from": 2} and over["acp_client_mcp_level"] == 4
+
+
+async def test_chat_refuses_it_before_a_card_is_shown(desk):
+    chat = ChatSetup(desk.athena)
+    asked = {"path": "acp_client_mcp_level", "value": "1"}
+    eli, lee = (ToolContext(origin="web", operator=desk.ids[n]) for n in ("eli", "lee"))
+    with pytest.raises(Refusal, match=LOWER_WORDS):
+        chat.plan_config(asked, eli)
+    with pytest.raises(Refusal, match=LOWER_WORDS):
+        await chat.set_config_value(asked, eli)
+    assert "Saved" in await chat.set_config_value(asked, lee)
+    assert "Saved" in await chat.set_config_value({**asked, "value": "4"}, eli)  # raising is fine
+
+
+# ----- one product's own level ---------------------------------------------------------------------------------------------
+
+
+async def test_a_products_own_level_for_a_destructive_tool_is_lowered_by_admins_and_leads_only(desk):
+    hosting(desk, delete_site=3)
+    c = desk.sign_in("eli")
+    started(c)
+    athena = desk.athena
+    with athena.db.session() as s:
+        s.add(Product(slug="orbit", name="Orbit"))
+        s.commit()
+    product, action = athena.products.find("orbit"), "mcp__hosting__delete_site"
+    athena.levels.set(product.id, action, 4, actor=desk.ids["eli"])  # raising
+    for level in (3, None):  # None: back to the tool's own L3
+        with pytest.raises(LevelNotAllowed, match=LOWER_WORDS):
+            athena.levels.set(product.id, action, level, actor=desk.ids["eli"])
+    r = desk.sign_in("eli").put("/api/levels/products/orbit", json={"action": action, "level": 3})
+    assert r.status_code == 403 and LOWER_WORDS in r.text
+    with pytest.raises(NotAllowed, match=LOWER_WORDS):  # nor by switching the feature off
+        athena.config_layer.set_values({"features.product_levels": False}, by=desk.ids["eli"])
+    athena.levels.set(product.id, "mcp__hosting__purge_cache", 5, actor=desk.ids["eli"])
+    athena.levels.set(product.id, "mcp__hosting__purge_cache", None, actor=desk.ids["eli"])  # not destructive
+    athena.levels.set(product.id, action, 3, actor=desk.ids["lee"])
+    athena.config_layer.set_values({"features.product_levels": False}, by=desk.ids["eli"])

@@ -13,6 +13,7 @@ A Lead never gains an Admin's reach, and never makes a stored secret go to an ad
 - **Each secret has a variable of its own in `.env`**, its name ending in a hash; two items whose names read the same in capitals no longer share one. Every variable a value names is checked, not only the first.
 - **`athena.override.yaml.trusted.json`** records which secret an Admin sends to which address, and which ones a Lead pasted (hashes, no secrets).
 - A person's products form is saved whole or not at all.
+- **Only Admins and Leads lower the approval level of a destructive tool.** An Engineer or a Viewer with the `settings` permission could take one from L5 to no approval. Now that is refused on Setup → Tools & MCP, in Configuration, from chat and for one product, also when a server's default, its address, `acp_client_mcp_level` or the approval line in `policy` would do it. Raising a level, turning a tool off and tools that aren't destructive stay as they were. The Tools page says so, and Roles & permissions lists it.
 
 **Upgrading:** nothing to do by hand for the settings. Secrets under the old `.env` names keep working and move to their new name when someone next replaces them. The old `trusted.json` isn't read; the next save writes a new one, and until then a Lead may be asked to paste a key again before moving a server. Back up and restore `athena.override.yaml` and its `trusted.json` together: `athena backup` copies both, and if you use the nightly script, install the new one over `/usr/local/sbin/athena-backup`.
 

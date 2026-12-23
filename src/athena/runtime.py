@@ -28,6 +28,7 @@ from . import (
     person_tools,
     product_voice,
     scope,
+    tool_levels,
 )
 from . import connectors as _connectors  # noqa: F401  (registers connector types)
 from .access import Access
@@ -122,6 +123,7 @@ class Athena:
         if self.accounts is not None and config.feature("setup_ui"):
             self.setup = Setup(self.db, config, self.secret_box)
             self.setup.apply()
+            self.setup.mcp.role_of = lambda by: actor_role(self.identity, by)
             self.config_layer.wizard_model = self.setup.wizard_model
         # Per-team access (PRD R18): every scope_for() narrows to the person's teams' products.
         self.access: Access | None = None
@@ -132,6 +134,8 @@ class Athena:
         scope.use(self.access.scope if self.access else None)
         # A Lead's (or anyone's but an Admin's) config changes are checked as a whole (config_layer.lead_refusal).
         self.config_layer.role_of = lambda by: actor_role(self.identity, by)
+        # An Engineer's or a Viewer's with `settings` never lower a destructive tool either (tool_levels.py).
+        self.config_layer.level_refusal = lambda before, after: tool_levels.config_refusal(self, before, after)
         # Roles & permissions (round 9): what Leads, Engineers and Viewers may do, as an Admin set it (permissions.py).
         self.permissions = permissions.PermissionStore(self.db, config.organization_id)
         self.permissions.role_of = lambda who: actor_role(self.identity, who if isinstance(who, Operator) else getattr(who, "id", None))

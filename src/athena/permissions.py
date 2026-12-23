@@ -20,6 +20,7 @@ Guardrails no setting changes (GUARDRAILS, also shown on the page):
 - Only Admins change, disable, delete or reset an Admin, or make someone an Admin; nobody else changes someone above
   their own role or gives a role above their own (accounts.Accounts.check_actor).
 - The athena.yaml reviewers block stays Admin-only (web/config_page.py).
+- Only Admins and Leads lower the approval level of a destructive tool (tool_levels.py).
 - Nobody approves above L5: a cap is L0–L5.
 - There is always at least one enabled Admin (accounts.Accounts._keep_an_admin).
 
@@ -122,6 +123,7 @@ GUARDRAILS = (
     "Only Admins change, disable, delete or reset an Admin, or make someone an Admin. Nobody else changes someone "
     "above their own role or gives a role above their own.",
     "The reviewers in athena.yaml (Settings → Configuration) stay Admin-only.",
+    "Only Admins and Leads lower the approval level of a destructive tool, whoever may change settings.",
     "Nobody approves above L5.",
     "There is always at least one enabled Admin.",
 )

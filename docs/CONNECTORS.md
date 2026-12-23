@@ -639,6 +639,8 @@ Tools appear to Athena as `mcp__<server>__<tool>`. Use the `level` field to say 
 
 `levels: {tool_name: n}` sets one tool's level over the server's `level`. With `setup_ui` on, Admins can also add a remote server (a URL) in the console under Setup → Tools & MCP: Athena lists its tools first, each starting at a level from its own hints (read-only L1, destructive L5), and nothing is added until the Admin has chosen. Those servers live in the database with their headers encrypted by the server key. A server that runs as a command stays in athena.yaml; the page writes the lines to paste.
 
+Only Admins and Leads lower the approval level of a destructive tool (`tool_levels.py`). An Engineer or a Viewer who was given the `settings` permission can raise it or turn the tool off, and changes tools that aren't destructive as before. This holds on the Tools & MCP page, in Settings → Configuration and in chat, and covers whatever would lower one: its own level, the server's default, the server's address, `acp_client_mcp_level`, and the approval line in `policy`. A tool is destructive when its server's hints say so. While Athena isn't connected to a server it can't tell, so each of its tools counts. `athena.yaml` and the command line are the operator's and aren't limited.
+
 `origins` limits which runs are offered a server's tools. Leave it out and every run gets them. The values are
 `proactive` (Athena's own background work), `draft` (a draft someone asked for, or a background draft on an owner's own
 AI), `web` (the chat app), `acp` (an editor), `cli` (the terminal), `slack` and `mattermost` (a chat with Athena's

@@ -29,10 +29,11 @@ from ..config import McpServerConfig
 from ..config_layer import PROVIDER_KEY_ENV
 from ..connector_forms import CUSTOMER_TYPES, TEAM_TYPES, parse
 from ..db import now
-from ..identity import ROLES, SETUP, Principal, is_admin
+from ..identity import ROLES, SETUP, Principal, actor_role, is_admin
 from ..redact import forget_known
 from ..secretbox import SecretBoxError
 from ..setup import KNOWN_MODELS, STEPS, WIZARD, WIZARD_IDS, announce_token
+from ..tool_levels import may_lower
 from ..tooling import ToolContext
 from . import brands
 from .ui import ICONS, SettingsLink, add_settings_link, route_exists
@@ -685,6 +686,8 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         for t in infos:
             allowed = cfg is None or cfg.allow is None or t.name in cfg.allow
             level = cfg.levels.get(t.name, cfg.level) if cfg is not None else t.suggested
+            if not allowed and t.hint == "destructive" and t.name not in cfg.levels:  # nobody chose one yet
+                level = t.suggested
             rows.append({**vars(t), "allowed": allowed, "level": level})
         return rows
 
@@ -727,7 +730,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
                                  "    # env: {API_KEY: ${MY_SERVICE_API_KEY}}   # secrets go in .env, referenced like this"])
         return render(request, p, "setup_tools.html", "tools", status=status, servers=servers(), runs=runs, preset=preset,
                       presets=MCP_PRESETS, review=review, editing=editing, snippet=snippet, remote_on=athena.remote_mcp is not None,
-                      origin_choices=mcp_store.ORIGIN_CHOICES, **ctx)
+                      origin_choices=mcp_store.ORIGIN_CHOICES, may_lower=may_lower(actor_role(athena.identity, p.id)), **ctx)
 
     @app.get("/setup/tools", response_class=HTMLResponse, include_in_schema=False)
     async def setup_tools(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
@@ -769,9 +772,9 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         allow, levels = await chosen_tools(request, [t.name for t in infos])
         cfg = cfg.model_copy(update={"allow": allow, "levels": levels})
         try:
-            setup.mcp.add(cfg, by=p.id, taken=taken())
+            setup.mcp.add(cfg, by=p.id, taken=taken(), tools=infos)
         except mcp_store.McpStoreError as e:
-            return go("/setup/tools", str(e))
+            return go("/setup/tools", str(e), review="1")
         setup.mcp.drop_pending(p.id)
         athena.apply_setup()
         setup.mark("tools")
@@ -787,6 +790,9 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         conn = mcp_store.connection(athena, name)
         if setup.mcp.get(name) is None or conn is None:
             return go("/setup/tools", f"{name} isn't running or wasn't added here")
+        stored = setup.mcp.get(name)
+        # One in athena.yaml may run under this name: its hints say nothing about the stored server's tools.
+        infos = mcp_store.tool_infos(conn.tools, stored["level"], stored["url"]) if conn.cfg.url == stored["url"] else None
         allow, levels = await chosen_tools(request, [t.name for t in conn.tools])
         raw = await request.form()
         origins: list[str] | None | object = ...  # a form without the "Offered to" boxes leaves them as they were
@@ -794,7 +800,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
             picked = [o for o in raw.getlist("origins") if isinstance(o, str)]
             origins = None if set(picked) >= set(mcp_store.ORIGIN_CHOICES) else picked
         try:
-            setup.mcp.set_tools(name, allow=allow, levels=levels, by=p.id, origins=origins)
+            setup.mcp.set_tools(name, allow=allow, levels=levels, by=p.id, origins=origins, tools=infos)
         except mcp_store.McpStoreError as e:
             return go("/setup/tools", str(e), server=name)
         athena.apply_setup()

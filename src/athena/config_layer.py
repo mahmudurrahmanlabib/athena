@@ -55,6 +55,7 @@ from .config import (
     read_env_file,
 )
 from .identity import GONE_WORDS
+from .tool_levels import may_lower
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -95,7 +96,8 @@ class ConfigError(ValueError):
 
 
 class NotAllowed(ConfigError):
-    """A change only an Admin makes (lead_refusal): refused as a whole, whatever else in it is fine."""
+    """A change this person's role may not make (lead_refusal, level_refusal): refused as a whole, whatever else in it is
+    fine."""
 
 
 # ----- paths: "policy.stall_hours", "connectors[chat].key", "reviewers[lead].token" ----------------------------------
@@ -872,6 +874,9 @@ class ConfigLayer:
         # The model an older install's setup wizard keeps in the database, as `model:` would say it. It runs while neither
         # athena.yaml nor the override sets a model, so it is what a change is compared with then. Set by Athena too.
         self.wizard_model: Callable[[], dict[str, Any] | None] = lambda: None
+        # Why someone who is neither an Admin nor a Lead may not go from one set of settings to another: it would lower a
+        # destructive tool (tool_levels.config_refusal). Set by Athena, which knows each server's tools.
+        self.level_refusal: Callable[[Config, Config], str | None] = lambda before, after: None
 
     # ----- reading ---------------------------------------------------------------------------------------------------
 
@@ -990,7 +995,7 @@ class ConfigLayer:
 
     def check(self, over: dict[str, Any], env: dict[str, str | None] | None = None, *, by: str) -> str:
         """The role this person changes the settings with. Raises NotAllowed when that role may not leave the override
-        like this (lead_refusal). Writes nothing."""
+        like this (lead_refusal, level_refusal). Writes nothing."""
         role = self.role_of(by)
         if role is None:
             raise NotAllowed(GONE_WORDS)
@@ -998,9 +1003,20 @@ class ConfigLayer:
             base, current = self.read_base(), self.read_override()
             why = ENABLED_WORDS if self.enabled(current) != self.enabled(over) else lead_refusal(
                 self._as_run(merge_config(base, current)), self._as_run(merge_config(base, over)), base, env, self.read_trusted())
+            if why is None and not may_lower(role):
+                why = self.level_refusal(self._if_on(current), self._if_on(over, env or {}))
             if why:
                 raise NotAllowed(why)
         return role
+
+    def _if_on(self, over: dict[str, Any], env: dict[str, str | None] | None = None) -> Config:
+        """The settings Athena would run with this override switched on, as it reads them."""
+        try:
+            return self.build(self._as_run(merge_config(self.read_base(), over)), self.environ(env))
+        except ValueError as e:
+            if env is None:  # what is there now doesn't load, so athena.yaml alone runs
+                return self.base_config()
+            raise ConfigError(first_error(e), error_path(e)) from None
 
     def _as_run(self, tree: dict[str, Any]) -> dict[str, Any]:
         """These merged settings with the wizard's model, where nothing else sets one."""

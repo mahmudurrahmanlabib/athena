@@ -120,12 +120,17 @@ def hint(tool: Any, name: str) -> bool:
     return bool(get(snake) or get(f"{name}Hint"))
 
 
+def is_destructive(tool: Any) -> bool:
+    """Whether a tool's own hints say it deletes or overwrites. One that also says it only reads isn't."""
+    return hint(tool, "destructive") and not hint(tool, "readOnly")
+
+
 def _kind(t: Any) -> str:
     """The tool's ACP kind from its own MCP hints: read-only "read", destructive "delete", otherwise "edit". A tool
     with no hints may send or change anything, so it counts as a write: draft runs never get it (tools.draft_run_may)."""
     if hint(t, "readOnly"):
         return "read"
-    if hint(t, "destructive"):
+    if is_destructive(t):
         return "delete"
     return "edit"
 

@@ -9,6 +9,7 @@ The floor is enforced here, not in the UI:
 - Two exceptions, only while alone mode is on and nobody is on shift (features.off_hours): a `holding` reply goes out at L2
   once Jev checked it makes no promise and gives no time (holding.py, one per case), and an engineering issue is filed at
   L2 (offhours.py). A level a lead set for the product still wins over both.
+- A destructive tool's level is lowered by Admins and Leads only (tool_levels.py), down to its floor.
 - Routine internal work below the approval line can move freely between L0 and L5.
 """
 
@@ -21,7 +22,9 @@ from sqlalchemy import select
 from ..db import Case, now
 from ..db_automation import ProductActionLevel
 from ..dispatch import AFTER_CLOSE_KINDS, CUSTOMER_KINDS
+from ..identity import actor_role
 from ..policy import Level
+from ..tool_levels import LOWER_WORDS, may_lower
 
 if TYPE_CHECKING:
     from ..runtime import Athena
@@ -38,6 +41,10 @@ DRAFT_DEFAULTS = {
 
 class LevelError(ValueError):
     pass
+
+
+class LevelNotAllowed(LevelError):
+    """A level this person may not set (tool_levels.py)."""
 
 
 class ActionLevels:
@@ -124,6 +131,10 @@ class ActionLevels:
             if int(level) < floor:
                 raise LevelError(f"{action} can't go below L{floor} (its default is L{catalog[action]}; actions that need a "
                                  f"person by default always do, and L4+ actions can only be raised)")
+        tool = self.athena.toolbox.tools.get(action)
+        if tool is not None and tool.kind == "delete" and not may_lower(actor_role(self.athena.identity, actor)):
+            if (catalog[action] if level is None else level) < self._effective(action, catalog[action], product_id):
+                raise LevelNotAllowed(f"{LOWER_WORDS} ({action})")
         with self.db.session() as s:
             row = s.scalars(select(ProductActionLevel).where(ProductActionLevel.product_id == product_id,
                                                              ProductActionLevel.action == action)).first()
