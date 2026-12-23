@@ -9,16 +9,18 @@ record things the same way and never twice. A sync is how cases taken in before 
 The same pass runs once a day for open cases (`tick`), capped, so a missed webhook or poll can't leave a case wrong
 for long. Its last result shows on the Health page (health_report.py).
 
-Issue #180, both ways, for the FreeScout API connector:
-- An open case whose ticket was closed, deleted, or moved to a mailbox the connection doesn't bring in is closed here,
-  with an internal note that says why. Only a "not found" answer means deleted: a timeout, a server error or a sign-in
-  problem is counted as an error and closes nothing.
+Issue #180, both ways, for the FreeScout API connector (features.helpdesk_open_tickets):
+- An open case whose ticket was closed, deleted, merged, or moved out of the mailboxes the connection brings in is
+  closed here, with an internal note that says why. Only FreeScout's own "not found" means deleted: a timeout, a server
+  error, a sign-in problem or a page that isn't FreeScout's answer is counted as an error and closes nothing. Closes for
+  a deleted, moved or merged ticket are capped per pass (_CloseGuard), so a helpdesk that answers wrongly for a while
+  can't close every case at once. A case closed that way is reopened when its ticket shows up open again.
 - `bring_in` lists the active and pending tickets of each mailbox the connection brings in and opens a case for each
   one Athena doesn't have, the way a poll would. It runs once when a mailbox is first brought in, then in the daily
   pass under the same cap and pacing; what the cap leaves out comes on the next pass. Closed history is never brought
   in. Nothing goes to the customer for it (helpdesk.brought_in_wait): a ticket where the team spoke last waits on the
   customer, off the queue; only one where the customer spoke last waits on the team. The open count of each mailbox,
-  and how many have a case, are kept for the Health page, which never asks the helpdesk itself.
+  and how many have an open case, are kept for the Health page, which never asks the helpdesk itself.
 
 Reads only: nothing is ever written to the helpdesk.
 """
@@ -27,8 +29,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import socket
+import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from sqlalchemy import select
 
@@ -36,7 +42,7 @@ from . import closing
 from .db import Case, Draft, Event, Message, ScheduledJob, now
 from .db_inbound import WEBHOOK_REF
 from .events import CUSTOMER_FACING_KINDS, OPEN_STATUSES
-from .helpdesk import BROUGHT_IN, parse_time, status_after
+from .helpdesk import BROUGHT_IN, CLOSED_BY_CHECK, closed_by_check, parse_time, status_after
 from .timefmt import iso_minutes as _iso
 
 if TYPE_CHECKING:
@@ -48,7 +54,15 @@ NS = "helpdesk_sync"
 DAILY_LIMIT = 300  # conversations read by the daily pass
 BRING_IN_SHARE = 100  # of those, kept for open tickets Athena has no case for yet (issue #180)
 FIRST_RETRY = 3600  # seconds before a failed first bring-in of a mailbox is tried again
+GONE_MAX = 10  # closes for a deleted, moved or merged ticket in one pass, at most (_CloseGuard)
+GONE_SHARE = 0.25  # ... and no more than this share of the cases checked, once GONE_FLOOR were checked
+GONE_FLOOR = 20
+RETRY_AFTER_MAX = 30.0  # seconds: FreeScout asking for a longer pause stops the pass instead
+REOPENS = ("deleted", "moved", "merged")  # closes undone when the ticket shows up open again in a mailbox brought in
+HOLDING_KINDS = ("ack", "holding")  # Athena's own holding replies (connectors/freescout.py): set aside on a close too
+LEASE = 3600  # seconds a bring-in run holds its lease (_lease), so two processes don't bring in the same tickets
 _DAILY: dict[str, asyncio.Task[Any]] = {}
+T = TypeVar("T")
 
 
 @dataclass
@@ -96,13 +110,14 @@ class SyncResult:
     checked: int = 0
     changed: int = 0
     gone: int = 0
-    closed: int = 0  # open cases closed because their ticket was closed, deleted or moved (issue #180)
+    closed: int = 0  # open cases closed because their ticket was closed, deleted, merged or moved (issue #180)
+    held: int = 0  # closes for a deleted, moved or merged ticket held back by _CloseGuard, for a later pass
     errors: int = 0
     cases: list[CaseChange] = field(default_factory=list)
 
     def summary(self) -> dict[str, Any]:
         return {"checked": self.checked, "changed": self.changed, "gone": self.gone, "closed": self.closed,
-                "errors": self.errors}
+                "held": self.held, "errors": self.errors}
 
 
 def _connectors(athena: Athena) -> list[Any]:
@@ -148,7 +163,8 @@ def _cases(athena: Athena, connector: str, *, open_only: bool, limit: int | None
         cases = list(s.scalars(stmt))
         recorded = _recorded(s, [c.id for c in cases])
         return [{"id": c.id, "ref": c.thread_ref, "title": c.title, "recorded": recorded[c.id]["ids"],
-                 "team_replies": recorded[c.id]["team_replies"], "notes": recorded[c.id]["notes"], **_snapshot(c)}
+                 "team_replies": recorded[c.id]["team_replies"], "notes": recorded[c.id]["notes"],
+                 "mailbox_id": c.mailbox_id, **_snapshot(c)}
                 for c in cases]
 
 
@@ -195,39 +211,147 @@ def _predict(athena: Athena, case: dict[str, Any], events: list[Any]) -> CaseCha
     return change
 
 
+class RateLimited(RuntimeError):
+    """FreeScout asked Athena to slow down for longer than a pass waits: the pass stops for that connection."""
+
+
+def _retry_after(e: BaseException) -> float | None:
+    """For FreeScout's "too many requests" (429): the seconds it asks to wait. None for any other error."""
+    response = getattr(e, "response", None)
+    if getattr(response, "status_code", None) != 429:
+        return None
+    raw = response.headers.get("retry-after") if getattr(response, "headers", None) is not None else None
+    if raw is None:
+        return 5.0
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return float("inf")  # an HTTP date: far enough off that this pass stops
+
+
+async def _careful(call: Callable[[], Awaitable[T]]) -> T:
+    """One request to the helpdesk. Asked to slow down (429) for a short while, it waits and tries once more; asked for
+    longer, or twice, it raises RateLimited so the pass stops instead of pressing on."""
+    try:
+        return await call()
+    except Exception as e:
+        wait = _retry_after(e)
+        if wait is None:
+            raise
+        if wait > RETRY_AFTER_MAX:
+            raise RateLimited(f"FreeScout asked for a pause of {wait:g} seconds") from e
+    await asyncio.sleep(wait)
+    try:
+        return await call()
+    except Exception as e:
+        if _retry_after(e) is not None:
+            raise RateLimited("FreeScout still asks Athena to slow down") from e
+        raise
+
+
+async def _helpdesk_answers(conn: Any) -> bool:
+    """Whether the helpdesk answers as itself: its mailbox list reads and still holds a mailbox this connection brings
+    in. A "not found" from a helpdesk that fails this is no proof a ticket was deleted."""
+    try:
+        names = await _careful(conn.list_mailboxes)
+    except Exception as e:  # noqa: BLE001 - not answering is the answer
+        log.warning("sync: the mailbox list of %s didn't read: %s", conn.name, e)
+        return False
+    wanted = conn.mailboxes_wanted()
+    return bool(names) and (wanted is None or any(str(b) in names for b in wanted))
+
+
+@dataclass
+class _CloseGuard:
+    """Closes for a deleted, moved or merged ticket in one pass of one connection (issue #180). A helpdesk that answers
+    wrongly for a while (an upgrade, a proxy's error page, a mailbox renumbered) must not close every case at once:
+    before the first such close the helpdesk has to answer as itself (_helpdesk_answers), and past GONE_MAX closes, or
+    past GONE_SHARE of the cases checked, the rest wait for the next pass. A real mass delete then closes over several
+    passes, or at once with `athena sync helpdesk --no-close-limit`, which lifts the caps but not the first check.
+    Closes for a ticket closed or marked as spam in the helpdesk are not counted: that is its status, read as a poll
+    reads it."""
+
+    athena: Athena
+    conn: Any
+    limited: bool = True
+    dry_run: bool = False
+    gap: float = 0.0
+    closes: int = 0
+    ready: bool | None = None
+    held: str | None = None
+
+    async def allows(self, checked: int) -> bool:
+        if self.held is not None:
+            return False
+        if self.ready is None:
+            self.ready = await _helpdesk_answers(self.conn)
+            if self.gap:
+                await asyncio.sleep(self.gap)
+            if not self.ready:
+                return self._hold("the helpdesk's mailbox list didn't read, or no longer holds a mailbox this connection "
+                                  "brings in", checked)
+        if self.limited and (self.closes >= GONE_MAX or (checked >= GONE_FLOOR and self.closes + 1 > GONE_SHARE * checked)):
+            return self._hold(f"{self.closes} cases were closed for a deleted, moved or merged ticket out of {checked} "
+                              "checked; the rest wait for the next pass", checked)
+        self.closes += 1
+        return True
+
+    def _hold(self, why: str, checked: int) -> bool:
+        self.held = why
+        log.warning("sync: closes held for %s: %s", self.conn.name, why)
+        if not self.dry_run:
+            self.athena.db.audit(self.athena.config.organization_id, "athena", "helpdesk.closes_held", None,
+                                 connector=self.conn.name, why=why, closed=self.closes, checked=checked)
+        return False
+
+
 async def sync(athena: Athena, *, open_only: bool = True, dry_run: bool = False, limit: int | None = None,
-               pace: float | None = None) -> SyncResult:
-    """Read each case's conversation and record what Athena missed (or, `dry_run`, only say what that would be)."""
+               pace: float | None = None, close_limit: bool = True) -> SyncResult:
+    """Read each case's conversation and record what Athena missed (or, `dry_run`, only say what that would be).
+    `close_limit` False lifts _CloseGuard's caps for this run (the CLI's --no-close-limit)."""
     result = SyncResult()
-    closes_gone = _open_tickets(athena)
+    careful = _open_tickets(athena)  # issue #180: closes from the helpdesk, and care with what it answers
     for conn in _connectors(athena):
         gap = pace if pace is not None else float(conn.setting("pace_seconds", 0.25) or 0)
+        strict = careful and hasattr(conn, "open_conversations") and hasattr(conn, "read_strictly")
+        guard = _CloseGuard(athena, conn, limited=close_limit, dry_run=dry_run, gap=gap)
         for case in _cases(athena, conn.name, open_only=open_only, limit=limit):
             if limit and result.checked >= limit:
                 break
             result.checked += 1
+            ref = str(case["ref"])
             try:
-                conv = await conn.read_conversation(str(case["ref"]))
-            except Exception as e:  # noqa: BLE001 - one conversation failing never stops the rest
-                log.warning("sync: reading %s %s failed: %s", conn.name, case["ref"], e)
+                conv = await (_careful(lambda c=conn, r=ref: c.read_strictly(r)) if strict else conn.read_conversation(ref))
+            except RateLimited as e:
+                log.warning("sync: %s stopped for this pass: %s", conn.name, e)
                 result.errors += 1
+                break
+            except Exception as e:  # noqa: BLE001 - one conversation failing never stops the rest
+                log.warning("sync: reading %s %s failed: %s", conn.name, ref, e)
+                result.errors += 1
+                if careful and gap:  # the pause holds after a failure too (issue #180); without the flag, as before
+                    await asyncio.sleep(gap)
                 continue
             if gap:
                 await asyncio.sleep(gap)
             if conv is None:
                 result.gone += 1
-            why = _gone_why(conn, conv) if case["status"] in OPEN_STATUSES and closes_gone else None
-            if why is not None:  # deleted, or moved out of what the connection brings in: closed here, with a note
-                change = CaseChange(case["id"], str(case["ref"]), case["title"], closed=why)
-                if dry_run or close_case(athena, conn.name, case["id"], why):
-                    result.changed += 1
-                    result.closed += 1
-                    result.cases.append(change)
-                continue
+            gone = _gone_why(conn, conv, case) if strict and case["status"] in OPEN_STATUSES else None
+            if gone is not None:  # deleted, merged, or moved out of what the connection brings in: closed with a note
+                kind, why = gone
+                if await guard.allows(result.checked):
+                    change = CaseChange(case["id"], ref, case["title"], closed=why)
+                    if dry_run or close_case(athena, conn.name, case["id"], why, kind=kind):
+                        result.changed += 1
+                        result.closed += 1
+                        result.cases.append(change)
+                    continue
+                result.held += 1
             if conv is None:
                 continue
             events = conn.sync_events(conv)
-            closes = closes_gone and case["status"] in OPEN_STATUSES and str(conv.get("status") or "").lower() in ("closed", "spam")
+            status = str(conv.get("status") or "").lower()
+            closes = careful and case["status"] in OPEN_STATUSES and status in ("closed", "spam")
             if dry_run:
                 change = _predict(athena, case, events)
                 if closes and change.status and change.status[1] == "closed":
@@ -243,7 +367,7 @@ async def sync(athena: Athena, *, open_only: bool = True, dry_run: bool = False,
                 change = _applied(athena, case)
                 if closes and change.status and change.status[1] == "closed":
                     change.closed = _closed_words(conv)
-                    _note(athena, case["id"], change.closed)
+                    _closed_here(athena, conn.name, case["id"], status, change.closed)
             if change.changed:
                 result.changed += 1
                 result.closed += 1 if change.closed else 0
@@ -256,48 +380,74 @@ def _closed_words(conv: dict[str, Any]) -> str:
         else "its ticket was closed in the helpdesk"
 
 
-def _gone_why(conn: Any, conv: dict[str, Any] | None) -> str | None:
-    """Why the case of this conversation should be closed without reading its events (issue #180), or None. Only for a
+def _gone_why(conn: Any, conv: dict[str, Any] | None, case: dict[str, Any]) -> tuple[str, str] | None:
+    """(kind, why) when this case should be closed without reading its events (issue #180), or None. Only for a
     connector that lists open tickets (the FreeScout API): it is the one that says "not found" for a deleted ticket and
-    tells which mailbox a ticket sits in. A closed ticket closes through its status event, as a poll's does."""
+    tells which mailbox a ticket sits in. A closed ticket closes through its status event, as a poll's does.
+
+    Moved means the ticket left the mailbox Athena last saw it in (case.mailbox_id, kept by every poll) for one this
+    connection doesn't bring in. A mailbox unticked in the settings moves nothing: its cases stay open, and close when
+    their ticket is closed in the helpdesk."""
     if not hasattr(conn, "open_conversations"):
         return None
     if conv is None:
-        return "its ticket is gone from the helpdesk (deleted)"
+        return "deleted", "its ticket is gone from the helpdesk (deleted)"
     if str(conv.get("state") or "").lower() == "deleted":
-        return "its ticket was deleted in the helpdesk"
-    box = str(conv.get("mailboxId") or "")
+        return "deleted", "its ticket was deleted in the helpdesk"
+    if hasattr(conn, "merged") and conn.merged(conv):
+        return "merged", "its ticket was merged into another one in the helpdesk"
+    box, was = str(conv.get("mailboxId") or ""), str(case.get("mailbox_id") or "")
     wanted = conn.mailboxes_wanted()
-    if box and wanted and box not in wanted:
+    if box and was and box != was and wanted is not None and was in wanted and box not in wanted:
         name = conn.mailbox_name(box) if hasattr(conn, "mailbox_name") else None
-        return f"its ticket moved to a mailbox this connection doesn't bring in ({name or 'mailbox ' + box})"
+        return "moved", f"its ticket moved to a mailbox this connection doesn't bring in ({name or 'mailbox ' + box})"
     return None
 
 
-def _note(athena: Athena, case_id: str, why: str) -> None:
+def _note(athena: Athena, case_id: str, why: str, *, verb: str = "Closed") -> None:
     with athena.db.session() as s:
         s.add(Message(case_id=case_id, direction="internal", author="athena",
-                      body=f"Closed by the helpdesk check: {why}."))
+                      body=f"{verb} by the helpdesk check: {why}."))
 
 
-def close_case(athena: Athena, source: str, case_id: str, why: str) -> bool:
+def _mark_closed(case: Case, kind: str, why: str) -> None:
+    """Why the check closed this case, kept on it while the close stands (helpdesk.closed_by_check): a review isn't
+    asked for a ticket that was deleted, moved, merged or spam, and such a close is undone if the ticket comes back."""
+    case.meta = {**(case.meta or {}), CLOSED_BY_CHECK: {
+        "reason": kind, "why": why, "at": case.closed_at.isoformat() if case.closed_at else None}}
+
+
+def _closed_here(athena: Athena, source: str, case_id: str, kind: str, why: str) -> None:
+    """A case the check closed because its ticket is closed or spam in the helpdesk: the mark, the note and the audit."""
+    with athena.db.session() as s:
+        case = s.get(Case, case_id)
+        if case is None or case.status != "closed":
+            return
+        _mark_closed(case, kind, why)
+    _note(athena, case_id, why)
+    athena.db.audit(athena.config.organization_id, source, "case.closed_from_helpdesk", case_id, reason=why, kind=kind)
+
+
+def close_case(athena: Athena, source: str, case_id: str, why: str, *, kind: str = "deleted") -> bool:
     """Close an open case whose ticket the helpdesk no longer has open where Athena looks, the way a close in the
-    helpdesk does (events._on_status): its drafts set aside, its jobs cancelled, and an internal note that says why.
-    False when the case wasn't open."""
+    helpdesk does (events._on_status): its drafts set aside (Athena's holding replies too), its jobs cancelled, and an
+    internal note that says why. False when the case wasn't open."""
     with athena.db.session() as s:
         case = s.get(Case, case_id)
         if case is None or case.status not in OPEN_STATUSES:
             return False
-        # The helpdesk is the record: there, a person deleted the ticket or moved it out of these mailboxes.
+        # The helpdesk is the record: there, a person deleted the ticket, merged it or moved it out of these mailboxes.
         closing.close(case, actor=f"{closing.HELPDESK}{source}", identity=None)
         case.waiting_since, case.needs_attention, case.last_activity_at = None, False, now()
+        _mark_closed(case, kind, why)
+        case.meta = {k: v for k, v in case.meta.items() if k != "awaiting_approval"}  # no draft waits on a closed case
         for d in s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status == "pending",
-                                               Draft.kind.in_(CUSTOMER_FACING_KINDS))):
+                                               Draft.kind.in_(CUSTOMER_FACING_KINDS + HOLDING_KINDS))):
             d.status = "superseded"
         for job in s.scalars(select(ScheduledJob).where(ScheduledJob.case_id == case_id, ScheduledJob.status == "pending")):
             job.status = "cancelled"
     _note(athena, case_id, why)
-    athena.db.audit(athena.config.organization_id, source, "case.closed_from_helpdesk", case_id, reason=why)
+    athena.db.audit(athena.config.organization_id, source, "case.closed_from_helpdesk", case_id, reason=why, kind=kind)
     return True
 
 
@@ -331,16 +481,55 @@ def _applied(athena: Athena, before: dict[str, Any]) -> CaseChange:
 class BringInResult:
     brought: list[str] = field(default_factory=list)  # ticket numbers brought in (in a dry run: that would be)
     left: int = 0  # missing tickets the cap left for the next pass
-    skipped: int = 0  # no customer message to open a case with, or no longer open when read
+    skipped: int = 0  # no customer message to open a case with, no longer open when read, or taken in meanwhile
     errors: int = 0
+    reopened: int = 0  # of `brought`, cases the check had closed as deleted, moved or merged, open again
+    busy: str | None = None  # another bring-in holds the lease (_lease): who, and since when
     mailboxes: dict[str, dict[str, Any]] = field(default_factory=dict)  # "<connector>:<mailbox>" -> its counts
 
     def summary(self) -> dict[str, Any]:
-        return {"brought_in": len(self.brought), "left": self.left, "skipped": self.skipped, "errors": self.errors}
+        return {"brought_in": len(self.brought), "reopened": self.reopened, "left": self.left, "skipped": self.skipped,
+                "errors": self.errors}
+
+
+@dataclass
+class _Known:
+    id: str
+    open: bool
+    closed: str | None  # helpdesk.closed_by_check
 
 
 def _bring_in_connectors(athena: Athena) -> list[Any]:
     return [c for c in _connectors(athena) if hasattr(c, "open_conversations")]
+
+
+def _latest_cases(athena: Athena, source: str, refs: list[str]) -> dict[str, _Known]:
+    """Each conversation's latest case, if it has one."""
+    out: dict[str, _Known] = {}
+    with athena.db.session() as s:
+        for i in range(0, len(refs), 500):
+            for case in s.scalars(select(Case).where(Case.source == source, Case.thread_ref.in_(refs[i:i + 500]))
+                                  .order_by(Case.created_at)):
+                out[str(case.thread_ref)] = _Known(case.id, case.status in OPEN_STATUSES, closed_by_check(case))
+    return out
+
+
+def _wanted(known: _Known | None) -> bool:
+    """A ticket open in the helpdesk to bring in: no case yet, or its case was closed by the check as deleted, moved or
+    merged (that close is undone). A case closed any other way stays closed: a new message from the customer reopens it,
+    as it always does."""
+    return known is None or (not known.open and known.closed in REOPENS)
+
+
+def _lease(athena: Athena, take: bool) -> str | None:
+    """One bring-in at a time across processes (the server's daily pass and `athena sync helpdesk --missing`), so two
+    don't read and take in the same tickets side by side. Returns who holds it when that is someone else."""
+    me = f"{socket.gethostname()}:{os.getpid()}"
+    held = athena.db.kv_get(NS, "bring_in_lease") or {}
+    if held.get("by") not in (None, me) and time.time() - float(held.get("at") or 0) < LEASE:
+        return f"{held['by']} since {time.strftime('%H:%M', time.localtime(float(held['at'])))}"
+    athena.db.kv_set(NS, "bring_in_lease", {"by": me, "at": time.time()} if take else {})
+    return None
 
 
 async def bring_in(athena: Athena, *, mailbox: str | None = None, dry_run: bool = False, limit: int | None = None,
@@ -350,53 +539,96 @@ async def bring_in(athena: Athena, *, mailbox: str | None = None, dry_run: bool 
     for. At most `limit` tickets are read; the rest wait for the next pass. A dry run writes nothing and only says
     which tickets it would bring in. `only` keeps a connector to some of its mailboxes (a first bring-in)."""
     result = BringInResult()
-    reads = 0
-    for conn in connectors if connectors is not None else _bring_in_connectors(athena):
-        gap = pace if pace is not None else float(conn.setting("pace_seconds", 0.25) or 0)
-        if dry_run:  # the cached mailbox list, or FreeScout's, without keeping it: a dry run writes nothing
-            cached = (athena.db.kv_get("connections", f"freescout:{conn.name}") or {}).get("mailboxes") or {}
-            names = {str(k): str(v) for k, v in cached.items()} or await _listed(conn)
-        else:
-            names = await conn.mailbox_names()
-        boxes = conn.mailboxes_brought_in(names)
-        if mailbox is not None:
-            boxes = [b for b in boxes if b == str(mailbox)]
-        if only is not None:
-            boxes = [b for b in boxes if b in only.get(conn.name, set())]
-        known = conn.known_conversations()
-        counts = dict(athena.db.kv_get(NS, f"open:{conn.name}") or {})
-        for box in boxes:
+    if not dry_run:
+        result.busy = _lease(athena, True)
+        if result.busy is not None:
+            log.warning("bring in: another run holds it (%s)", result.busy)
+            return result
+    try:
+        reads = [0]
+        for conn in connectors if connectors is not None else _bring_in_connectors(athena):
             try:
-                rows, complete = await conn.open_conversations(box)
+                await _bring_in_connector(athena, conn, result, reads, mailbox=mailbox, dry_run=dry_run, limit=limit,
+                                          pace=pace, only=only)
+            except RateLimited as e:
+                log.warning("bring in: %s stopped for this pass: %s", conn.name, e)
+                result.errors += 1
+    finally:
+        if not dry_run:
+            _lease(athena, False)
+    return result
+
+
+async def _bring_in_connector(athena: Athena, conn: Any, result: BringInResult, reads: list[int], *, mailbox: str | None,
+                              dry_run: bool, limit: int | None, pace: float | None,
+                              only: dict[str, set[str]] | None) -> None:
+    gap = pace if pace is not None else float(conn.setting("pace_seconds", 0.25) or 0)
+    if dry_run:  # the cached mailbox list, or FreeScout's, without keeping it: a dry run writes nothing
+        cached = (athena.db.kv_get("connections", f"freescout:{conn.name}") or {}).get("mailboxes") or {}
+        names = {str(k): str(v) for k, v in cached.items()} or await _listed(conn)
+    else:
+        names = await conn.mailbox_names()
+        if hasattr(conn, "users"):  # teammates' names, so a brought-in reply is put to the right person
+            try:
+                await conn.users()
+            except Exception as e:  # noqa: BLE001 - the replies still come in, unnamed
+                log.warning("bring in: %s users didn't read: %s", conn.name, e)
+    boxes = conn.mailboxes_brought_in(names)
+    if mailbox is not None:
+        boxes = [b for b in boxes if b == str(mailbox)]
+    if only is not None:
+        boxes = [b for b in boxes if b in only.get(conn.name, set())]
+    counts = dict(athena.db.kv_get(NS, f"open:{conn.name}") or {})
+    try:
+        for i, box in enumerate(boxes):
+            if limit is not None and reads[0] >= limit:
+                break  # the cap is used: the other mailboxes are listed on a later pass
+            if i and gap:
+                await asyncio.sleep(gap)
+            try:
+                rows, complete = await _careful(lambda b=box: conn.open_conversations(b))
+            except RateLimited:
+                raise
             except Exception as e:  # noqa: BLE001 - one mailbox failing never stops the rest
                 log.warning("bring in: listing %s mailbox %s failed: %s", conn.name, box, e)
                 result.errors += 1
                 continue
             entry = {"name": names.get(box) or f"Mailbox {box}", "open": len(rows), "complete": complete,
                      "at": now().isoformat() + "Z"}
-            for row in rows:
-                if row["id"] in known:
-                    continue
-                number = str(row.get("number") or row["id"])
-                if limit is not None and reads >= limit:
-                    result.left += 1
-                    continue
-                reads += 1
-                if dry_run:
-                    result.brought.append(number)
-                    continue
-                if await _bring_in_one(athena, conn, row["id"], names, result):
-                    result.brought.append(number)
-                    known.add(row["id"])
-                if gap:
-                    await asyncio.sleep(gap)
-            entry["with_case"] = sum(1 for row in rows if row["id"] in known)
-            entry["complete"] = complete
-            result.mailboxes[f"{conn.name}:{box}"] = entry
-            counts[box] = entry
-        if not dry_run and boxes:
+            refs = [row["id"] for row in rows]
+            known = _latest_cases(athena, conn.name, refs)
+            try:
+                for row in rows:
+                    if not _wanted(known.get(row["id"])) or (hasattr(conn, "merged") and conn.merged(row)):
+                        continue
+                    number = str(row.get("number") or row["id"])
+                    if limit is not None and reads[0] >= limit:
+                        result.left += 1
+                        continue
+                    if dry_run:
+                        reads[0] += 1
+                        result.brought.append(number)
+                        continue
+                    # Looked up again just before the read: a poll may have taken the ticket in meanwhile.
+                    now_known = _latest_cases(athena, conn.name, [row["id"]]).get(row["id"])
+                    if not _wanted(now_known):
+                        result.skipped += 1
+                        continue
+                    reads[0] += 1
+                    try:
+                        if await _bring_in_one(athena, conn, row["id"], names, result, now_known):
+                            result.brought.append(number)
+                    finally:
+                        if gap:
+                            await asyncio.sleep(gap)
+            finally:
+                after = _latest_cases(athena, conn.name, refs)
+                entry["with_case"] = sum(1 for ref in refs if (k := after.get(ref)) is not None and k.open)
+                result.mailboxes[f"{conn.name}:{box}"] = entry
+                counts[box] = entry
+    finally:
+        if not dry_run and result.mailboxes:
             athena.db.kv_set(NS, f"open:{conn.name}", counts)
-    return result
 
 
 async def _listed(conn: Any) -> dict[str, str]:
@@ -406,54 +638,108 @@ async def _listed(conn: Any) -> dict[str, str]:
         return {}
 
 
-async def _bring_in_one(athena: Athena, conn: Any, cid: str, names: dict[str, str], result: BringInResult) -> bool:
+def _reopen(athena: Athena, conn: Any, case_id: str, conv: dict[str, Any], mark: dict[str, Any]) -> str | None:
+    """Undo the check's close of a case whose ticket is open again in a mailbox brought in: the ticket was restored,
+    moved back, or unmerged. The case comes back marked as brought in, so nothing goes to the customer for the wait
+    that was already there; an internal note and the audit say why. Returns the close it undid, or None."""
+    with athena.db.session() as s:
+        case = s.get(Case, case_id)
+        kind = closed_by_check(case) if case is not None else None
+        if case is None or kind not in REOPENS:
+            return None
+        case.status, case.resolved_at, case.closed_at = "investigating", None, None
+        case.meta = {**{k: v for k, v in (case.meta or {}).items() if k != CLOSED_BY_CHECK}, BROUGHT_IN: mark}
+        box = str(conv.get("mailboxId") or "")
+        if box:
+            case.mailbox_id, case.mailbox = box[:40], (conn.mailbox_name(box) or case.mailbox or f"Mailbox {box}")[:200]
+        case.last_activity_at = now()
+    _note(athena, case_id, f"its ticket is open again in the helpdesk (it was closed here as {kind})", verb="Reopened")
+    athena.db.audit(athena.config.organization_id, conn.name, "case.reopened_from_helpdesk", case_id,
+                    ticket=str(conv.get("id") or ""), was=kind)
+    return kind
+
+
+async def _bring_in_one(athena: Athena, conn: Any, cid: str, names: dict[str, str], result: BringInResult,
+                        known: _Known | None = None) -> bool:
     """Read one ticket and take it in the way a poll would, marked as brought in so nothing goes to the customer for
-    it (helpdesk.brought_in_wait). Then it waits on whoever has to speak next: the customer when the team spoke last."""
+    it (helpdesk.brought_in_wait). Then it waits on whoever has to speak next: the customer when the team spoke last.
+    `known` is the case the check had closed as deleted, moved or merged: it is reopened instead of a new one."""
     try:
-        conv = await conn.read_conversation(cid)
+        conv = await _careful(lambda: conn.read_strictly(cid)) if hasattr(conn, "read_strictly") \
+            else await conn.read_conversation(cid)
+    except RateLimited:
+        raise
     except Exception as e:  # noqa: BLE001 - the next pass tries again
         log.warning("bring in: reading %s %s failed: %s", conn.name, cid, e)
         result.errors += 1
         return False
     if conv is None or str(conv.get("status") or "").lower() not in ("active", "pending") \
-            or str(conv.get("state") or "").lower() == "deleted":
+            or str(conv.get("state") or "").lower() == "deleted" or (hasattr(conn, "merged") and conn.merged(conv)):
         result.skipped += 1
         return False
-    mark = {BROUGHT_IN: {"at": now().isoformat()}}
+    # Hidden or deleted customer threads are no message to take in, and no sign the customer spoke last.
+    conv = conn.published_only(conv) if hasattr(conn, "published_only") else conv
+    at = now()
+    mark = {"at": at.isoformat()}
     # A fresh `seen` and no `reported`: the poll's own cursors stay as they are; intake skips anything taken in twice.
     events = conn.conversation_events(conv, {}, None, names=names)
     if not any(e.event_type == "case.message.received" for e in events):
         result.skipped += 1  # the team wrote first and the customer never answered: no message to open a case with
         return False
+    reopened = None
+    if known is not None and (reopened := _reopen(athena, conn, known.id, conv, mark)) is None:
+        result.skipped += 1  # changed meanwhile: reopened by a message, or closed by a person
+        return False
+    opened = False
     for ev in events:
-        if ev.event_type == "case.message.received":
-            ev.payload["case_meta"] = mark
-        await athena.ingest(ev)
+        first = ev.event_type == "case.message.received" and not opened
+        if first:
+            ev.payload["case_meta"] = {BROUGHT_IN: mark}
+        taken = await athena.ingest(ev)
+        if first:
+            opened = True
+            if getattr(taken, "failed", False):  # kept for intake's retry; the rest would have no case to go on
+                result.errors += 1
+                return False
     with athena.db.session() as s:
         case = s.scalars(select(Case).where(Case.source == conn.name, Case.thread_ref == cid)
                          .order_by(Case.created_at.desc())).first()
         if case is None:
             result.errors += 1
             return False
+        if ((case.meta or {}).get(BROUGHT_IN) or {}).get("at") != mark["at"]:
+            result.skipped += 1  # another process took this ticket in meanwhile: its case is its own
+            return False
         if case.status in OPEN_STATUSES:
-            if case.waiting_since is None:  # the team spoke last: the customer has the next word
-                case.status, case.needs_attention = "awaiting_customer", False
+            spoke_last = conn.customer_spoke_last(conv) if hasattr(conn, "customer_spoke_last") else case.waiting_since is not None
+            if spoke_last and case.waiting_since is None:
+                # The customer's message has no time FreeScout gave or Athena could read: the wait starts with the ticket.
+                case.waiting_since = parse_time(conv.get("createdAt")) or at
+            if not spoke_last:  # the team spoke last: the customer has the next word
+                case.status, case.needs_attention, case.waiting_since = "awaiting_customer", False, None
             else:  # the customer spoke last: the team owes an answer, whatever the helpdesk's status says
                 if case.status == "awaiting_customer":
-                    case.status = "new"
+                    case.status = "new" if reopened is None else "investigating"
                 case.needs_attention = True
+        # The wait that was there when Athena brought the ticket in is the person's to answer, even when the helpdesk's
+        # clock runs ahead of Athena's (its times aren't clamped to now): the mark is never earlier than that wait.
+        if case.waiting_since is not None and case.waiting_since > at:
+            case.meta = {**(case.meta or {}), BROUGHT_IN: {"at": case.waiting_since.isoformat()}}
         case_id, status, waiting = case.id, case.status, case.waiting_since is not None
+    if reopened is not None:
+        result.reopened += 1
     athena.db.audit(athena.config.organization_id, conn.name, "case.brought_in", case_id, ticket=cid,
-                    number=str(conv.get("number") or ""), status=status, customer_waiting=waiting)
+                    number=str(conv.get("number") or ""), status=status, customer_waiting=waiting,
+                    **({"reopened_from": reopened} if reopened else {}))
     return True
 
 
 def _first_bring_in_due(athena: Athena) -> dict[str, set[str]]:
     """Mailboxes brought in that haven't had their open tickets brought in yet, per connector."""
     due: dict[str, set[str]] = {}
+    retry_after = time.time() - FIRST_RETRY
     for conn in _bring_in_connectors(athena):
         swept = athena.db.kv_get(NS, f"swept:{conn.name}") or {}
-        retry_after = now().timestamp() - FIRST_RETRY
         boxes = {b for b in conn.mailboxes_brought_in()
                  if not (swept.get(b) or {}).get("done") and float((swept.get(b) or {}).get("tried") or 0) < retry_after}
         if boxes:
@@ -463,7 +749,7 @@ def _first_bring_in_due(athena: Athena) -> dict[str, set[str]]:
 
 def _mark_swept(athena: Athena, result: BringInResult, due: dict[str, set[str]] | None = None) -> None:
     """A mailbox whose open tickets were listed has had its first bring-in; one that failed is tried again later."""
-    tried = now().timestamp()
+    tried = time.time()
     for conn in _bring_in_connectors(athena):
         boxes = due.get(conn.name, set()) if due is not None else set(conn.mailboxes_brought_in())
         if not boxes:
@@ -477,8 +763,12 @@ def _mark_swept(athena: Athena, result: BringInResult, due: dict[str, set[str]] 
 
 async def first_bring_in(athena: Athena, due: dict[str, set[str]]) -> dict[str, Any]:
     """A mailbox's first bring-in, as soon as it is brought in, under the daily cap. A mailbox is done once its whole
-    listing was read; what the cap left out comes with the daily pass."""
-    result = await bring_in(athena, limit=DAILY_LIMIT, only=due)
+    listing was read; what the cap left out comes with the daily pass. One that fails is tried again in an hour."""
+    try:
+        result = await bring_in(athena, limit=DAILY_LIMIT, only=due)
+    except Exception:  # noqa: BLE001 - FIRST_RETRY tries again
+        log.exception("first bring-in failed")
+        result = BringInResult(errors=1)
     _mark_swept(athena, result, due)
     athena.db.audit(athena.config.organization_id, "athena", "helpdesk.brought_in", None,
                     mailboxes=sorted(f"{c}:{b}" for c, bs in due.items() for b in bs), **result.summary())
@@ -492,13 +782,17 @@ async def daily(athena: Athena) -> dict[str, Any]:
     started = now()
     athena.db.kv_set(NS, "daily", started.date().isoformat())
     try:
-        # Issue #180: the same cap covers both. Cases first, leaving a share for tickets Athena has no case for yet.
-        result = await sync(athena, open_only=True, limit=DAILY_LIMIT - BRING_IN_SHARE)
-        last = {"at": started.isoformat() + "Z", "ok": True, **result.summary()}
         if _open_tickets(athena):
+            # Issue #180: the same cap covers both. Cases first, leaving a share for tickets Athena has no case for yet.
+            result = await sync(athena, open_only=True, limit=DAILY_LIMIT - BRING_IN_SHARE)
+            last = {"at": started.isoformat() + "Z", "ok": True, **result.summary()}
             brought = await bring_in(athena, limit=max(DAILY_LIMIT - result.checked, BRING_IN_SHARE))
             last.update(brought.summary())
-            _mark_swept(athena, brought)
+            if brought.busy is None:
+                _mark_swept(athena, brought)
+        else:
+            result = await sync(athena, open_only=True, limit=DAILY_LIMIT)
+            last = {"at": started.isoformat() + "Z", "ok": True, **result.summary()}
     except Exception as e:  # noqa: BLE001 - tomorrow's pass tries again
         log.exception("daily helpdesk sync failed")
         last = {"at": started.isoformat() + "Z", "ok": False, "error": f"{type(e).__name__}: {e}"[:300]}

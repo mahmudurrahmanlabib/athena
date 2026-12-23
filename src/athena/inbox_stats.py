@@ -38,6 +38,7 @@ from sqlalchemy import case as sa_case
 
 from .db import Case, Customer, Product, ScheduledJob, now
 from .events import OPEN_STATUSES
+from .helpdesk import BROUGHT_IN
 from .overview import zone_for
 from .policy import Policy
 from .scope import scope_for
@@ -274,7 +275,8 @@ def inbox_stats(athena: Athena, principal: Principal, *, product_id: str | None 
                 .where(Case.created_at >= since, Case.created_at <= at).group_by(day, Case.kind, Case.source, Case.connector)):
             counts[classify(kind, source, connector, types)][i] += many
         for created, responded in s.execute(scoped(select(Case.created_at, Case.first_response_at)).where(
-                Case.created_at >= since, Case.kind == "customer", Case.first_response_at.is_not(None))):
+                Case.created_at >= since, Case.kind == "customer", Case.first_response_at.is_not(None),
+                Case.meta[(BROUGHT_IN, "at")].as_string().is_(None))):  # a ticket brought in (#180) was answered before it came
             i = slot(created)
             if i is not None and responded >= created:
                 first[i].append((responded - created).total_seconds() / 60)

@@ -102,6 +102,28 @@ def brought_in_wait(case: Any) -> bool:
     return at is None or waiting is None or waiting <= at
 
 
+def brought_in_at(case: Any) -> datetime | None:
+    """When Athena brought this case's ticket in from the helpdesk (issue #180), or None for any other case."""
+    mark = (getattr(case, "meta", None) or {}).get(BROUGHT_IN)
+    return parse_time(mark.get("at")) if isinstance(mark, dict) else None
+
+
+CLOSED_BY_CHECK = "closed_by_check"  # case.meta: {"reason", "why", "at"}, closed by the daily helpdesk check (issue #180)
+NOBODY_TO_ASK = ("spam", "deleted", "moved", "merged")  # such a close invites no review: the ticket isn't one to rate
+
+
+def closed_by_check(case: Any) -> str | None:
+    """Why the helpdesk check closed this case (closed, spam, deleted, moved, merged), while that close still stands;
+    None once it was reopened, or for a case it never closed."""
+    mark = (getattr(case, "meta", None) or {}).get(CLOSED_BY_CHECK)
+    closed_at = getattr(case, "closed_at", None)
+    if not isinstance(mark, dict) or getattr(case, "status", None) != "closed" or closed_at is None:
+        return None
+    if mark.get("at") != closed_at.isoformat():
+        return None  # closed again since, some other way
+    return str(mark.get("reason") or "") or None
+
+
 def helpdesk_users(db: Database, connector: str) -> dict[str, dict[str, str]]:
     """FreeScout's user list as the connector last read it: {user id: {"name", "email"}} (connectors/freescout.py)."""
     found = db.kv_get("connections", f"freescout:{connector}") or {}

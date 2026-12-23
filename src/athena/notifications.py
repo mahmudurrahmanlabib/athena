@@ -41,6 +41,7 @@ from sqlalchemy import func, or_, select
 from . import permissions
 from .db import Case, Customer, Draft, Incident, Knowledge, Outbound, now
 from .events import OPEN_STATUSES
+from .helpdesk import BROUGHT_IN
 from .inbox_stats import KINDS, NOUN, SLUG, ago_words, classify, connector_types, duration_words
 from .overview import KIND_WORDS
 from .policy import Policy
@@ -165,7 +166,8 @@ def _new_cases(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any
     types = connector_types(athena)
     with athena.db.session() as s:
         rows = list(s.execute(scope.filter_cases(select(Case.created_at, Case.title, Case.kind, Case.source, Case.connector).where(
-            Case.org_id == athena.config.organization_id, Case.created_at >= since, Case.created_at <= at))
+            Case.org_id == athena.config.organization_id, Case.created_at >= since, Case.created_at <= at,
+            Case.meta[(BROUGHT_IN, "at")].as_string().is_(None)))  # tickets brought in from the helpdesk aren't new (#180)
             .order_by(Case.created_at.desc()).limit(5000)))
     by_kind: dict[str, list[Any]] = {k: [] for k in KINDS}
     for row in rows:  # newest first

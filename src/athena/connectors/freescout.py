@@ -673,6 +673,47 @@ class FreeScout(Connector):
         found = (self.ctx.db.kv_get("connections", f"freescout:{self.name}") or {}).get("mailboxes") or {}
         return found.get(str(mailbox))
 
+    async def read_strictly(self, thread_ref: str) -> dict[str, Any] | None:
+        """One conversation with its threads, for the helpdesk check's closes and the bring-in. None only when FreeScout
+        itself says it doesn't have it: a 404 or 410 with its own JSON. Any other answer that isn't a conversation is an
+        error, never "deleted": a proxy's HTML page, or the API module switched off during an upgrade."""
+        r = await self.http.get(f"{self.base}/api/conversations/{thread_ref}", params={"embed": "threads"}, headers=self.headers)
+        if r.status_code in (404, 410):
+            if "json" in r.headers.get("content-type", "").lower() and isinstance(self._json(r), dict):
+                return None
+            raise RuntimeError(f"FreeScout answered {r.status_code} for conversation {thread_ref} without its own JSON")
+        r.raise_for_status()
+        conv = self._json(r)
+        if not isinstance(conv, dict) or "id" not in conv:
+            raise RuntimeError(f"FreeScout's answer for conversation {thread_ref} isn't a conversation")
+        return conv
+
+    @staticmethod
+    def _json(r: Any) -> Any:
+        try:
+            return r.json()
+        except ValueError:
+            return None
+
+    @staticmethod
+    def published_only(conv: dict[str, Any]) -> dict[str, Any]:
+        """The conversation without customer threads that aren't published (hidden or deleted in FreeScout): those are
+        no message to take in, and no sign the customer spoke last."""
+        embedded = conv.get("_embedded") or {}
+        kept = [t for t in embedded.get("threads", []) if t.get("type") != "customer" or (t.get("state") or "published") == "published"]
+        return {**conv, "_embedded": {**embedded, "threads": kept}}
+
+    def customer_spoke_last(self, conv: dict[str, Any]) -> bool:
+        """Whether the customer wrote after the team's last reply (Athena's own acknowledgments don't count as one)."""
+        turns = [t for t in rest_turns(conv, holding_ids(self.ctx.db, self.name, str(conv["id"]))) if t.who in ("customer", "team")]
+        return bool(turns) and turns[-1].who == "customer"
+
+    @staticmethod
+    def merged(conv: dict[str, Any]) -> bool:
+        """Merged into another conversation (as live_state reads it)."""
+        return bool(conv.get("mergedIntoId") or conv.get("merged_into") or conv.get("mergedInto")) \
+            or str(conv.get("state") or "").lower() == "merged"
+
     async def open_conversations(self, mailbox: str, *, pages: int | None = None) -> tuple[list[dict[str, Any]], bool]:
         """Every active and pending conversation in one mailbox, newest first, without their threads: (rows, complete).
         Closed ones are never asked for. `complete` is False when the listing stopped at `pages`."""
