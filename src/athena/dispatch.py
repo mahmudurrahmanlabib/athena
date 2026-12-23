@@ -721,8 +721,9 @@ class Dispatcher:
             o.status, o.provider_ref, o.sent_at, o.error = "sent", str(ref or "")[:300], now(), ""
             d = s.get(Draft, draft_id)
             d.status = "sent"
-            if delivery.meta.get("emailed"):  # issue 178: it reached the customer, not only a helpdesk draft (tools._unanswered)
-                d.meta = {**(d.meta or {}), "emailed": True}
+            # Issue 178: it reached the customer (not only a helpdesk draft), and FreeScout named its thread (tools._unanswered)
+            if said := {k: True for k in (ticket_changes.EMAILED, ticket_changes.THREAD_KNOWN) if delivery.meta.get(k)}:
+                d.meta = {**(d.meta or {}), **said}
             case = s.get(Case, d.case_id) if d.case_id else None
             if case is not None:
                 if kind != "action":

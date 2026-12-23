@@ -503,7 +503,8 @@ def case_read(athena: Athena, case_id: str, *, messages: int = 30) -> tuple[dict
         if case is None or case.org_id != athena.config.organization_id:
             raise ValueError(f"unknown case {case_id}")
         customer = s.get(Customer, case.customer_id) if case.customer_id else None
-        every = _newest_first(list(s.execute(select(Message.id, Message.external_id, Message.created_at, Message.direction)
+        every = _newest_first(list(s.execute(select(Message.id, Message.external_id, Message.created_at, Message.direction,
+                                                    Message.author, Message.connector)
                                              .where(Message.case_id == case_id)).all()))
         shown_rows, older = every[:messages], every[messages:]
         unanswered = _unanswered(s, case_id, every, messages)
@@ -553,25 +554,38 @@ def _unanswered(s: Any, case_id: str, every: list[Any], messages: int) -> bool:
     """Issue 178: a customer message older than the newest `messages` (so not in the case record) with no answer after
     it. "After" is FreeScout's own thread order: the times Athena stored come from different clocks (FreeScout's, clamped
     or not, or when a poll first saw the thread). An answer is a teammate's reply read from the helpdesk, or an answer
-    Athena emailed to the customer (ANSWER_KINDS: not an acknowledgment, a survey or a follow-up, nor a reply only saved
-    as a FreeScout draft). A message or an answer without FreeScout's thread id can't be placed, so the message counts as
-    unanswered and the answer counts for nothing."""
-    older = [r for r in every[messages:] if r.direction == "inbound"]
-    if not older:  # every customer message is in the record: nothing more to ask
+    Athena emailed to the customer whose FreeScout thread it knows (ANSWER_KINDS: not an acknowledgment, a survey or a
+    follow-up, nor a reply only saved as a FreeScout draft). A message or an answer without FreeScout's thread id can't be
+    placed, so the message counts as unanswered and the answer counts for nothing. A rating or a review opt-out from the
+    feedback flow asks nothing, so it needs no answer."""
+    from .feedback.service import asks_nothing
+
+    older = [r for r in every[messages:] if r.direction == "inbound" and not asks_nothing(r)]
+    if not older:  # every customer message is in the record, or asks nothing: nothing more to ask
         return False
-    from .dispatch import ANSWER_KINDS
+    from .dispatch import AFTER_CLOSE_KINDS, ANSWER_KINDS, CUSTOMER_KINDS
 
-    def order(ref: Any) -> int | None:
-        return int(ref) if ref is not None and str(ref).isdigit() else None
+    athena_sent = list(s.execute(select(Outbound.provider_ref, Outbound.status, Draft.kind, Draft.meta)
+                                 .join(Draft, Draft.id == Outbound.draft_id).where(Draft.case_id == case_id)).all())
 
-    athena_sent = list(s.execute(select(Outbound.provider_ref, Draft.kind, Draft.meta).join(Draft, Draft.id == Outbound.draft_id)
-                                 .where(Draft.case_id == case_id, Outbound.status == "sent")).all())
-    own = {str(ref) for ref, _, _ in athena_sent if ref}
-    answers = [order(ref) for ref, kind, meta in athena_sent if kind in ANSWER_KINDS and (meta or {}).get("emailed")]
-    answers += [order(ref) for ref in s.scalars(select(Message.external_id).where(  # a teammate's reply, as is_team_reply reads it
-        Message.case_id == case_id, Message.direction == "outbound", func.coalesce(Message.body, "") == "")) if ref and str(ref) not in own]
+    def placed(ref: Any, status: str, meta: Any) -> bool:  # sent, and the ref is the reply's own FreeScout thread
+        return status == "sent" and bool((meta or {}).get(ticket_changes.THREAD_KNOWN)) and ticket_changes.thread_id(ref) is not None
+
+    own = {str(ref) for ref, *_ in athena_sent if ref}
+    answers = [ticket_changes.thread_id(ref) for ref, status, kind, meta in athena_sent
+               if kind in ANSWER_KINDS and placed(ref, status, meta) and (meta or {}).get(ticket_changes.EMAILED)]
+    # Something Athena sent may be in FreeScout as a thread whose id Athena doesn't know: FreeScout didn't name it, or the
+    # delivery was never confirmed (or failed after it left). A poll records that thread like a teammate's reply, which
+    # can't be told from a real one, so while the case has such a send no empty reply counts as an answer.
+    blind = any(kind in (*CUSTOMER_KINDS, *AFTER_CLOSE_KINDS) and status in ("sending", "sent", "unknown", "failed")
+                and not placed(ref, status, meta) for ref, status, kind, meta in athena_sent)
+    if not blind:
+        answers += [ticket_changes.thread_id(ref) for ref in s.scalars(select(Message.external_id).where(  # as is_team_reply reads it
+            Message.case_id == case_id, Message.direction == "outbound", func.coalesce(Message.body, "") == ""))
+            if ref and str(ref) not in own]
     last = max((n for n in answers if n is not None), default=None)
-    return any(n is None or last is None or n > last for n in (order(r.external_id) for r in older))
+    # A customer message with the answer's own id (it can't be both) is no more answered than one after it.
+    return any(n is None or last is None or n >= last for n in (ticket_changes.thread_id(r.external_id) for r in older))
 
 
 def whole_items(result: dict[str, Any], key: str) -> int:

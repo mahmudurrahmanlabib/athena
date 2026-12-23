@@ -252,6 +252,23 @@ async def test_an_answer_athena_cant_read_after_a_tag_write_is_recorded_as_unsur
     assert "freescout-mcp's answer to add_tag" in failed.detail["error"] and w.audits("dispatch.tags_set") == []
 
 
+async def test_a_remove_tag_answer_without_its_removed_list_is_recorded_as_unsure(open_world, monkeypatch):
+    w = await ticket_world(open_world)
+    await w.conn.call("add_tag", {"conversation_id": 7, "tags": ["vip"]})
+    d = tagging(w, tags_remove=["vip"])
+    real = fs_mod.McpConnection.call
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> Any:
+        text = await real(self, name, arguments)
+        return json.dumps({k: v for k, v in json.loads(text).items() if k != "removed"}) if name == "remove_tag" else text
+
+    monkeypatch.setattr(fs_mod.McpConnection, "call", call)
+    assert (await w.approve(d)).status == "sent" and await w.calls("remove_tag") == 1
+    [failed] = w.audits("dispatch.tags_failed")
+    assert failed.detail.get("unsure") is True and "freescout-mcp's answer to remove_tag" in failed.detail["error"]
+    assert w.audits("dispatch.tags_set") == []
+
+
 async def test_a_send_that_cannot_be_confirmed_changes_no_tags(open_world):
     w = await ticket_world(open_world)
     d = tagging(w, tags_add=["billing"])

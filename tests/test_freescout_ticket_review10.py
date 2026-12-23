@@ -43,7 +43,7 @@ def sent(athena, case_id: str, ref: str | None, at: datetime, kind: str = "reply
     """A draft Athena delivered, as dispatch records it: the draft, its outbound row and the message share the ref."""
     with athena.db.session() as s:
         d = Draft(case_id=case_id, thread_key=f"{kind}-{ref}-{at.timestamp()}", kind=kind, body="We fixed it.", content_hash="x",
-                  connector="helpdesk", status="sent", meta={"emailed": True} if emailed else {})
+                  connector="helpdesk", status="sent", meta={"thread_known": True, **({"emailed": True} if emailed else {})})
         s.add(d)
         s.flush()
         s.add(Outbound(draft_id=d.id, idempotency_key=f"{d.id}:r1", connector="helpdesk", status="sent", provider_ref=ref))

@@ -101,7 +101,7 @@ class TaggingFreeScout(SendingFreeScout):
                 return httpx.Response(200, json={**self.head(self.convs[cid]), "_embedded": {"tags": self.conv_tags_raw}})
             return httpx.Response(200, json={**self.head(self.convs[cid]),
                                              "_embedded": {"tags": [{"id": n, "name": t} for n, t in enumerate(self.on.get(cid, []))]}})
-        if request.method == "POST" and path.endswith("/threads") and self.mode is None:
+        if request.method == "POST" and path.endswith("/threads") and self.mode in (None, "no_id"):
             cid, status = int(path.split("/")[3]), json.loads(request.content).get("status")
             if status:
                 self.convs[cid].update(status=status, updatedAt=self.stamp(),

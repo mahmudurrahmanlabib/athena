@@ -206,10 +206,17 @@ no change: the reply is sent plain and the audit log has `dispatch.ticket_unread
     `get_case` it calls in that run. The case record shows the newest 30 messages. An older customer message counts
     as read only when an answer came after it in FreeScout's thread order (by thread id, never by the times Athena
     stored). An answer is a teammate's reply read from FreeScout, or a reply, information request or resolution Athena
-    emailed to the customer. An acknowledgment, a holding reply, a survey, a review invitation or a follow-up isn't an
-    answer, and neither is a reply freescout-mcp only saved as a FreeScout draft. A message or an answer without
-    FreeScout's thread id can't be placed: the message counts as unanswered, the answer counts for nothing. Notes, run
-    logs and Athena's own timeline lines push messages out of the newest 30 but answer nothing.
+    emailed to the customer and whose own FreeScout thread it knows. An acknowledgment, a holding reply, a survey, a
+    review invitation or a follow-up isn't an answer, and neither is a reply freescout-mcp only saved as a FreeScout
+    draft. A message or an answer without FreeScout's thread id can't be placed: the message counts as unanswered, the
+    answer counts for nothing. A customer message with the same id as the last answer counts as unanswered.
+    When FreeScout doesn't name the thread a send made (no `Resource-ID`), Athena looks for it in the conversation as it
+    does for a send whose answer was lost, but only where closing or tags are on; elsewhere the reply is stored exactly as
+    before. While the case has any send Athena can't place (also one that ended `unknown` or `failed`, and every send
+    from before this change), no empty reply read from FreeScout counts as an answer either, because it may be that send
+    coming back: such a case can't be closed from a record whose older messages hold a customer message. A survey
+    rating or a review opt-out Athena recorded itself asks nothing and needs no answer. Notes, run logs and Athena's own
+    timeline lines push messages out of the newest 30 but answer nothing.
   - **A chat turn** (the chat app, Slack, Mattermost, the terminal, a model that runs outside Athena such as Claude
     Code or Codex): every `get_case` the turn makes, for any of its tool calls. A new turn is a new run and starts
     with no record.

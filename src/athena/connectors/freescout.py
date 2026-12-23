@@ -999,6 +999,7 @@ class FreeScout(Connector):
         payload = {"type": "message", "text": html, "user": user, "status": await self.status_to_send(d)}
         d.meta["ticket_status"] = payload["status"]
         from ..db import now
+        from ..ticket_changes import close_allowed, tags_allowed, thread_id
 
         started = now()
         try:
@@ -1015,14 +1016,29 @@ class FreeScout(Connector):
             except Exception:  # noqa: BLE001 - can't tell
                 found = None
             if found is not None:
-                d.meta["emailed"] = True  # a published reply: FreeScout emails it
+                d.meta["emailed"] = d.meta["thread_known"] = True  # a published reply (FreeScout emails it), and its thread
                 return found
             raise DeliveryUnknown(f"FreeScout didn't confirm the reply ({type(e).__name__}: {str(e)[:200]}) and it "
                                   "isn't in the conversation yet") from e
         # Tags come later (apply_tags), after the dispatcher has recorded this send: until then a poll would take the
         # reply for a teammate's, and a cancel there would leave a reply that went out unrecorded.
         d.meta["emailed"] = True  # a published reply ("message", not a draft): FreeScout emails it to the customer
-        return r.headers.get("Resource-ID") or str(r.status_code)
+        ref = r.headers.get("Resource-ID")
+        if thread_id(ref) is not None:
+            d.meta["thread_known"] = True
+            return str(ref)
+        # FreeScout didn't name the new thread. With closing or tags on (issue 178), find it as a lost answer is found, so
+        # a poll doesn't take it for a teammate's reply; otherwise, or when it can't be found, the ref stays as before and
+        # the draft doesn't say its thread is known (tools._unanswered then trusts no empty reply on the case).
+        if close_allowed(self) or tags_allowed(self):
+            try:
+                found = self.posted_since(await self.live(d.thread_ref), html, started)
+            except Exception:  # noqa: BLE001 - can't tell
+                found = None
+            if found is not None:
+                d.meta["thread_known"] = True
+                return found
+        return ref or str(r.status_code)
 
     async def assign(self, thread_ref: str, fs_user_id: int | str) -> None:
         """Assign the conversation to one FreeScout user, as that user (round 10: "Take it" on an SLA nudge, allowed by
@@ -1854,6 +1870,7 @@ class FreeScoutMcp(Connector):
                 return await self._send(conn, d)
         self.saved_unchanged(d)
         out = await self.call("save_draft", {"conversation_id": int(d.thread_ref), "body": d.body})
+        d.meta["thread_known"] = True  # the draft's own thread: not emailed, so never an answer (tools._unanswered)
         return str(out["draft"]["thread_id"])
 
     async def _send(self, conn: McpConnection, d: Delivery) -> str:
@@ -1895,7 +1912,7 @@ class FreeScoutMcp(Connector):
             ref = str(int(reply["thread_id"]))
         except (ValueError, KeyError, TypeError) as e:
             raise DeliveryUnknown(f"freescout-mcp gave an answer Athena can't read: {text[:200]}") from e
-        d.meta["emailed"] = True
+        d.meta["emailed"] = d.meta["thread_known"] = True
         if reply.get("warning"):
             d.meta["send_warning"] = str(reply["warning"])[:500]
         return ref
