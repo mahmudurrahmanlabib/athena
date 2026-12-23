@@ -49,15 +49,27 @@ async def test_an_unread_chat_is_read_again_only_when_it_changed(tmp_path):
         await athena.poll_connectors(force=True)
         assert paths(fake).count("messages") == 0 and len(fake.requests) == 2
     fake.messages["session_1"].append(visitor(9, "Anyone there?", ago_s=1))
-    chat["updated_at"] = 2
+    chat["unread"]["operator"] = 3  # Crisp's own time didn't move: the count alone is enough
     fake.requests.clear()
     await athena.poll_connectors(force=True)
     assert inbound(athena)[-1] == "Anyone there?" and paths(fake).count("messages") == 1
 
-    crisp.save_cursor("unread_read", {"session_1": [2, time.time() - 3600]})  # now and then it is read all the same
+    crisp.save_cursor("unread_read", {"session_1": [[1, 3], time.time() - 3600]})  # now and then it is read all the same
     fake.requests.clear()
     await athena.poll_connectors(force=True)
     assert paths(fake).count("messages") == 1
+
+
+async def test_a_chat_resolved_after_its_last_message_is_noticed(tmp_path):
+    athena, crisp, fake = build(tmp_path)
+    fake.recent = [{"session_id": "session_1", "updated_at": 1, "state": "unresolved"}]
+    await athena.poll_connectors(force=True)
+    await athena.poll_connectors(force=True)
+    fake.conversations = []
+    fake.recent = [{"session_id": "session_1", "updated_at": 1, "state": "resolved"}]
+    await athena.poll_connectors(force=True)
+    with athena.db.session() as s:
+        assert s.scalar(select(Case.status)) in ("closed", "resolved")
 
 
 async def test_messages_that_could_not_be_stored_are_read_again(tmp_path, monkeypatch):

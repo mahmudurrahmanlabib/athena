@@ -126,6 +126,12 @@ class CrispRest:
         return [r.get("details") or r for r in rows if isinstance(r, dict)]
 
 
+def _seen(conv: dict[str, Any]) -> str:
+    """What a chat looked like when it was read. Its `updated_at` is the last message's time, so resolving a chat leaves
+    it as it was: the state counts too."""
+    return f"{conv.get('updated_at') or 0}:{conv.get('state') or ''}"
+
+
 @register
 class Crisp(Connector):
     type = "crisp"
@@ -141,7 +147,7 @@ class Crisp(Connector):
             self.poll_seconds = float(self.settings.get("poll_seconds", 300))
         self.api = CrispRest(self)
         self._operators: list[dict[str, Any]] | None = None
-        self._unread: dict[str, list[float]] | None = None  # what the last poll read, saved once its messages are stored
+        self._unread: dict[str, list[Any]] | None = None  # what the last poll read, saved once its messages are stored
 
     def daily_limit(self) -> int | None:
         """A website token has a fixed daily quota; a plugin's own quota differs, so it is set with `daily_limit`."""
@@ -326,8 +332,8 @@ class Crisp(Connector):
         since_ms = (time.time() - float(self.setting("catchup_hours", 24)) * 3600) * 1000
         events = []
         hugo = self.hugo_mode == "escalations_only"
-        before: dict[str, list[float]] = self.cursor("unread_read", {}) or {}
-        marks: dict[str, list[float]] = {}
+        before: dict[str, list[Any]] = self.cursor("unread_read", {}) or {}
+        marks: dict[str, list[Any]] = {}
         read: dict[str, list[dict[str, Any]]] = {}  # chats this poll read, so _follow doesn't ask for them again
         self._unread = None
         for conv in await self.api.unread_conversations():
@@ -339,7 +345,9 @@ class Crisp(Connector):
             if hugo and not self.escalated_already_had_case(session):
                 events += await self.pickup(session)
                 continue
-            changed, last = conv.get("updated_at"), before.get(session)
+            # The time of the last message, and how many are unread: a new visitor message always changes the count.
+            changed = [conv["updated_at"], (conv.get("unread") or {}).get("operator")] if conv.get("updated_at") else None
+            last = before.get(session)
             if changed and last and last[0] == changed and 0 <= time.time() - last[1] < REREAD_AFTER:
                 marks[session] = last
                 continue
@@ -388,7 +396,7 @@ class Crisp(Connector):
             rows = [c for c in await self.api.recent_conversations() if c.get("session_id")]
         except SlowDown:
             return []  # the visitors' messages that were read still go in
-        todo = [(str(c["session_id"]), c) for c in rows if seen.get(str(c["session_id"])) != c.get("updated_at")
+        todo = [(str(c["session_id"]), c) for c in rows if seen.get(str(c["session_id"])) != _seen(c)
                 and (str(c["session_id"]) in waiting or (not hugo and str(c["session_id"]) not in known
                                                          and float(c.get("updated_at") or 0) >= since_ms))]
         listed = {str(c["session_id"]) for c in rows}
@@ -406,7 +414,7 @@ class Crisp(Connector):
                 continue
             msgs = [m for m in msgs if str(m.get("fingerprint")) not in holding]
             events += self._followed(session, conv, msgs, since_ms, has_case=session in known)
-            seen[session] = conv.get("updated_at") or 0
+            seen[session] = _seen(conv)
         keep = listed | set(waiting)
         self.save_cursor("followed", {k: v for k, v in seen.items() if k in keep})
         return events
