@@ -3,6 +3,7 @@ other users of the server could read the password."""
 
 from __future__ import annotations
 
+import importlib
 import os
 import shutil
 import subprocess
@@ -86,7 +87,13 @@ def restore(dump_file: Path | None, db_url: str, drop: set[str], work: Path) -> 
     tables that go first, including ones a newer Athena added, which the dump knows nothing about. Without a dump they
     only go."""
     first, script = work / "first.sql", work / "restore.sql"
-    first.write_text("".join(f"DROP TABLE IF EXISTS public.{_quoted(t)} CASCADE;\n" for t in sorted(drop)))
+    lines = [f"DROP TABLE IF EXISTS public.{_quoted(t)} CASCADE;\n" for t in sorted(drop)]
+    if dump_file is not None and "search_docs" in tables_in(dump_file, db_url):
+        # pg_dump leaves out the functions that its tables' triggers and index call, so they are made before the tables.
+        search = importlib.import_module("athena.migrations.1601_search_index")
+        lines.append("SET client_encoding = 'UTF8';\n")
+        lines += [f"{function.strip()};\n" for function in search.pg_functions()]
+    first.write_text("".join(lines), encoding="utf-8")
     if dump_file is None:
         script.write_text("")
     else:

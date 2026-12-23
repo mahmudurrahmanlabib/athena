@@ -104,6 +104,9 @@ def test_a_postgres_backup_restores_into_a_new_install_and_over_a_used_one(tmp_p
     restore(load_config(second), second, str(archive), say=said.append)
     fresh = _start(second)
     assert _seeds(fresh) == ["seed.before"] and _make(fresh).status == "ok"
+    with fresh.db.engine.begin() as c:  # the search index still follows its tables: its functions came back with them
+        assert c.execute(text("SELECT count(*) FROM pg_trigger WHERE tgname LIKE 'search\\_%'")).scalar() == 8
+        assert c.execute(text("SELECT athena_search_vec('back again') @@ to_tsquery('simple', 'again')")).scalar()
     fresh.db.engine.dispose()
 
 
