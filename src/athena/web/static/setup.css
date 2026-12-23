@@ -130,8 +130,32 @@ input.otp { width: 140px; text-align: center; font-family: var(--mono); font-siz
 details.fold + details.fold { margin-top: 10px; }
 
 /* ----- tools -------------------------------------------------------------------------------------------------- */
-.side-link { display: flex; align-items: flex-start; gap: 12px; font-size: 14px; line-height: 1.5; color: var(--tx-2); }
+/* `a.` so it outranks athena.css's `a.card { display: block }` */
+a.side-link { display: flex; align-items: center; gap: 12px; font-size: 14px; line-height: 1.5; color: var(--tx-2); }
 .side-link b { color: var(--tx); }
+/* the count and Save / Add server: on screen however long the tool list is */
+.tools-bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap;
+  margin: 0 -12px 12px; padding: 12px; border-radius: 14px; background: var(--pop); border: 1px solid var(--line); }
+.tools-count { display: flex; flex-direction: column; gap: 2px; }
+.tools-pending { font-size: 13px; font-weight: 600; color: var(--warn-tx); }
+.tools-pending:empty { display: none; }
+.many { display: flex; flex-direction: column; gap: 12px; margin-bottom: 16px; padding: 16px; border-radius: var(--r-input); background: var(--well); border: 1px solid var(--line); scroll-margin-top: 16px; }
+.many:focus { outline: none; }  /* focused only as a link target, so a screen reader starts here after a preview */
+.many h3 { margin: 0; font-size: 15px; }
+.many > .field-hint { margin-top: -4px; }
+.many-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.many-row > .field { flex: 1 1 200px; }
+.many-row > button { min-height: 48px; }
+.many .check { font-size: 14px; }
+.many h3#default { margin-top: 4px; padding-top: 16px; border-top: 1px solid var(--sep); scroll-margin-top: 16px; }
+.level-link { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px; border-radius: 8px; color: var(--tx-3); font-size: 13px; text-decoration: none; }
+.level-link-text { text-decoration: underline; text-underline-offset: 3px; }
+.level-link:hover { background: var(--glass-3); color: var(--tx); }
+.lowered > summary { cursor: pointer; font-weight: 600; }
+.lowered ul { list-style: none; margin: 8px 0 0; padding: 0; max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+.lowered li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+/* tabbing back up never leaves the focus under the bar, which wraps to about 130px on a phone */
+.tools-bar ~ * :is(input, select, button, a) { scroll-margin: 168px 0 24px; }
 .tool-row { gap: 10px 14px; }
 .tool-row .row-main { flex: 1 1 220px; }
 .tool-row .mono { font-size: 14px; }
@@ -201,6 +225,9 @@ details.fold + details.fold { margin-top: 10px; }
   .hats { grid-template-columns: minmax(0, 1fr); }
   .provider-grid, .bg-modes, .where-choices { grid-template-columns: minmax(0, 1fr); }
   .frow-inline .frow-label { width: 100%; }
+  .many-row > .field, .many-row > button { flex: 1 1 100%; }
+  /* the label takes the whole line, so the field needs one too: at `flex: 1` it shrank to nothing beside it */
+  .form-rows > .frow > input, .form-rows > .frow > select { flex-basis: 100%; }
   .created-list .secret { width: 100%; }
   .welcome-agent { margin-left: 0; }
 }
@@ -229,8 +256,12 @@ details.fold + details.fold { margin-top: 10px; }
 .personal-policy > summary::-webkit-details-marker { display: none; }
 .personal-policy > summary > svg:last-child { margin-left: auto; color: var(--tx-4); }
 .personal-policy[open] > summary > svg:last-child { transform: rotate(180deg); }
-.personal-form { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; margin: 12px 0 8px; }
-.personal-form .check { gap: 10px; }
+.personal-form { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; margin: 12px 0 8px; }
+.personal-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto 120px; align-items: center; gap: 10px; width: 100%; max-width: 560px; }
+.personal-row label { font-weight: 500; }
+.personal-row select { width: 100%; }
+.personal-help { margin: 2px 0; padding-left: 18px; }
+@media (max-width: 520px) { .personal-row { grid-template-columns: 24px minmax(0, 1fr) 120px; } .personal-row .meta { grid-column: 2 / -1; grid-row: 2; } }
 @media (max-width: 1100px) { .team-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 640px) { .team-grid { grid-template-columns: minmax(0, 1fr); } }
 /* light theme (framed in the chat app, athena.css section 17): a softer lift on white */

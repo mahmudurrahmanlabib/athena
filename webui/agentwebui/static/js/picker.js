@@ -4,6 +4,7 @@ import { Icon } from './icons.js';
 import { Logo, agentLogo, modelLogo, providerLogo } from './logos.js';
 import { Dialog } from './ui.js';
 import { newChat } from './actions.js';
+import { leavesPicker } from './hidden.js';
 
 // `local` lists the models the server found local (locality.py: an address on this machine or its network, where a
 // known local engine answers), or that .env marks local. Agents are never listed there: the app can't see where an
@@ -14,7 +15,7 @@ const WHERE = { machine: 'this machine', network: 'your network', internet: 'the
 const RUNS = { machine: 'This machine', network: 'Your network', internet: 'The internet' };
 const DOT = ['#3a8ee6', '#3dd68c', '#b3a4ff', '#ffb38a', '#5fd4c4', '#f783ac'];
 
-function entries(config, hidden = {}) {
+function entries(config, hidden = {}, hiddenProviders = {}, current = null) {
   const providers = new Map(config.providers.map((p, i) => [p.id, { ...p, color: p.local ? '#a1a1aa' : DOT[i % DOT.length] }]));
   const items = config.models.filter((m) => !hidden[`model:${m.id}`]).map((m) => ({
     value: `model:${m.id}`, name: m.model, raw: m.model, group: m.provider, local: m.local, kind: 'model',
@@ -31,7 +32,7 @@ function entries(config, hidden = {}) {
   const groups = [{ id: '__agents', name: 'Connected Agents', sub: 'In a folder', color: '#f5b94a', where: 'Your computer' },
     ...[...providers.values()].map((p) => ({ id: p.id, name: p.name, sub: `OpenAI-compatible · ${p.host}`, color: p.color,
       where: RUNS[p.endpoint] || (p.checking ? 'Checking…' : 'Unknown') }))];
-  return { items, groups };
+  return { items: items.filter((m) => !leavesPicker(hiddenProviders, m.value, m.group, current)), groups };
 }
 
 // Only what was checked: the engine and host for a local model, else where its endpoint is.
@@ -45,13 +46,14 @@ function describe(m, p) {
 export function ModelPicker({ value, onPick, chat, tab: initialTab, onClose }) {
   const config = useStore((s) => s.config);
   const hidden = useStore((s) => s.chatPrefs?.hiddenModels || {});
+  const hiddenProviders = useStore((s) => s.chatPrefs?.hiddenProviders || {});
   const [q, setQ] = useState('');
   const lockKind = chat ? chat.kind : null;
   const tabs = TABS.filter(([id]) => !(lockKind === 'agent' && (id === 'models' || id === 'local' || id === 'fav'))
     && !(lockKind === 'model' && id === 'agents'));
   const [tab, setTab] = useState(tabs.some(([id]) => id === initialTab) ? initialTab : 'all');
   const [favs, setFavs] = useState(() => local.get('favorites', {}));
-  const { items, groups } = useMemo(() => entries(config, hidden), [config, hidden]);
+  const { items, groups } = useMemo(() => entries(config, hidden, hiddenProviders, value), [config, hidden, hiddenProviders, value]);
   const needle = q.trim().toLowerCase();
   const visible = items.filter((m) => {
     if (lockKind && m.kind !== lockKind) return false;

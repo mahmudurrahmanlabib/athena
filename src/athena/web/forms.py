@@ -35,6 +35,11 @@ async def checked(request: Request, p: Any, check_csrf: CsrfCheck) -> Any:
     return form
 
 
+def still_allowed(request: Request) -> None:
+    """Ask again who is sending, after waiting on something the sender chose, such as a web address of theirs."""
+    request.state.still_allowed()
+
+
 def message_query(done: str = "", error: str = "") -> str:
     """'?error=…' or '?done=…' (quoted), the error winning; '' for neither."""
     return f"?error={quote(error)}" if error else (f"?done={quote(done)}" if done else "")

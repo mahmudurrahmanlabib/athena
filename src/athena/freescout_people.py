@@ -47,6 +47,7 @@ from . import permissions
 from .config import McpServerConfig
 from .connectors.mcp import McpConnection
 from .db import Base, now
+from .identity import is_admin
 from .timefmt import ago as _ago
 from .tooling import Tool, ToolContext, schema
 
@@ -149,8 +150,14 @@ def check_url(url: str) -> str:
 
 
 def save_server(athena: Athena, *, url: str, token: str = "", by: str) -> Server:
-    """An Admin's freescout-mcp address and access token (MCP_TOKEN). An empty token keeps the saved one."""
+    """The team's freescout-mcp address and access token (MCP_TOKEN). An empty token keeps the saved one.
+
+    The address is an Admin's: the kept token and everyone's own FreeScout sign-in go to it. Whoever manages
+    connections may save a new token for the same address."""
     url = check_url(url)
+    if url != server(athena).url and not is_admin(athena.identity, by):
+        raise ConnectError("Only an Admin sets or changes the freescout-mcp address: the access token and people's own "
+                           "FreeScout sign-ins go there.")
     token = "".join(str(token or "").split())
     row = dict(athena.db.kv_get(NS, "server") or {})
     if token:
@@ -160,7 +167,8 @@ def save_server(athena: Athena, *, url: str, token: str = "", by: str) -> Server
         row["token"] = athena.secret_box.encrypt(token)
     elif not row.get("token") and not os.environ.get(ENV_TOKEN, "").strip():
         raise ConnectError("Paste freescout-mcp's access token (its MCP_TOKEN).")
-    row["url"] = url
+    if row.get("url") or is_admin(athena.identity, by):  # else it stays FREESCOUT_MCP_URL's, and follows the operator's next one
+        row["url"] = url
     athena.db.kv_set(NS, "server", row)
     athena.db.kv_set(NS, "server_test", None)
     athena.db.audit(athena.config.organization_id, by, "freescout_people.server", url=url, token_changed=bool(token))
@@ -168,6 +176,12 @@ def save_server(athena: Athena, *, url: str, token: str = "", by: str) -> Server
 
 
 def clear_server(athena: Athena, *, by: str) -> None:
+    """Forget the saved address and token. FREESCOUT_MCP_URL then counts again, so where it names another address only an
+    Admin removes the saved one: people's own FreeScout sign-ins would go there."""
+    env_url = os.environ.get(ENV_URL, "").strip()
+    if env_url and env_url != server(athena).url and not is_admin(athena.identity, by):
+        raise ConnectError(f"Only an Admin removes this: {ENV_URL} names another address, and people's own FreeScout "
+                           "sign-ins would go there.")
     athena.db.kv_set(NS, "server", None)
     athena.db.kv_set(NS, "server_test", None)
     athena.db.audit(athena.config.organization_id, by, "freescout_people.server_removed")

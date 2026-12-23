@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from athena.access import set_user_inboxes, set_user_projects
 from athena.db import AuditEvent, Product, TeamMember, now
+from athena.identity import CLI
 from athena.profile import get_profile, gravatar_hash, update_profile
 from athena.runtime import Athena
 from athena.web import profile as web_profile
@@ -36,7 +37,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
 
 
 def person(athena: Athena, email: str, role: str, name: str):
-    user, temp = athena.accounts.create(email=email, role=role, name=name, by="test")
+    user, temp = athena.accounts.create(email=email, role=role, name=name, by=CLI)
     athena.accounts.change_password(user.id, temp, GOOD)
     return user
 
@@ -174,7 +175,7 @@ def test_photo_from_gravatar_unless_the_admin_turned_lookups_off(client, athena,
     t = token(client)
     url = web_profile.avatar_url(athena.accounts.get(sam.id), get_profile(athena.db, sam.id), athena.accounts.settings())
     assert url and gravatar_hash("sam@example.com") in url, "Gravatar from the sign-in email by default"
-    athena.accounts.update_settings({"gravatar_lookup": False}, by="test")
+    athena.accounts.update_settings({"gravatar_lookup": False}, by=CLI)
     html = client.get("/account/profile").text
     assert "turned off Gravatar lookups" in html
     r = client.post("/account/profile/photo", data={"token": t, "avatar_source": "gravatar"}, follow_redirects=False)

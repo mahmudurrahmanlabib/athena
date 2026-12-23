@@ -763,7 +763,10 @@ th, td { overflow-wrap: anywhere; }
 .fx-reject { flex: 1 1 320px; flex-wrap: nowrap; }
 .fx-reject input[type=text] { flex: 1 1 auto; min-width: 0; }
 .fx-evidence { margin: 12px 0; }
-.fx-evidence > ul.fold-body { margin: 0; padding: 0 16px 14px 42px; display: block; }
+.fx-evidence ol.fold-body { margin: 0; padding: 0 16px 14px 42px; display: block; }
+.fx-evidence li { overflow-wrap: anywhere; }
+.fx-evidence li + li { margin-top: 6px; }
+.fx-evidence-more > summary { padding: 0 16px 14px 42px; cursor: pointer; color: var(--tx-2); font-size: 14px; }
 .fx-case-chips { margin: -8px 0 20px; }
 @media (max-width: 640px) {
   .fx-decide > form:first-child, .fx-decide > form:first-child > button { width: 100%; }

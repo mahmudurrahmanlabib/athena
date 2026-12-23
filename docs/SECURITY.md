@@ -30,7 +30,7 @@
 
 ## Operating it safely
 
-- Start in **shadow mode**: leave `auto_acknowledge: false`, keep `followups_require_approval: true`, and give reviewers only L3.
+- Start in **shadow mode**: leave `auto_acknowledge` off (the default), keep `followups_require_approval: true`, and give reviewers only L3.
 - Register mutating MCP servers separately from read-only ones, at L4.
 - Keep `athena.yaml` free of secrets. Use `${ENV}` references and a protected `.env`.
 - Review `audit_events` and `agent_runs` weekly. The daily briefing reports agent errors.

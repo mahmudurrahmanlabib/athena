@@ -28,7 +28,7 @@
 {% elif done == 'welcome' %}{{ ui.callout("You're set up. This is your morning: it's here every time you sign in.", 'ok', title='Welcome to Athena') }}{% endif %}
 
 {% if setup_left %}
-{% call ui.callout(tone='info', title='Finish setting up') %}<span>{{ setup_left|length }} step{{ 's' if setup_left|length != 1 }} left: {% for s in setup_left %}{{ {'crisp': 'Crisp', 'freescout': 'FreeScout', 'claude': 'your Claude', 'hours': 'working hours', 'slack': 'Slack'}.get(s, s) }}{% if not loop.last %}, {% endif %}{% endfor %}. <a href="/welcome">Continue your setup</a></span>{% endcall %}
+{% call ui.callout(tone='info', title='Finish setting up') %}<span>{{ setup_left|length }} step{{ 's' if setup_left|length != 1 }} left: {% for s in setup_left %}{{ {'crisp': 'Crisp', 'freescout': 'FreeScout', 'claude': 'your Claude', 'hours': 'working hours', 'slack': 'Slack'}.get(s, s) }}{% if not loop.last %}, {% endif %}{% endfor %}. <a href="/welcome/{{ setup_left[0] }}">Continue your setup</a></span>{% endcall %}
 {% endif %}
 
 {% if m.projects|length > 1 %}

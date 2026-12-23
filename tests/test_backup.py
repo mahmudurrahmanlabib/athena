@@ -63,16 +63,19 @@ def test_the_command_writes_a_private_verified_copy_and_the_override_but_never_e
     monkeypatch.setenv("ATHENA_BACKUP_TEST_SECRET", "set-by-the-test")
     monkeypatch.setenv("ATHENA_OVERRIDE", str(home / "athena.override.yaml"))
     (home / "athena.override.yaml").write_text("organization_name: Test Desk\n")
+    (home / "athena.override.yaml.trusted.json").write_text('{"version": 2, "pairs": {}, "pasted": []}')
     Athena(cli.load_config(home / "athena.yaml"))  # creates the database and its tables
 
     cli.main(["-c", str(home / "athena.yaml"), "backup", "--verify"])
 
     printed = capsys.readouterr().out.split()
     folder = home / "backups"
-    assert [Path(p).parent for p in printed] == [folder, folder]
-    db, override = map(Path, printed)
+    assert [Path(p).parent for p in printed] == [folder, folder, folder]
+    db, override, trusted = map(Path, printed)  # athena-backup.sh reads them in this order
     assert db.name.startswith("athena-") and db.name.endswith("Z.db")
     assert override.name.startswith("athena.override-") and override.read_text() == "organization_name: Test Desk\n"
+    assert trusted.name == override.name.replace(".yaml", ".trusted.json") and '"version": 2' in trusted.read_text()
+    assert stat.S_IMODE(trusted.stat().st_mode) == 0o600
     verify(db)
     assert stat.S_IMODE(db.stat().st_mode) == 0o600 and stat.S_IMODE(override.stat().st_mode) == 0o600
     assert stat.S_IMODE(folder.stat().st_mode) == 0o700

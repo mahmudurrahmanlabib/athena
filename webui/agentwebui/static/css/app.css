@@ -287,6 +287,8 @@ a.crumb-root:hover { background: var(--bg-hover); color: var(--tx); }
 .pv-head { padding: 8px 14px; font-size: 12px; color: var(--tx-3); border-bottom: 1px solid var(--line); background: var(--bg-side); }
 .empty-card { padding: 18px; font-size: 13.5px; color: var(--tx-3); border-style: dashed; }
 .prov-row { display: flex; align-items: center; gap: 14px; padding: 16px 16px 16px 18px; flex-wrap: wrap; }
+.prov-main { flex: 1; min-width: 0; }
+@media (max-width: 640px) { .prov-main { flex-basis: calc(100% - 54px); } } /* three buttons: on a line of their own */
 .prov-logo { width: 40px; height: 40px; border-radius: 10px; flex: none; }
 .prov-name { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14.5px; font-weight: 600; }
 .prov-sub { font-size: 12.5px; color: var(--tx-3); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

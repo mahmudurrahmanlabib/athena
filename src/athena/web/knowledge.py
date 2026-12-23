@@ -43,7 +43,7 @@ from ..knowledge_repo import KnowledgeRepo, clean_folder
 from ..policy import Level
 from ..scope import scope_for
 from ..sources import SourceError, hidden_upload
-from . import ui
+from . import forms, ui
 
 if TYPE_CHECKING:
     from ..runtime import Athena
@@ -421,6 +421,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             product = form_product(p, str(form.get("product_id") or ""))
             made = []
             for f in files:
+                forms.still_allowed(request)  # reading the file before this one can take minutes
                 if not is_lead(p) and _upload_exists(athena, product.id, f.filename or ""):
                     raise ValueError(f"{f.filename} is already there. A lead can replace it; or upload it under a new name.")
                 entry = await athena.sources.import_upload(product.id, f.filename or "upload.md", await f.read(), visibility=visibility, actor=p.id)

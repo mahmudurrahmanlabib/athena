@@ -27,8 +27,8 @@ from ..connectors.base import WebhookReply
 from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, Product, now
 from ..dispatch import DispatchError
 from ..events import InboundEvent
+from ..evidence import confidence_line, rows
 from ..identity import Principal, read_only, read_only_words
-from ..investigations import evidence_view
 from ..knowledge import NO_PRODUCT
 from ..reports import metrics
 from ..runtime import Athena
@@ -43,7 +43,7 @@ from . import overview as overview_web
 from . import posting as posting_web
 from . import products as products_web
 from . import releases as releases_web
-from .auth import WebAuth
+from .auth import CheckOnArrival, WebAuth
 from .automation_api import automation_router
 from .autosend_api import autosend_router
 from .chat import WebChat
@@ -81,13 +81,16 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         await athena.stop()
 
     app = FastAPI(title="Athena", lifespan=lifespan, docs_url="/api/docs")
+    app.add_middleware(CheckOnArrival)  # first, so it is the innermost
     if athena.config.web.cors_origins:
         app.add_middleware(CORSMiddleware, allow_origins=athena.config.web.cors_origins, allow_credentials=True,
                            allow_methods=["GET", "POST"], allow_headers=["authorization", "content-type"])
     chat = WebChat(athena)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
-    templates.env.filters["evidence_view"] = evidence_view  # a draft's evidence is plain lines or {claim, source, link, checked}
+    templates.env.filters["evidence_rows"] = rows  # a draft's evidence is plain lines or {claim, source, link, checked}
+    templates.env.filters["confidence_line"] = lambda d: confidence_line(  # the same words as on the chat cards
+        {"confidence": d.confidence, "evidence": d.evidence, "verification": verification.view(d)})
     templates.env.filters["verification_view"] = verification.view  # the claim check of a draft's revision, if one ran
 
     @app.middleware("http")

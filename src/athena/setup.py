@@ -266,6 +266,16 @@ class Setup:
         self.config.mcp_servers = self._yaml_mcp + [m for m in stored if m.name not in yaml_names]
         self._applied.add("mcp_servers")
 
+    @property
+    def runs_wizard_model(self) -> bool:
+        return self._wizard_model
+
+    def wizard_model(self) -> dict[str, Any] | None:
+        """The wizard's model as `model:` in athena.yaml would say it (its key by the variable apply() puts it in)."""
+        row = self.db.kv_get("setup", "model")
+        return {"provider": row["provider"], "name": row.get("name") or None, "base_url": row.get("base_url") or None,
+                "api_key_env": KEY_ENV if row.get("key") else None} if row else None
+
     def model_row(self) -> dict[str, Any]:
         row = dict(self.db.kv_get("setup", "model", {}) or {})
         row["has_key"] = bool(row.pop("key", None))

@@ -23,6 +23,7 @@ from athena.db import now as utcnow
 from athena.db_search import SearchDoc
 from athena.events import InboundEvent
 from athena.hybrid import EmbeddingsError, MemoryVectorIndex
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.scope import Scope, scope_for
 from athena.web.app import create_app
@@ -52,14 +53,14 @@ class World:
         athena.accounts.hasher = FAST
         for who, role in (("ada", "admin"), ("lou", "lead"), ("vic", "viewer"), ("kim", "engineer"), ("sam", "engineer"),
                           ("eli", "engineer")):
-            user, temp = athena.accounts.create(email=f"{who}@example.com", role=role, by="test")
+            user, temp = athena.accounts.create(email=f"{who}@example.com", role=role, by=CLI)
             athena.accounts.change_password(user.id, temp, PW)
         self.products = {p.slug: p.id for p in athena.products.all()}
         self.teams = {}
         for slug, who in (("klasio", "kim"), ("dokan", "sam")) if athena.access is not None else ():
-            team = athena.access.create_team(f"{slug} team", by="ada")
-            athena.access.set_members(team.id, [who], by="ada")
-            athena.access.set_products(team.id, [self.products[slug]], by="ada")
+            team = athena.access.create_team(f"{slug} team", by=CLI)
+            athena.access.set_members(team.id, [who], by=CLI)
+            athena.access.set_products(team.id, [self.products[slug]], by=CLI)
             self.teams[slug] = team.id
         self.cases = {
             "klasio": self.ingest(message_event("Zebra quiz broke", thread="t1", key="m1", product="Klasio",
@@ -185,7 +186,7 @@ def test_each_role_finds_exactly_what_it_may_open(world):
 
 def test_cases_without_a_product_follow_the_setting(tmp_path, monkeypatch):
     world = build(tmp_path, monkeypatch)
-    world.athena.accounts.update_settings({"unassigned_cases_visible": False}, by="ada")
+    world.athena.accounts.update_settings({"unassigned_cases_visible": False}, by=CLI)
     assert world.found("eli", "zebra") == NOTHING
     assert world.found("kim", "zebra")["case"] == {"klasio"}
 
@@ -202,7 +203,7 @@ def test_a_personal_inbox_is_found_by_others_only_once_it_is_shared_with_their_t
     assert world.found("kim", "private") == NOTHING
     world.athena.connectors.get("mybox").settings["shared_with_team"] = world.teams["dokan"]
     assert "personal" not in world.found("kim", "zebra")["case"]  # kim isn't in that team
-    world.athena.access.set_user_teams("kim", list(world.teams.values()), by="ada")
+    world.athena.access.set_user_teams("kim", list(world.teams.values()), by=CLI)
     for kind in ("case", "draft", "issue"):
         assert "personal" in world.found("kim", "zebra")[kind]
 
@@ -424,7 +425,7 @@ def test_a_viewer_may_search_though_it_is_a_post(world):
 
 
 def test_someone_who_must_change_their_password_cannot_search_yet(world):
-    _, temp = world.athena.accounts.create(email="new@example.com", role="admin", by="test")
+    _, temp = world.athena.accounts.create(email="new@example.com", role="admin", by=CLI)
     c = TestClient(create_app(world.athena, run_loop=False))
     c.post("/api/auth/login", json={"email": "new@example.com", "password": temp})
     assert c.post("/api/search", json={"q": "zebra"}).status_code in (401, 403)
