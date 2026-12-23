@@ -204,9 +204,12 @@ no change: the reply is sent plain and the audit log has `dispatch.ticket_unread
   and only what was shown: Athena never fills it in from what the case holds later. Where the record comes from:
   - **A run Athena starts** (working a case, a person's "Draft a reply"): the case record the model is given, plus any
     `get_case` it calls in that run. The case record shows the newest 30 messages. An older customer message counts
-    as read only when someone replied to the customer after it (Athena or a teammate in FreeScout; an acknowledgment
-    or holding reply doesn't count). Notes, run logs and Athena's own timeline lines push messages out of the newest 30
-    but answer nothing.
+    as read only when an answer came after it in FreeScout's thread order (by thread id, never by the times Athena
+    stored). An answer is a teammate's reply read from FreeScout, or a reply, information request or resolution Athena
+    emailed to the customer. An acknowledgment, a holding reply, a survey, a review invitation or a follow-up isn't an
+    answer, and neither is a reply freescout-mcp only saved as a FreeScout draft. A message or an answer without
+    FreeScout's thread id can't be placed: the message counts as unanswered, the answer counts for nothing. Notes, run
+    logs and Athena's own timeline lines push messages out of the newest 30 but answer nothing.
   - **A chat turn** (the chat app, Slack, Mattermost, the terminal, a model that runs outside Athena such as Claude
     Code or Codex): every `get_case` the turn makes, for any of its tool calls. A new turn is a new run and starts
     with no record.
@@ -226,7 +229,7 @@ no change: the reply is sent plain and the audit log has `dispatch.ticket_unread
     `get_case` gives no `read_marker` and says "A message was too long to show whole, so this ticket can't be closed
     from here.", and a run Athena starts from such a record records nothing. A close asked for then is dropped with
     "Athena has no record of which messages this reply was written from".
-  - The same holds when a customer message older than the newest 30 has no reply to the customer after it: `get_case`
+  - The same holds when a customer message older than the newest 30 has no answer after it: `get_case`
     gives no `read_marker` and says "A customer message older than the ones shown here has no reply after it, so this
     ticket can't be closed from here.", and a run Athena starts from that record records nothing. Both connectors.
   - **A draft that waits for approval before the tool runs** (a product that asks before `draft_reply`): the record
@@ -318,7 +321,8 @@ replies (`send_replies` on and the server offers `send_reply`). The rules are th
   reviewer's change is refused. `add_tag` would create a name FreeScout doesn't have, so each added tag is checked
   again right before it is set. After the send `add_tag` and then `remove_tag` touch only the names given, so the
   other tags on the ticket stay. A call refused by freescout-mcp records "not changed"; one whose answer was lost, can't
-  be read, or warns it may have gone through, records `unsure`.
+  be read (freescout-mcp always lists what it `added` or `removed`, so an answer without that list can't), or warns it
+  may have gone through, records `unsure`.
 - A server without `list_tags`, `add_tag` or `remove_tag` keeps the close and leaves the tags out, naming the missing
   tool.
 - `ticket_actions` is a separate switch: its `<name>_add_tag`, `<name>_set_status` and `<name>_close_conversation`

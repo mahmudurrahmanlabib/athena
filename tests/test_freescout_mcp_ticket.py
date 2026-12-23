@@ -224,7 +224,16 @@ def added_as_text(out: dict[str, Any]) -> Any:
     return {**out, "added": "billing"}
 
 
-@pytest.mark.parametrize("answer", [unreadable_list, unlistable_before, added_as_text])
+def no_added(out: dict[str, Any]) -> Any:
+    """freescout-mcp always says what it added, even when nothing was ("added": []); an answer without it is unreadable."""
+    return {k: v for k, v in out.items() if k != "added"}
+
+
+def empty(out: dict[str, Any]) -> Any:
+    return {}
+
+
+@pytest.mark.parametrize("answer", [unreadable_list, unlistable_before, added_as_text, no_added, empty])
 async def test_an_answer_athena_cant_read_after_a_tag_write_is_recorded_as_unsure(open_world, monkeypatch, answer):
     """add_tag ran (the tag is on the ticket), but its answer can't be read: the ticket may have changed, so the record
     says so, as for a lost answer."""

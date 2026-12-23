@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 import httpx
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
 from . import investigations, no_reply, permissions, product_voice, technical_level, ticket_changes
 from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, Outbound, now
@@ -496,8 +496,8 @@ def case_read(athena: Athena, case_id: str, *, messages: int = 30) -> tuple[dict
     newest `messages` (not in the record), and those of the messages it shows, newest first ("" for one without a
     helpdesk id). All from one read of the case's messages, so a message stored meanwhile is in neither. The shown
     threads are None, with the reason last, when nothing read from this record may close the ticket: it cuts a message
-    (MESSAGE_CHARS), so that message wasn't read whole; or a customer message older than the record has no reply to the
-    customer after it (`_unanswered`), so nobody here read it. An older one that was answered counts as read."""
+    (MESSAGE_CHARS), so that message wasn't read whole; or a customer message older than the record has no answer after
+    it in FreeScout's thread order (`_unanswered`), so nobody here read it. An older one that was answered counts as read."""
     with athena.db.session() as s:
         case = s.get(Case, case_id)
         if case is None or case.org_id != athena.config.organization_id:
@@ -550,20 +550,28 @@ def case_read(athena: Athena, case_id: str, *, messages: int = 30) -> tuple[dict
 
 
 def _unanswered(s: Any, case_id: str, every: list[Any], messages: int) -> bool:
-    """Issue 178: a customer message older than the newest `messages` (so not in the case record) with no reply to the
-    customer after it. Notes and run logs never count as an answer, and neither does an acknowledgment or a holding
-    reply Athena sent: they don't answer what the customer wrote. A teammate's reply in the helpdesk does."""
-    from .dispatch import HOLDING_KINDS
+    """Issue 178: a customer message older than the newest `messages` (so not in the case record) with no answer after
+    it. "After" is FreeScout's own thread order: the times Athena stored come from different clocks (FreeScout's, clamped
+    or not, or when a poll first saw the thread). An answer is a teammate's reply read from the helpdesk, or an answer
+    Athena emailed to the customer (ANSWER_KINDS: not an acknowledgment, a survey or a follow-up, nor a reply only saved
+    as a FreeScout draft). A message or an answer without FreeScout's thread id can't be placed, so the message counts as
+    unanswered and the answer counts for nothing."""
+    older = [r for r in every[messages:] if r.direction == "inbound"]
+    if not older:  # every customer message is in the record: nothing more to ask
+        return False
+    from .dispatch import ANSWER_KINDS
 
-    holding = {str(ref) for ref in s.scalars(select(Outbound.provider_ref).join(Draft, Draft.id == Outbound.draft_id).where(
-        Draft.case_id == case_id, Draft.kind.in_(HOLDING_KINDS), Outbound.status == "sent")) if ref}
-    answered = False
-    for n, r in enumerate(every):  # newest first
-        if r.direction == "outbound" and not (r.external_id and str(r.external_id) in holding):
-            answered = True
-        elif n >= messages and r.direction == "inbound" and not answered:
-            return True
-    return False
+    def order(ref: Any) -> int | None:
+        return int(ref) if ref is not None and str(ref).isdigit() else None
+
+    athena_sent = list(s.execute(select(Outbound.provider_ref, Draft.kind, Draft.meta).join(Draft, Draft.id == Outbound.draft_id)
+                                 .where(Draft.case_id == case_id, Outbound.status == "sent")).all())
+    own = {str(ref) for ref, _, _ in athena_sent if ref}
+    answers = [order(ref) for ref, kind, meta in athena_sent if kind in ANSWER_KINDS and (meta or {}).get("emailed")]
+    answers += [order(ref) for ref in s.scalars(select(Message.external_id).where(  # a teammate's reply, as is_team_reply reads it
+        Message.case_id == case_id, Message.direction == "outbound", func.coalesce(Message.body, "") == "")) if ref and str(ref) not in own]
+    last = max((n for n in answers if n is not None), default=None)
+    return any(n is None or last is None or n > last for n in (order(r.external_id) for r in older))
 
 
 def whole_items(result: dict[str, Any], key: str) -> int:

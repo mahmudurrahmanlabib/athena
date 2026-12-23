@@ -1015,11 +1015,13 @@ class FreeScout(Connector):
             except Exception:  # noqa: BLE001 - can't tell
                 found = None
             if found is not None:
+                d.meta["emailed"] = True  # a published reply: FreeScout emails it
                 return found
             raise DeliveryUnknown(f"FreeScout didn't confirm the reply ({type(e).__name__}: {str(e)[:200]}) and it "
                                   "isn't in the conversation yet") from e
         # Tags come later (apply_tags), after the dispatcher has recorded this send: until then a poll would take the
         # reply for a teammate's, and a cancel there would leave a reply that went out unrecorded.
+        d.meta["emailed"] = True  # a published reply ("message", not a draft): FreeScout emails it to the customer
         return r.headers.get("Resource-ID") or str(r.status_code)
 
     async def assign(self, thread_ref: str, fs_user_id: int | str) -> None:
@@ -1337,7 +1339,7 @@ class _McpPoll:
 
 def _tag_answer(tool: str, out: Any) -> tuple[list[str], list[str] | None, list[str] | None]:
     """freescout-mcp's answer to add_tag or remove_tag: the names it changed, and the ticket's tags before and after
-    (None when it didn't say). Anything else raises ValueError, so the record says the ticket may have changed."""
+    (None when it didn't say: those two are extra). Anything else raises ValueError, so the record says the ticket may have changed."""
     def names(value: Any, what: str) -> list[str]:
         if not isinstance(value, list):
             raise ValueError(f"freescout-mcp's answer to {tool} had {what} Athena can't read")
@@ -1346,7 +1348,8 @@ def _tag_answer(tool: str, out: Any) -> tuple[list[str], list[str] | None, list[
     if not isinstance(out, dict):
         raise ValueError(f"freescout-mcp's answer to {tool} wasn't one Athena can read")
     key = "added" if tool == "add_tag" else "removed"
-    done = names(out.get(key) if out.get(key) is not None else [], f"a list of tags {key}")
+    # freescout-mcp says what it changed on every success, even nothing ("added": []); an answer without it is unreadable.
+    done = names(out.get(key), f"a list of tags {key}")
     before = None if out.get("tags_before") is None else names(out["tags_before"], "a list of the tags before")
     after = None if out.get("tags_after") is None else names(out["tags_after"], "a list of the tags after")
     return done, before, after

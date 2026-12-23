@@ -11,7 +11,7 @@ from typing import Any
 from athena.db import Draft, Message, Outbound, now
 from athena.tools import UNANSWERED_NOTE, case_read
 from test_freescout_mcp_send import open_world  # noqa: F401  (a fixture)
-from test_freescout_mcp_ticket import record, ticket_world
+from test_freescout_mcp_ticket import ticket_world
 from test_freescout_send_guard import approve, posts
 from test_freescout_status_tags import (  # noqa: F401  (fake is a fixture)
     ASK,
@@ -133,14 +133,14 @@ async def test_over_freescout_mcp_thirty_notes_dont_make_an_unanswered_customer_
     assert "read_marker" not in got and got["ticket_note"] == UNANSWERED_NOTE
 
 
-async def test_over_freescout_mcp_an_answered_older_customer_message_counts_as_read_and_closes(open_world):
+async def test_over_freescout_mcp_an_older_customer_message_a_teammate_answered_counts_as_read(open_world):
     w = await ticket_world(open_world)
-    rows(w.athena, w.case_id, ("inbound", "70"), ("outbound", "71"), ("inbound", "72"), ("outbound", None))
+    rows(w.athena, w.case_id, ("inbound", "70"), ("outbound", "71"), ("inbound", "72"))
+    await w.conn.call("teammate_replies", {"conversation_id": 7, "body": "Restarted the server, it's back."})
+    [answer] = await w.threads("message")
+    with w.athena.db.session() as s:  # as a poll records a teammate's reply: no text, FreeScout's thread id
+        s.add(Message(case_id=w.case_id, direction="outbound", author="Dana", body="", connector="helpdesk",
+                      external_id=str(answer["thread_id"]), created_at=now() - timedelta(minutes=50)))
     notes(w.athena, w.case_id)
-    got = await get_case(w)
+    got = await get_case(w)  # a reply after it is refused ("already answered"); the close is in test_freescout_ticket_review10
     assert got["read_marker"] and "ticket_note" not in got
-    out = await w.athena.toolbox.call("draft_reply", {"case_id": w.case_id, "body": "Fixed in 2.4.1.", "close_ticket": True,
-                                                      "read_marker": got["read_marker"]}, ASK)
-    assert not out.is_error, out.content
-    await w.approve(w.athena.dispatcher.pending()[-1])
-    assert (await record(w))["status"]["7"] == "closed"
