@@ -1,5 +1,6 @@
 """Only Admins and Leads lower the approval level of a destructive tool, whoever else holds `settings` (tool_levels.py):
-on the Tools & MCP page, in Configuration, from chat, for one product, and by whatever lowers one indirectly."""
+on the Tools & MCP page, in Configuration, from chat, for one product, and by whatever lowers one indirectly. The same
+goes for how many people approve an L5 action."""
 
 from __future__ import annotations
 
@@ -20,8 +21,9 @@ from athena.connectors.mcp import McpConnection
 from athena.db import Product
 from athena.identity import ATHENA_YAML, CLI
 from athena.permissions import GUARDRAILS
+from athena.policy import Policy
 from athena.runtime import Athena
-from athena.tool_levels import LOWER_WORDS
+from athena.tool_levels import FEWER_WORDS, LOWER_WORDS
 from athena.tooling import ToolContext
 from athena.web.app import create_app
 
@@ -427,3 +429,111 @@ def test_the_approval_line_counts_a_products_own_level(desk):
     with pytest.raises(NotAllowed, match="one at L4 would stop waiting"):
         layer.set_values(LINE_UP, by=desk.ids["eli"])
     layer.set_values(LINE_UP, by=desk.ids["lee"])
+
+
+# ----- how many people approve an L5 action -----------------------------------------------------------------------------------
+
+PEOPLE, PAGER = "policy.restricted_reviewers", "features.pager"
+
+
+def starts_with(desk, values: dict) -> None:
+    """These settings saved by the Admin, and running, as after a restart."""
+    layer, athena = desk.athena.config_layer, desk.athena
+    if values:
+        layer.set_values(values, by=desk.ids["ada"])
+    saved = layer.effective()
+    athena.config.features, athena.config.policy = saved.features, saved.policy
+
+
+def approvers(desk) -> int:
+    return Policy(desk.athena.config_layer.effective()).approvals_required(5)
+
+
+CUTS = {  # what is saved, and the change that leaves fewer people
+    "a lower number": ({PEOPLE: 3}, {PEOPLE: 2}),
+    "one person": ({}, {PEOPLE: 1}),
+    "the pager on": ({}, {PAGER: True}),
+    "the number unset with the pager on": ({PAGER: True, PEOPLE: 2}, {PEOPLE: None}),
+    "the number unset with the pager off": ({PEOPLE: 3}, {PEOPLE: None}),
+    "both at once": ({PEOPLE: 3}, {PAGER: True, PEOPLE: 2}),
+}
+
+
+@pytest.mark.parametrize("how", CUTS)
+def test_only_an_admin_or_a_lead_has_fewer_people_approve_an_l5_action(desk, how):
+    """No server is connected here: L5 covers built-in actions too."""
+    saved, change = CUTS[how]
+    starts_with(desk, saved)
+    layer, was = desk.athena.config_layer, approvers(desk)
+    before = layer.read_override_text()
+    for who in ("eli", "vic"):
+        with pytest.raises(NotAllowed, match=FEWER_WORDS):
+            layer.set_values(change, by=desk.ids[who])
+    assert layer.read_override_text() == before and approvers(desk) == was
+    for who in ("lee", "ada", CLI):
+        layer.set_values(change, by=desk.ids.get(who, who))
+        assert approvers(desk) < was
+        layer.save_raw(before, by=CLI)
+
+
+@pytest.mark.parametrize(("saved", "change"), [
+    ({}, {PEOPLE: 3}), ({PEOPLE: 1}, {PEOPLE: 2}), ({PEOPLE: 1}, {PEOPLE: None}), ({PAGER: True}, {PEOPLE: 2}),
+    ({PAGER: True}, {PAGER: False}), ({PEOPLE: 2}, {PAGER: True}), ({}, {PAGER: True, PEOPLE: 2}), ({PEOPLE: 1}, {PAGER: True}),
+])
+def test_anyone_with_settings_keeps_or_raises_how_many_people_approve(desk, saved, change):
+    starts_with(desk, saved)
+    was = approvers(desk)
+    desk.athena.config_layer.set_values(change, by=desk.ids["eli"])
+    assert approvers(desk) >= was
+
+
+def test_every_way_of_saving_refuses_fewer_approvers(desk):
+    starts_with(desk, {PEOPLE: 3, "policy.stall_hours": 12})
+    layer, eli, c = desk.athena.config_layer, desk.ids["eli"], desk.sign_in("eli")
+    before = layer.read_override_text()
+    for path, form in (("section/policy", {PEOPLE: "1"}), ("raw", {"yaml": "policy: {restricted_reviewers: 1}\n"}),
+                       ("raw", {"yaml": "features: {pager: true}\n"}), ("reset", {"path": PEOPLE}), ("reset", {"section": "policy"})):
+        r = c.post(f"/settings/config/{path}", data={"token": c.csrf, **form}, follow_redirects=False)
+        assert r.status_code == 403 and FEWER_WORDS in r.text, (path, form)
+    for change in (lambda: layer.reset(PEOPLE, by=eli), lambda: layer.reset_section("policy", by=eli)):
+        with pytest.raises(NotAllowed, match=FEWER_WORDS):
+            change()
+    assert layer.read_override_text() == before
+    lead = desk.sign_in("lee")
+    r = lead.post("/settings/config/reset", data={"token": lead.csrf, "path": PEOPLE}, follow_redirects=False)
+    assert r.status_code == 303 and approvers(desk) == 2
+
+
+async def test_chat_refuses_fewer_approvers_before_a_card_is_shown(desk):
+    chat = ChatSetup(desk.athena)
+    eli, lee = (ToolContext(origin="web", operator=desk.ids[n]) for n in ("eli", "lee"))
+    pager, one = {"feature": "pager", "on": True}, {"path": PEOPLE, "value": "1"}
+    for plan, asked in ((chat.plan_feature, pager), (chat.plan_config, one)):
+        with pytest.raises(Refusal, match=f"{FEWER_WORDS}.*Ask an Admin or a Lead"):
+            plan(asked, eli)
+        plan(asked, lee)
+    with pytest.raises(Refusal, match=FEWER_WORDS):
+        await chat.set_feature(pager, eli)
+    assert "Saved" in await chat.set_config_value({**one, "value": "3"}, eli)
+    await chat.set_feature(pager, eli)  # three people still approve
+    assert approvers(desk) == 3
+
+
+@pytest.mark.parametrize("together", [True, False])
+def test_the_pager_that_runs_until_a_restart_counts(desk, together):
+    """The number changes at once and the pager at the next start: switching the pager off is no cover for unsetting it."""
+    starts_with(desk, {PAGER: True, PEOPLE: 2})
+    layer, eli = desk.athena.config_layer, desk.ids["eli"]
+    if not together:
+        layer.set_values({PAGER: False}, by=eli)
+    with pytest.raises(NotAllowed, match="until Athena restarts this would take it from 2 to 1"):
+        layer.set_values({PEOPLE: None, **({PAGER: False} if together else {})}, by=eli)
+    desk.athena.config.features["pager"] = False
+    layer.set_values({PAGER: False}, by=eli)
+    layer.set_values({PEOPLE: None}, by=eli)  # after the restart
+
+
+def test_the_page_says_who_may_reduce_the_number_of_approvers(desk):
+    c = desk.sign_in("eli")
+    assert FEWER_WORDS in c.get("/settings/config?s=policy").text
+    assert any("reduce how many people approve an L5 action" in g for g in GUARDRAILS)

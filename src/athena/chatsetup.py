@@ -55,7 +55,7 @@ from .policy import Level
 from .products import auto_send_mode, slugify
 from .profile import AUTO_SEND, DAY_NAMES, DAYS, Profile, ProfileError, get_profile, mark_onboarding, update_profile
 from .scope import scope_for
-from .tool_levels import LOWER_WORDS
+from .tool_levels import FEWER_WORDS, LOWER_WORDS
 from .tooling import Tool, ToolContext, schema
 
 if TYPE_CHECKING:
@@ -856,7 +856,8 @@ class ChatSetup:
         try:
             layer.plan_values(values, by=p.id)
         except ConfigError as e:
-            raise Refusal(f"{e}. Ask an Admin{' or a Lead' if LOWER_WORDS in str(e) else ''}.") from None
+            lead_may = str(e).startswith((LOWER_WORDS, FEWER_WORDS))
+            raise Refusal(f"{e}. Ask an Admin{' or a Lead' if lead_may else ''}.") from None
 
     def plan_feature(self, i: dict[str, Any], ctx: ToolContext) -> tuple[str, dict[str, Any]]:
         p = self.person(ctx)

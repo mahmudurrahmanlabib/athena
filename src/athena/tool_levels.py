@@ -1,4 +1,5 @@
-"""Who may lower the approval level of a destructive tool: Admins, Leads and the operator (owner decision 2026-12-23).
+"""Who may lower the approval level of a destructive tool, or cut how many people approve an L5 action: Admins, Leads and
+the operator (owner decisions 2026-12-23).
 
 An Admin can give the `settings` permission to Engineers and Viewers. Without this rule they could take a tool that
 deletes things from L5 to no approval at all. A Lead still needs `settings`, as before. Raising a level, turning a tool
@@ -10,7 +11,8 @@ Every way of saving asks this module:
 - a product's own level (automation/levels.py ActionLevels.set).
 
 A tool is destructive when its server says so (connectors/mcp.py `is_destructive`). While Athena hasn't seen a server's
-tools, any of them could be, so each one counts.
+tools, any of them could be, so each one counts. The number of L5 approvers counts with no such tool at all: L5 covers
+built-in actions too.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ if TYPE_CHECKING:
 
 MAY_LOWER = ("admin", "lead")
 LOWER_WORDS = "Only Admins and Leads lower the approval level of a destructive tool"
+FEWER_WORDS = "Only Admins and Leads reduce how many people approve an L5 action"
 REST = None  # the tools nobody named, on a server that allows them all: no tool can have this name, as "*" could
 
 
@@ -91,14 +94,16 @@ def seen_tools(athena: Athena, cfg: McpServerConfig) -> dict[str, bool] | None:
 
 
 def config_refusal(athena: Athena, before: Config, after: Config) -> str | None:
-    """Why someone who may not lower a destructive tool can't change the settings like this, or None."""
+    """Why someone who may not lower a destructive tool, or have fewer people approve an L5 action, can't change the
+    settings like this, or None."""
     then, now = _servers(athena, before), _servers(athena, after)
     for name, cfg in now.items():
         if why := refusal(then.get(name), cfg, seen_tools(athena, cfg)):
             return why
     if after.acp_client_mcp_level < min(before.acp_client_mcp_level, int(Level.RESTRICTED)):
         return f"{LOWER_WORDS}, and a chat client's MCP servers may have some (acp_client_mcp_level)"
-    return _line_refusal(athena, before, after) or _product_refusal(athena, before, after)
+    return (_line_refusal(athena, before, after) or _product_refusal(athena, before, after)
+            or _approvers_refusal(athena, before, after))
 
 
 def _servers(athena: Athena, cfg: Config) -> dict[str, McpServerConfig]:
@@ -125,6 +130,21 @@ def _line_refusal(athena: Athena, before: Config, after: Config) -> str | None:
             levels |= {_had(server, n) for n in names}
     freed = sorted(n for n in levels if was.needs_human(n) and not will.needs_human(n))
     return f"{LOWER_WORDS}, and one at L{freed[0]} would stop waiting for a person" if freed else None
+
+
+def _approvers_refusal(athena: Athena, before: Config, after: Config) -> str | None:
+    """Fewer people approving an L5 action, by the number that applies rather than by the setting: unset, it follows
+    features.pager (Policy.approvals_required). The number changes at once and the pager at the next start, so both are
+    counted: with the saved pager, and with the one that runs until then."""
+    def number(cfg: Config) -> int:
+        return Policy(cfg).approvals_required(int(Level.RESTRICTED))
+
+    if (now := number(after)) < (was := number(before)):
+        return f"{FEWER_WORDS}, and this would take it from {was} to {now}"
+    running = {"features": athena.config.features}
+    if (now := number(after.model_copy(update=running))) < (was := number(before.model_copy(update=running))):
+        return f"{FEWER_WORDS}, and until Athena restarts this would take it from {was} to {now}"
+    return None
 
 
 def _product_refusal(athena: Athena, before: Config, after: Config) -> str | None:

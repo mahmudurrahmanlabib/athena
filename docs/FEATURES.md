@@ -85,7 +85,7 @@ Athena is a single agent that plays every support role. It puts on whichever rol
 | L2 | templated acknowledgments, engineering tickets, team notices | automatic by policy |
 | L3 | individual customer and community replies | one reviewer |
 | L4 | restarts and production config changes (connector or MCP tools) | reviewer cleared for L4 |
-| L5 | deletion, credential rotation, destructive restores | With `features.pager`, Athena calls a person, who approves; without it, two different reviewers. Never the author. `policy.restricted_reviewers` overrides |
+| L5 | deletion, credential rotation, destructive restores | With `features.pager`, Athena calls a person, who approves; without it, two different reviewers. Never the author. `policy.restricted_reviewers` overrides. Only Admins and Leads reduce the number |
 
 - **Enforced in code.** Levels are checked when a tool is called and again at delivery. No prompt can bypass them.
 - **Drafts with revisions.** Each draft carries a revision number, a content hash, a summary for the reviewer, evidence, and confidence. Editing creates a new revision.

@@ -466,7 +466,8 @@ Pages start three ways: the `page_person(case_id, reason)` tool (for a risk of d
 security problem), code that needs a person urgently, and every L5 action that starts waiting for approval
 (`page_l5: alone` while nobody is on shift, `always`, or `never`). The paged person approves the L5 action; it never
 runs without them (`policy.restricted_reviewers`: unset, 1 with the pager on and 2 without it; set 2 to keep a second
-reviewer with the pager).
+reviewer with the pager). Only Admins and Leads may reduce how many people approve an L5 action. So someone else with the
+`settings` permission turns the pager on only where the number stays the same, for example with `restricted_reviewers: 2`.
 
 ```yaml
 features: {pager: true}

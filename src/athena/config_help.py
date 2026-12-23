@@ -232,6 +232,7 @@ HELP: dict[str, str] = {
     "models.*.provider": "Empty: the same provider as the model above.",
     "policy.human_approval_from": "Actions at or above this level wait for a person. 3 = individual customer replies.",
     "policy.auto_allowed_up_to": "The highest level Athena performs on her own. 2 = templated acks, internal tasks.",
+    "policy.restricted_reviewers": "Empty: 1 with the pager on, 2 without it. Only Admins and Leads reduce how many people approve an L5 action, also by turning the pager on.",
     "policy.approval_ttl_hours": "Unanswered approval requests expire after this long.",
     "policy.auto_acknowledge": "With SLA warnings on: when a ticket reaches its target and nobody has replied, send the acknowledgment as the case owner, and a second short reply when it's overdue. Without them: a templated acknowledgment as soon as a case arrives.",
     "policy.acknowledgment_template": "{customer_name}, {case_id} and {team_name} are filled in.",
