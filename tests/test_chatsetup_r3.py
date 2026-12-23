@@ -15,6 +15,7 @@ from athena import access as access_mod
 from athena import ai_connections, goals, routines
 from athena.acp.server import AcpServer
 from athena.chatsetup import LEARN
+from athena.identity import CLI
 from athena.policy import Level
 from athena.profile import get_profile, update_profile
 from athena.runtime import Athena
@@ -41,9 +42,9 @@ def athena(tmp_path, monkeypatch) -> Athena:
     a.accounts.hasher = FAST
     for email, role in (("alex@northwind.example", "admin"), ("priya@northwind.example", "lead"),
                         ("sam@northwind.example", "engineer"), ("vic@northwind.example", "viewer")):
-        a.accounts.create(email=email, role=role, by="test", name=email.split("@")[0].title())
+        a.accounts.create(email=email, role=role, by=CLI, name=email.split("@")[0].title())
     for person in ("priya", "sam"):
-        a.access.set_user_projects(person, [_pid(a, "klasio")], by="test")
+        a.access.set_user_projects(person, [_pid(a, "klasio")], by=CLI)
     return a
 
 

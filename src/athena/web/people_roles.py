@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any
 
 from .. import permissions
 from ..accounts import ROLE_LABELS, ROLE_MAX_LEVEL, AccountError, effective_level, yaml_locked_words
-from ..identity import ROLES, SEE_ALL_ROLES, normalize_role, read_only
+from ..identity import ROLES, SEE_ALL_ROLES, is_admin, normalize_role, read_only
 
 if TYPE_CHECKING:
     from ..db_accounts import User
@@ -197,10 +197,7 @@ def approvals_words(people: People, u: User, role: str, account_level: int, own:
 
 def picker_for(people: People, viewer_id: str) -> tuple[str, ...]:
     """The roles someone may give: all four for an Admin; a Lead never makes anyone an Admin."""
-    actor = people.accounts.get(viewer_id)
-    if actor is not None and normalize_role(actor.role) != "admin":
-        return tuple(r for r in PICKER if r != "admin")
-    return PICKER
+    return PICKER if is_admin(people.athena.identity, viewer_id) else tuple(r for r in PICKER if r != "admin")
 
 
 def role_card(people: People, u: User, viewer_id: str) -> dict[str, Any]:

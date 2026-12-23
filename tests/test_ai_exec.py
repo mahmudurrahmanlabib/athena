@@ -9,6 +9,7 @@ import pytest
 
 from athena import ai_connections as ai
 from athena import cli
+from athena.identity import CLI
 from test_personal_ai_r4 import SAM_TOKEN, athena, clis  # noqa: F401  (Alex, Sam and Priya; fake CLIs)
 
 
@@ -58,6 +59,6 @@ async def test_it_refuses_in_words(athena, clis, monkeypatch):  # noqa: F811
         run(monkeypatch, athena, sam, "claude-code", "--")
     with pytest.raises(SystemExit, match="was not found"):
         run(monkeypatch, athena, sam, "claude-code", "--", "no-such-agent-binary")
-    athena.accounts.update(sam, by="test", disabled=True)  # turned off: never runs, even with a sign-in still stored
+    athena.accounts.update(sam, by=CLI, disabled=True)  # turned off: never runs, even with a sign-in still stored
     with pytest.raises(SystemExit, match="turned off"):
         run(monkeypatch, athena, sam, "claude-code", "--", "claude")

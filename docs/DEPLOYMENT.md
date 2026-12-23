@@ -163,8 +163,9 @@ Mappings merge and lists replace; `connectors` and `mcp_servers` merge by name, 
 one. Secrets never go into the override: each is a `${ATHENA_CFG_…}` variable in the `.env` beside it (mode 600).
 The previous override and `.env` are kept in `.athena-backups/` (the last 10). `_dashboard: {enabled: false}` in the
 file, or the switch at the top of the page, makes Athena use athena.yaml alone.
-Each Admin save also writes `athena.override.yaml.trusted.json` (hashes, no secrets): where each server and
-connector holding a secret connects as an Admin left it. A Lead's save may not put one of those secrets anywhere else.
+Each save also writes `athena.override.yaml.trusted.json` (hashes, no secrets): which secret an Admin sends to which
+address, and which secrets a Lead pasted. A Lead's save may not send an Admin's secret anywhere else. Without this file
+every secret in the override counts as an Admin's: a Lead who wants to move a server of their own pastes its key again.
 
 Where the files go: beside athena.yaml when its folder is writable, else in `data_dir` (Docker mounts athena.yaml
 read-only, so the override lands in the `athena-data` volume), or wherever `ATHENA_OVERRIDE` points.
@@ -283,7 +284,7 @@ Everything that can't be rebuilt from the repository:
 | What | Where it lives | How it is backed up |
 |---|---|---|
 | Athena's database: cases, accounts, audit, encrypted secrets | `athena.db` in the `athena-data` volume | `athena backup`, nightly |
-| The console's changes | `athena.override.yaml` in the `athena-data` volume | copied by `athena backup` beside the database |
+| The console's changes | `athena.override.yaml` and `athena.override.yaml.trusted.json` in the `athena-data` volume | copied by `athena backup` beside the database |
 | The chat app's chats | `chats.db` in the chat app's data volume | `agentwebui backup`, nightly |
 | `athena.yaml`, `agentwebui.env` | the compose folder (`/opt/athena/app`) | keep a copy off the server; `deploy/release.sh` carries them between releases |
 | `.env` | the compose folder | **by hand, in a password manager** (below) |
@@ -295,7 +296,8 @@ team's password manager and update it there whenever it changes.
 ### `athena backup`
 
 `athena backup [--out DIR] [--keep N] [--verify]` writes a consistent copy of the SQLite database while Athena runs,
-named `athena-<UTC time>.db` (mode 600), plus `athena.override-<UTC time>.yaml` when the console has saved changes.
+named `athena-<UTC time>.db` (mode 600), plus `athena.override-<UTC time>.yaml` and its
+`athena.override-<UTC time>.trusted.json` when the console has saved changes.
 It prints the paths, keeps the newest `--keep` copies (default 14) and leaves other files in the folder alone.
 `--verify` opens the copy and runs SQLite's integrity check before it counts. The default folder is `backups/` beside
 `athena.yaml`. Run it as the user Athena runs as. With PostgreSQL it stops and points you to `pg_dump`
@@ -304,7 +306,7 @@ It prints the paths, keeps the newest `--keep` copies (default 14) and leaves ot
 ### The nightly job (Docker Compose)
 
 `deploy/backup/athena-backup.sh` runs `athena backup --verify` in the `athena` container and `agentwebui backup` in the
-`agentwebui` container, copies both files (and the override) out of the volumes into `/opt/athena/backups` (mode
+`agentwebui` container, copies both files (and the override with its record) out of the volumes into `/opt/athena/backups` (mode
 700, files 600), keeps the newest 30 of each, and with `ATHENA_BACKUP_REMOTE` set runs `rclone copy` of that folder
 off the server. It prints one line, and exits non-zero on any failure. Install it with its systemd timer (every night
 at 20:30 UTC; a night missed while the server was off runs at the next boot):
@@ -342,7 +344,9 @@ sudo docker compose exec athena athena doctor
 The `-wal` and `-shm` files belong to the database that was replaced; left in place they would be replayed over the
 restored copy. To restore the chat app's chats, do the same with the `agentwebui` service, its `chats-….db` file and
 `/data/chats.db`. To restore the console's changes, copy `athena.override-….yaml` to `/data/athena.override.yaml` the
-same way. A release that went wrong is rolled back first (see Releases); restore the database only if the release
+same way, and `athena.override-….trusted.json` of the same time to `/data/athena.override.yaml.trusted.json`. If that
+backup has no `.trusted.json`, delete the one in `/data`: a record that belongs to another override could let a Lead
+move an Admin's secret, while a missing one only makes Leads paste their own keys again. A release that went wrong is rolled back first (see Releases); restore the database only if the release
 changed it in a way the previous version can't read.
 
 **Restore drill.** Once a quarter, restore last night's file on your laptop and check it opens:

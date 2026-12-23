@@ -204,7 +204,8 @@ approved replies. On top of it, each support agent, Lead and Admin can connect *
 
 - **Team side, once.** Settings → Connections → FreeScout → *People's own FreeScout access*: the freescout-mcp address
   (its `/mcp` endpoint) and its `MCP_TOKEN`, encrypted with the server key (kv `freescout_people`/`server`). Without them
-  Athena reads `FREESCOUT_MCP_URL` and `FREESCOUT_MCP_TOKEN` from its environment. *Test* is `GET /healthz`, then an MCP
+  Athena reads `FREESCOUT_MCP_URL` and `FREESCOUT_MCP_TOKEN` from its environment. Only an Admin sets or changes the
+  address, or removes it where `FREESCOUT_MCP_URL` names another one; a Lead may save a new token for the same address. *Test* is `GET /healthz`, then an MCP
   `initialize` with the token and nobody's FreeScout sign-in (freescout-mcp answers "Missing FreeScout identity" once
   the token is right). docker-compose.yml's `freescout-mcp` profile runs it next to Athena (docs/DEPLOYMENT.md).
 - **Each person.** Your accounts (`/account/ai`, beside Connect your AI) and the first-day step `/welcome/freescout`
@@ -513,7 +514,8 @@ Pages start three ways: the `page_person(case_id, reason)` tool (for a risk of d
 security problem), code that needs a person urgently, and every L5 action that starts waiting for approval
 (`page_l5: alone` while nobody is on shift, `always`, or `never`). The paged person approves the L5 action; it never
 runs without them (`policy.restricted_reviewers`: unset, 1 with the pager on and 2 without it; set 2 to keep a second
-reviewer with the pager).
+reviewer with the pager). Only Admins and Leads may reduce how many people approve an L5 action. So someone else with the
+`settings` permission turns the pager on only where the number stays the same, for example with `restricted_reviewers: 2`.
 
 ```yaml
 features: {pager: true}
@@ -685,6 +687,8 @@ mcp_servers:
 Tools appear to Athena as `mcp__<server>__<tool>`. Use the `level` field to say what a server's tools are allowed to do. Split read-only and mutating tools into two entries with different levels.
 
 `levels: {tool_name: n}` sets one tool's level over the server's `level`. With `setup_ui` on, Admins can also add a remote server (a URL) in the console under Setup → Tools & MCP: Athena lists its tools first, each starting at a level from its own hints (read-only L1, destructive L5), and nothing is added until the Admin has chosen. Those servers live in the database with their headers encrypted by the server key. A server that runs as a command stays in athena.yaml; the page writes the lines to paste.
+
+Only Admins and Leads lower the approval level of a destructive tool (`tool_levels.py`). An Engineer or a Viewer who was given the `settings` permission can raise it or turn the tool off, and changes tools that aren't destructive as before. This holds on the Tools & MCP page, in Settings → Configuration and in chat, and covers whatever would lower one: its own level, the server's default, the server's address, `acp_client_mcp_level`, and the approval line in `policy`, which also holds up a product's own lower level. A tool is destructive when its server's hints say so. While Athena isn't connected to a server it can't tell, so each of its tools counts. `athena.yaml` and the command line are the operator's and aren't limited.
 
 `origins` limits which runs are offered a server's tools. Leave it out and every run gets them. The values are
 `proactive` (Athena's own background work), `draft` (a draft someone asked for, or a background draft on an owner's own

@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from athena.config import McpServerConfig
 from athena.connectors.mcp import McpConnection
+from athena.identity import CLI
 from athena.mcp_store import McpStore
 from athena.runtime import Athena
 from athena.secretbox import SecretBox
@@ -54,7 +55,7 @@ def fresh(tmp_path, monkeypatch, script=None, **features) -> Athena:
 
 def signed_in(athena: Athena, email: str = "ada@example.com", role: str = "admin") -> TestClient:
     if athena.accounts.by_email(email) is None:
-        athena.accounts.create(email=email, name=email.split("@")[0].title(), role=role, by="test", password=PW, must_change=False)
+        athena.accounts.create(email=email, name=email.split("@")[0].title(), role=role, by=CLI, password=PW, must_change=False)
     c = TestClient(create_app(athena, run_loop=False))
     c.__enter__()
     assert c.post("/api/auth/login", json={"email": email, "password": PW}).status_code == 200
@@ -385,7 +386,7 @@ def test_done_page_and_finishing(admin):
 
 def test_setup_pages_are_for_admins(admin):
     athena = admin.athena
-    athena.accounts.create(email="kim@example.com", role="engineer", by="ada", password=PW, must_change=False)
+    athena.accounts.create(email="kim@example.com", role="engineer", by=CLI, password=PW, must_change=False)
     with TestClient(create_app(athena, run_loop=False)) as lead:
         lead.post("/api/auth/login", json={"email": "kim@example.com", "password": PW})
         for url in ("/setup/brain", "/setup/workspace", "/setup/tools", "/setup/tools/claude", "/setup/install", "/setup/done"):

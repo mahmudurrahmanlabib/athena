@@ -34,6 +34,7 @@ MONITOR_KINDS = ("website", "docs", "app", "status")
 KUMA_TOOL = "uptime_kuma_add_monitors"
 KUMA_STATUS_TOOL = "uptime_kuma_status"
 KUMA_STATES = {0: "down", 1: "up", 2: "pending", 3: "maintenance"}  # Kuma's monitor_status values
+SECRET_WORDS = {"api_key": "API key", "password": "password"}  # how an error names a service's secret
 KUMA_CACHE_SECONDS = 20  # Kuma allows 60 API-key requests a minute; a busy chat shouldn't use them up
 
 
@@ -89,9 +90,11 @@ class Services:
     def rows(self) -> list[dict[str, Any]]:
         return [self.row(n) for n in SPECS]
 
-    def save(self, name: str, *, by: str, mode: str, url: str | None = None, values: dict[str, Any] | None = None) -> dict[str, Any]:
+    def save(self, name: str, *, by: str, mode: str, url: str | None = None, values: dict[str, Any] | None = None,
+             admin: bool = False) -> dict[str, Any]:
         """Set one service up: off, bundled (the compose profile; URL defaults to the service's address on the compose
-        network), or an existing instance (URL required). The setup wizard calls this too."""
+        network), or an existing instance (URL required). A stored key goes wherever the URL points, so only an Admin
+        (`admin`) changes the mode or URL while one is kept."""
         spec = _spec(name)
         if mode not in MODES:
             raise AccountError(f"mode is one of {', '.join(MODES)}")
@@ -105,16 +108,28 @@ class Services:
             raise AccountError(f"{spec.label} has no setting {', '.join(sorted(unknown))}")
         raw = self._raw(name)
         plain = dict(raw.get("settings") or {})
-        secret = self.box.decrypt_json(raw.get("secrets")) if raw.get("secrets") else {}
+        stored = self.box.decrypt_json(raw.get("secrets")) if raw.get("secrets") else {}
+        secret = dict(stored)
+        entered = set()
         for k, v in (values or {}).items():
             if k in spec.secrets:
                 if v in (None, "") or (isinstance(v, str) and v.startswith("••••")):
                     continue  # unchanged: the masked value came back
                 secret[k] = str(v)
+                entered.add(k)
             else:
                 plain[k] = "" if v is None else str(v).strip()
-        self.db.kv_set("services", name, {"mode": mode, "url": url if mode != "bundled" or url != spec.bundled_url else "",
-                                          "settings": plain, "secrets": self.box.encrypt_json(secret) if secret else None})
+        url = url if mode != "bundled" or url != spec.bundled_url else ""  # bundled's own address is the default
+        # By what was entered, never by comparing: the answer would tell a Lead whether a guessed password is right.
+        kept = [k for k in spec.secrets if stored.get(k) and k not in entered]
+        if not admin and kept and (mode, url) != (raw.get("mode", "off"), raw.get("url") or ""):
+            keys = " and ".join(SECRET_WORDS[k] for k in kept)
+            if mode == "off" and not url:
+                raise AccountError(f"Only Admins turn {spec.label} off while it keeps its stored {keys}. Ask an Admin to turn it off.")
+            raise AccountError(f"Only Admins change {spec.label}'s mode or URL while it keeps its stored {keys}, which would go "
+                               f"to the new address. Enter a new {keys} with the change, or ask an Admin to make it.")
+        self.db.kv_set("services", name, {"mode": mode, "url": url, "settings": plain,
+                                          "secrets": self.box.encrypt_json(secret) if secret else None})
         remember(secret)
         self.db.audit(self.org_id, by, "service.saved", service=name, mode=mode, changed=sorted(values or {}))
         return self.row(name)

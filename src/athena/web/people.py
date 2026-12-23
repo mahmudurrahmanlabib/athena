@@ -485,8 +485,9 @@ class People:
                     self.access.set_level(pid, max_level=level, by=by, user_id=u.id, dry_run=True)
                     writes.append(lambda pid=pid, level=level: self.access.set_level(pid, max_level=level, by=by, user_id=u.id))
                     changed.append(f"level:{pid}")
-        for write in writes:
-            write()
+        with self.db.transaction():
+            for write in writes:
+                write()
         return changed
 
     # --- the drawer ---
@@ -872,7 +873,8 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         return response
 
     def guard(p: Principal, u: User) -> None:
-        """A Viewer changes nobody and a Lead never an Admin (accounts.check_actor): 403 before anything is read."""
+        """A Viewer changes nobody and a Lead never an Admin (accounts.check_actor): 403 before anything changes. Ask once
+        the form is in."""
         if u.id == p.id:
             return
         try:
@@ -998,8 +1000,8 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
     async def details_form(user_id: str, request: Request, p: Principal = Depends(admin)) -> Response:
         """Name and title, email, chat ids and GitHub login: each card posts only its own fields. A role or level
         here is ignored: those change through the Role card and its confirmation."""
-        guard(p, people.user(user_id))
         form = {k: v for k, v in (await form_of(request, p)).items() if isinstance(v, str) and k not in ("token", "role", "max_level")}
+        guard(p, people.user(user_id))  # after the form: they may have been made an Admin while it was arriving
         title = form.pop("title", None)
         try:
             fields = _user_fields(form, editing=True)
@@ -1029,9 +1031,9 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
     @app.post("/settings/users/{user_id}/role", include_in_schema=False)
     async def role_form(user_id: str, request: Request, p: Principal = Depends(admin)) -> Response:
         """Promote, demote or change a role, and the approval level (account and per product), once confirmed."""
+        form = await form_of(request, p)
         u = people.user(user_id)
         guard(p, u)
-        form = await form_of(request, p)
         try:
             c = people_roles.plan(people, u, p.id, viewer_name(p), form)
             if form.get("confirm") != "yes":
@@ -1066,9 +1068,9 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
 
     @app.post("/settings/users/{user_id}/projects", include_in_schema=False)
     async def projects_form(user_id: str, request: Request, p: Principal = Depends(admin)) -> Response:
+        form = await form_of(request, p)
         u = people.user(user_id)
         guard(p, u)
-        form = await form_of(request, p)
         if normalize_role(u.role) == "admin" or (normalize_role(u.role) in SEE_ALL_ROLES and read_only(u)):
             return answer(request, user_id, error=SEE_ALL_WORDS[normalize_role(u.role)] + "; there is nothing to assign")
         levels = {k[6:]: str(v) for k, v in form.items() if k.startswith("level:")}
@@ -1081,9 +1083,9 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
 
     @app.post("/settings/users/{user_id}/auto-send", include_in_schema=False)
     async def auto_send_form(user_id: str, request: Request, p: Principal = Depends(admin)) -> Response:
+        form = await form_of(request, p)
         u = people.user(user_id)
         guard(p, u)
-        form = await form_of(request, p)
         self_grant(p, u, form.get("permitted") == "on")
         try:
             set_permission(u, form.get("permitted") == "on", by=p.id)
@@ -1109,9 +1111,9 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
 
     @app.post("/settings/users/{user_id}/{verb}", response_class=HTMLResponse, include_in_schema=False)
     async def user_action_form(user_id: str, verb: str, request: Request, p: Principal = Depends(admin)) -> Response:
+        await form_of(request, p)
         u = people.user(user_id)
         guard(p, u)
-        await form_of(request, p)
         try:
             if verb == "reset-password":
                 if user_id == p.id:

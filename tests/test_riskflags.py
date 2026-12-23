@@ -15,6 +15,7 @@ from athena.connectors.base import Connector, Delivery, register
 from athena.db import AuditEvent, Case, Customer, Draft, Message, now
 from athena.db_feedback import CsatResponse
 from athena.db_flags import CaseFlag
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.tooling import ToolContext
 from athena.tools import case_snapshot
@@ -145,13 +146,13 @@ def test_vip_needs_a_visible_case_and_hides_other_teams_flags(tmp_path, monkeypa
     athena.accounts.hasher = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
     pw = "correct horse battery staple"
     for email, role in (("kim@example.com", "engineer"), ("sam@example.com", "engineer"), ("vic@example.com", "viewer")):
-        user, temp = athena.accounts.create(email=email, role=role, by="test")
+        user, temp = athena.accounts.create(email=email, role=role, by=CLI)
         athena.accounts.change_password(user.id, temp, pw)
     products = {p.slug: p.id for p in athena.products.all()}
     for name, member, slug in (("Klasio squad", "kim", "klasio"), ("Dokan crew", "sam", "dokan")):
-        team = athena.access.create_team(name, by="test")
-        athena.access.set_members(team.id, [member], by="test")
-        athena.access.set_products(team.id, [products[slug]], by="test")
+        team = athena.access.create_team(name, by=CLI)
+        athena.access.set_members(team.id, [member], by=CLI)
+        athena.access.set_products(team.id, [products[slug]], by=CLI)
     # Priya writes about Dokan twice; her Dokan case carries a flag only the Dokan crew may see.
     dokan = asyncio.run(athena.ingest(message_event(body="Dokan vendor page 500", product="Dokan"))).case_id
     asyncio.run(athena.riskflags.raise_flag(dokan, "at_risk", reason="Mentioned a competitor", evidence=["call"], source="person",

@@ -8,6 +8,7 @@ from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
 from athena.config import FEATURES
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.web.app import create_app
 from athena.web.embed import chat_hash, section
@@ -27,7 +28,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
     features.pop("hybrid_search", None)
     a = Athena(make_config(tmp_path, features=features, products=["Klasio"]), client=FakeClient([]))
     a.accounts.hasher = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
-    user, temp = a.accounts.create(email="admin@example.com", role="admin", by="test", name="Ada")
+    user, temp = a.accounts.create(email="admin@example.com", role="admin", by=CLI, name="Ada")
     a.accounts.change_password(user.id, temp, PW)
     return a
 
@@ -131,7 +132,7 @@ def test_a_switched_off_athena_yaml_connector_does_not_lock_its_page(tmp_path, m
     cfg.connectors.append(ConnectorConfig(type="freescout", name="helpdesk", enabled=False, url="https://support.example.com"))
     a = Athena(cfg, client=FakeClient([]))
     a.accounts.hasher = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
-    user, temp = a.accounts.create(email="admin@example.com", role="admin", by="test", name="Ada")
+    user, temp = a.accounts.create(email="admin@example.com", role="admin", by=CLI, name="Ada")
     a.accounts.change_password(user.id, temp, PW)
     c = signed_in(a)
     page = c.get("/settings/connections/freescout").text

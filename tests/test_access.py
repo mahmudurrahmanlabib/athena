@@ -9,8 +9,10 @@ from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
 from athena.config import ConnectorConfig
+from athena.db import Case
 from athena.dispatch import DispatchError
 from athena.events import InboundEvent
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.scope import Scope, scope_for
 from athena.tooling import ToolContext
@@ -35,7 +37,7 @@ def world(tmp_path, monkeypatch):
     for email, role in (("ada@example.com", "admin"), ("kim@example.com", "engineer"), ("vic@example.com", "viewer"),
                         ("sam@example.com", "engineer"), ("eli@example.com", "engineer"), ("olga@example.com", "operator"),
                         ("lou@example.com", "lead")):
-        user, temp = athena.accounts.create(email=email, role=role, by="test")
+        user, temp = athena.accounts.create(email=email, role=role, by=CLI)
         athena.accounts.change_password(user.id, temp, PW)
         people[user.id] = user
     products = {p.slug: p.id for p in athena.products.all()}
@@ -418,6 +420,151 @@ def test_work_writes_follow_the_persons_role_not_their_products_and_every_person
     with athena.db.session() as s:
         asked = {(d.case_id, (d.meta or {}).get("requested_by")) for d in s.scalars(select(Draft)) if d.body == "Hi, we're on it."}
     assert asked == {(cases["klasio"], "kim"), (cases["dokan"], "lou")}
+
+
+def test_naming_the_worked_case_does_not_let_work_skip_the_chat_tools_right(world):
+    """Which tools are the case's own is decided by the tool, never by a `case_id` the model adds (a customer's text can
+    ask for one): the team channel, the knowledge base, connected servers and look-alikes stay refused in kim's /work."""
+    from athena.tooling import Tool
+
+    athena, cases, _, _ = world
+    athena.permissions.save({"engineer": {"perms": {"chat_tools": False}}}, actor=athena.identity.get("ada"))
+    ran: list[str] = []
+
+    def outside(name: str, source: str) -> Tool:
+        async def handler(i: dict, ctx: ToolContext) -> str:
+            ran.append(name)
+            return "done"
+        return Tool(name, "x", {"type": "object", "properties": {"order": {"type": "string"}}}, handler, 1, "edit", source=source)
+
+    for name, source in (("shop__refund", "mcp:shop"), ("desk_close", "connector:desk"), ("n8n_refund", "n8n")):
+        athena.toolbox.register(outside(name, source))
+    # A connected tool that took a built-in's name is still not the case's own.
+    del athena.toolbox.tools["add_note"]
+    athena.toolbox.register(outside("add_note", "mcp:shop"))
+    case = cases["klasio"]
+    work = ToolContext(origin="web", operator="kim", case_id=case, extra={"work": True})
+    for name, given in (("notify_team", {"message": "hello"}), ("propose_knowledge", {"title": "t", "body": "b"}),
+                        ("shop__refund", {"order": "7"}), ("desk_close", {"order": "7"}), ("n8n_refund", {"order": "7"}),
+                        ("add_note", {"order": "7"})):
+        out = asyncio.run(athena.toolbox.call(name, {**given, "case_id": case}, work))
+        assert out.is_error and "don't make changes from chat" in out.content, name
+    assert ran == []
+
+
+def test_the_cases_own_tools_run_in_work_only_on_the_worked_case(world):
+    athena, cases, _, _ = world
+    athena.permissions.save({"lead": {"perms": {"chat_tools": False}}}, actor=athena.identity.get("ada"))
+    work = ToolContext(origin="web", operator="lou", case_id=cases["klasio"], extra={"work": True})
+    for name, given in (("update_case", {"summary": "s"}), ("add_note", {"note": "n"}), ("draft_reply", {"body": "Hi."}),
+                        ("schedule_reminder", {"hours": 1, "text": "t"}), ("link_dev_issue", {"url": "https://example.com/1"})):
+        assert not asyncio.run(athena.toolbox.call(name, {**given, "case_id": cases["klasio"]}, work)).is_error, name
+        other = asyncio.run(athena.toolbox.call(name, {**given, "case_id": cases["dokan"]}, work))  # lou sees it, but isn't working it
+        assert other.is_error and "don't make changes from chat" in other.content, name
+
+
+def test_the_cases_own_tools_cannot_reach_past_the_case_without_chat_tools(world):
+    """Some of the case's own tools take an input that reaches further: a reminder due at once is a message to the team, an
+    issue can go to another product's repo, and a moved case leaves its product's levels behind."""
+    from athena.connectors.github import GitHub
+    from athena.db_sources import ProductSource
+
+    athena, cases, products, _ = world
+    github = GitHub("github", {"repo": "acme/main", "token": "fake-token"}, athena.ctx)
+    athena.connectors.add(github)
+    with athena.db.session() as s:
+        s.add(ProductSource(product_id=products["klasio"], kind="github_repo", url="https://github.com/acme/klasio"))
+        s.add(ProductSource(product_id=products["dokan"], kind="github_repo", url="https://github.com/acme/dokan"))
+    case = cases["klasio"]
+    issue = {"title": "Sync fails", "body": "It fails."}
+    beyond = [("schedule_reminder", {"hours": 0, "text": "hello team"}), ("schedule_reminder", {"hours": -3, "text": "hello team"}),
+              ("schedule_reminder", {"hours": float("nan"), "text": "hello team"}),
+              ("link_dev_issue", {"url": "https://example.com/1", "next_update_hours": -1}),
+              ("escalate_to_engineering", {**issue, "repo": "acme/dokan"}), ("escalate_to_engineering", {**issue, "connector": "desk"}),
+              ("update_case", {"product": "Dokan"}), ("update_case", {"product": "no such product"}), ("update_case", {"product": ""})]
+    within = [("schedule_reminder", {"hours": 2, "text": "check"}),
+              ("link_dev_issue", {"url": "https://example.com/1", "next_update_hours": 4}),
+              ("escalate_to_engineering", {**issue, "repo": "acme/klasio"}), ("escalate_to_engineering", {**issue, "connector": "github"}),
+              ("update_case", {"product": "klasio", "summary": "s"})]
+
+    def call(name: str, given: dict, who: str):
+        ctx = ToolContext(origin="web", operator=who, case_id=case, extra={"work": True})
+        return asyncio.run(athena.toolbox.call(name, {**given, "case_id": case}, ctx))
+
+    athena.permissions.save({"engineer": {"perms": {"chat_tools": False}}}, actor=athena.identity.get("ada"))
+    for name, given in beyond:
+        out = call(name, given, "kim")
+        assert out.is_error and "needs chat tools" in out.content, (name, given)
+    with athena.db.session() as s:
+        assert s.get(Case, case).product_id == products["klasio"]
+    for name, given in within:
+        assert not call(name, given, "kim").is_error, (name, given)
+    assert not call("schedule_reminder", {"hours": 0, "text": "now"}, "ada").is_error  # an Admin's /work is as before
+    assert not call("update_case", {"product": "Dokan"}, "ada").is_error
+
+
+def test_work_files_only_in_the_cases_own_repo_when_the_first_connector_is_another_products(world):
+    from athena.connectors.github import GitHub
+    from athena.db_sources import ProductSource
+
+    athena, cases, products, _ = world
+    case = cases["klasio"]
+    with athena.db.session() as s:
+        s.add(ProductSource(product_id=products["klasio"], kind="github_repo", url="https://github.com/Acme/Klasio"))
+        s.add(ProductSource(product_id=products["dokan"], kind="github_repo", url="https://github.com/acme/dokan"))
+    for name, repo in (("dokan-github", "acme/dokan"), ("klasio-github", "acme/klasio"), ("no-repo", None)):
+        athena.connectors.add(GitHub(name, {"token": "fake-token", **({"repo": repo} if repo else {})}, athena.ctx))
+    athena.permissions.save({"engineer": {"perms": {"chat_tools": False}}}, actor=athena.identity.get("ada"))
+
+    def file(who: str, **given: str):
+        ctx = ToolContext(origin="web", operator=who, case_id=case, extra={"work": True})
+        issue = {"title": "Bug", "body": "It fails.", "case_id": case, **given}
+        return asyncio.run(athena.toolbox.call("escalate_to_engineering", issue, ctx))
+
+    for given in ({}, {"repo": "acme/dokan"}, {"connector": "dokan-github"}, {"connector": "dokan-github", "repo": "acme/dokan"},
+                  {"connector": "klasio-github", "repo": "acme/dokan"}, {"connector": "no-repo"},
+                  {"connector": "no-repo", "repo": "acme/dokan"}):
+        out = file("kim", **given)
+        assert out.is_error and "Acme/Klasio needs chat tools" in out.content, (given, out.content)  # and it names where to file
+    for given in ({"connector": "klasio-github"}, {"repo": "Acme/Klasio"}):  # GitHub doesn't tell Acme/Klasio from acme/klasio
+        assert not file("kim", **given).is_error, given
+    assert not file("ada").is_error  # an Admin's /work is as before
+
+
+def test_a_github_connector_with_no_repo_is_a_tool_error_in_work_not_a_crash(world):
+    from athena.connectors.github import GitHub
+
+    athena, cases, _, _ = world
+    athena.connectors.add(GitHub("github", {"token": "fake-token"}, athena.ctx))
+    athena.permissions.save({"engineer": {"perms": {"chat_tools": False}}}, actor=athena.identity.get("ada"))
+    ctx = ToolContext(origin="web", operator="kim", case_id=cases["klasio"], extra={"work": True})
+    given = {"case_id": cases["klasio"], "title": "Bug", "body": "It fails.", "repo": "acme/dokan"}
+    assert asyncio.run(athena.toolbox.call("escalate_to_engineering", given, ctx)).is_error
+
+
+def test_a_case_with_no_product_gets_one_in_work_only_from_the_persons_products(world):
+    athena, cases, products, _ = world
+    case = cases["klasio"]
+    with athena.db.session() as s:
+        s.get(Case, case).product_id, s.get(Case, case).product = None, ""
+    athena.permissions.save({"engineer": {"perms": {"chat_tools": False}}}, actor=athena.identity.get("ada"))
+    ctx = ToolContext(origin="web", operator="kim", case_id=case, extra={"work": True})
+    out = asyncio.run(athena.toolbox.call("update_case", {"case_id": case, "product": "Dokan"}, ctx))
+    assert out.is_error and "needs chat tools" in out.content
+    assert not asyncio.run(athena.toolbox.call("update_case", {"case_id": case, "product": "Klasio"}, ctx)).is_error
+    with athena.db.session() as s:
+        assert s.get(Case, case).product_id == products["klasio"]
+
+
+def test_every_tool_that_is_the_cases_own_requires_a_case_and_is_built_in(tmp_path):
+    from athena.config import FEATURES
+    from athena.tools import CASE_TOOLS
+
+    athena = Athena(make_config(tmp_path, features={"no_reply_needed": True}), client=FakeClient([]))
+    assert "no_reply_needed" in FEATURES
+    for name in CASE_TOOLS:
+        tool = athena.toolbox.tools[name]
+        assert tool.source == "athena" and "case_id" in tool.input_schema["required"], name
 
 
 def test_work_runs_only_the_cases_own_tools_on_the_right_to_work_cases_and_the_rest_still_need_chat_tools(world):

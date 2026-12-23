@@ -20,6 +20,8 @@ Guardrails no setting changes (GUARDRAILS, also shown on the page):
 - Only Admins change, disable, delete or reset an Admin, or make someone an Admin; nobody else changes someone above
   their own role or gives a role above their own (accounts.Accounts.check_actor).
 - The athena.yaml reviewers block stays Admin-only (web/config_page.py).
+- Only Admins and Leads lower the approval level of a destructive tool, or have fewer people approve an L5 action
+  (tool_levels.py).
 - Nobody approves above L5: a cap is L0–L5.
 - There is always at least one enabled Admin (accounts.Accounts._keep_an_admin).
 
@@ -34,7 +36,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Iterator, Mapping, Set
+from collections.abc import Callable, Iterator, Mapping, Set
 from dataclasses import dataclass
 from typing import Any
 
@@ -122,6 +124,8 @@ GUARDRAILS = (
     "Only Admins change, disable, delete or reset an Admin, or make someone an Admin. Nobody else changes someone "
     "above their own role or gives a role above their own.",
     "The reviewers in athena.yaml (Settings → Configuration) stay Admin-only.",
+    "Only Admins and Leads lower the approval level of a destructive tool, or reduce how many people approve an L5 action, "
+    "whoever may change settings.",
     "Nobody approves above L5.",
     "There is always at least one enabled Admin.",
 )
@@ -179,6 +183,13 @@ class PermissionStore:
     def __init__(self, db: Any, org_id: str = "default"):
         self.db = db
         self.org_id = org_id
+        # The role someone has right now; the runtime sets it to ask the accounts (identity.actor_role). A page's
+        # Principal says what they were when its request started.
+        self.role_of: Callable[[Any], str | None] = _role_of
+
+    def _only_admins(self, actor: Any) -> None:
+        if self.role_of(actor) != ADMIN:
+            raise PermissionsError("Only Admins change permissions", 403)
 
     def read(self) -> dict[str, RoleConfig]:
         return parse(self.db.kv_get(NS, KEY))
@@ -186,7 +197,7 @@ class PermissionStore:
     def save(self, wanted: Mapping[str, Mapping[str, Any]], *, actor: Any) -> list[dict[str, Any]]:
         """Apply {role: {"perms": {key: bool}, "cap": int}} (only what's given changes). Returns what changed, one
         entry per permission or cap, as audited. People who were at a role's old cap move with a raised one."""
-        _only_admins(actor)
+        self._only_admins(actor)
         current = self.read()
         new: dict[str, RoleConfig] = {}
         for role, changes in wanted.items():
@@ -216,7 +227,7 @@ class PermissionStore:
 
     def reset(self, *, actor: Any) -> list[dict[str, Any]]:
         """Back to the defaults (round 8's four roles). Audited, with what changed."""
-        _only_admins(actor)
+        self._only_admins(actor)
         return self._write(defaults(), self.read(), actor=actor, action="permissions.reset")
 
     def _write(self, after: dict[str, RoleConfig], before: dict[str, RoleConfig], *, actor: Any, action: str) -> list[dict[str, Any]]:
@@ -247,11 +258,6 @@ class PermissionStore:
         except Exception:  # the cap is saved either way; a person's level can be raised in People
             log.exception("raising %s levels to L%s failed", role, new)
             return 0
-
-
-def _only_admins(actor: Any) -> None:
-    if _role_of(actor) != ADMIN:
-        raise PermissionsError("Only Admins change permissions", 403)
 
 
 def _level(value: Any) -> int:
