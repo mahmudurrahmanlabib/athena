@@ -144,6 +144,7 @@ async def test_a_product_override_moves_a_tool_behind_approval(setup):
 
 async def test_customer_messages_and_privileged_actions_keep_their_floor(setup):
     athena, _ = setup
+    athena.config.policy.auto_acknowledge = True
     athena.n8n.save(REFUND, actor=CLI)
     klasio = athena.products.resolve("klasio")
     with pytest.raises(LevelError, match="can't go below L3"):

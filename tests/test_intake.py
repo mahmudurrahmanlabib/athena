@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+from pathlib import Path
+
+import yaml
 from sqlalchemy import select
 
+import athena as athena_package
+from athena.config import Config
 from athena.db import Case, Customer, Draft, Incident, IncidentResource, Message, ScheduledJob
 from athena.events import InboundEvent, normalize_signature
 
@@ -9,6 +14,7 @@ from conftest import message_event
 
 
 async def test_new_message_creates_case_and_sends_templated_ack(athena, channel):
+    athena.config.policy.auto_acknowledge = True
     r = await athena.ingest(message_event())
     assert r.created and r.case_id
     with athena.db.session() as s:
@@ -21,7 +27,21 @@ async def test_new_message_creates_case_and_sends_templated_ack(athena, channel)
         assert s.get(Case, r.case_id).first_response_at is not None
 
 
+async def test_a_fresh_install_acknowledges_nobody_until_it_is_turned_on(athena, channel):
+    """Issue #51: an acknowledgment is a customer message nobody read, so an install asks for it."""
+    assert Config().policy.auto_acknowledge is False
+    example = yaml.safe_load((Path(athena_package.__file__).parent / "example_config.yaml").read_text(encoding="utf-8"))
+    assert example["policy"]["auto_acknowledge"] is False
+    assert Config(policy={"auto_acknowledge": True}).policy.auto_acknowledge is True  # an explicit value is kept
+
+    r = await athena.ingest(message_event(key="quiet"))
+    assert r.created and channel.sent == []
+    with athena.db.session() as s:
+        assert s.scalars(select(Draft).where(Draft.case_id == r.case_id)).all() == []
+
+
 async def test_duplicate_webhook_is_ignored(athena, channel):
+    athena.config.policy.auto_acknowledge = True
     first = await athena.ingest(message_event(key="same"))
     second = await athena.ingest(message_event(key="same"))
     assert not first.deduped and second.deduped
@@ -31,6 +51,7 @@ async def test_duplicate_webhook_is_ignored(athena, channel):
 
 
 async def test_reply_joins_case_and_invalidates_stale_work(athena, channel):
+    athena.config.policy.auto_acknowledge = True
     r = await athena.ingest(message_event())
     draft = athena.dispatcher.create_draft(kind="reply", body="Try clearing the cache", case_id=r.case_id)
     athena.supervisor.schedule(kind="followup_1", case_id=r.case_id, due_at=draft.created_at, dedupe_key="x")

@@ -53,7 +53,7 @@ Athena is a single agent that plays every support role. It puts on whichever rol
 - **One event contract.** Every source is normalized to an `InboundEvent` with a type, source, idempotency key, correlation id, and payload.
 - **Deduplication.** Redelivered webhooks and overlapping polls are ignored, keyed by `source + idempotency_key`.
 - **Threading.** Replies join their existing case by channel thread. Customers are matched by email or per-channel id.
-- **Automatic acknowledgment.** New tickets get a templated acknowledgment (L2) with their case reference. Turn this off with `auto_acknowledge: false`.
+- **Automatic acknowledgment.** Off by default. With `policy.auto_acknowledge: true`, new tickets get a templated acknowledgment (L2) with their case reference, sent without a person reading it. It was on by default before issue #51: an install that relied on that must now set it. A value already in `athena.yaml`, or saved in the setup wizard or in Settings, is kept.
 - **Continuous conversation.** When a customer replies, follow-ups that haven't been sent are cancelled and pending drafts are superseded, so nobody approves a reply written before the customer's latest message.
 - **Reopening.** A message on a resolved or recently closed case (within `reopen_window_days`) reopens it. An older closed case gets a new, linked case.
 - **Statuses.** new → triaged → investigating → awaiting_customer / escalated → resolved → closed.
@@ -114,7 +114,7 @@ Behind `features: {no_reply_needed: true}` (`src/athena/no_reply.py`, plan 034).
 - **Approve.** The conversation is closed in the helpdesk (FreeScout: status closed, as the approver's FreeScout user when Athena knows it; Crisp: resolved) and the case is closed in Athena. The customer is sent nothing, follow-ups and reminders are cancelled, and no review invite goes out. Audited as `case.closed_without_reply`. A helpdesk Athena can't close (`freescout_mcp`, the fake desk) is closed in Athena only, and the case note says to close it there too.
 - **Reject.** The case stays open and comes back to Athena with the reviewer's reason. Athena can't propose closing it again until the customer writes again.
 - **Always a person.** The proposal is created at L3, or the first level above it the policy holds for a person; a product's levels can't lower it. The close itself refuses to run without a person's recorded approval. A new customer message, a teammate's reply or a close in the helpdesk sets a waiting proposal aside. On approval Athena checks again, in its own record and live in FreeScout or Crisp (the poll can be minutes behind), that nobody wrote since; if someone did, or the helpdesk can't be read, nothing is closed and the case is flagged. A proposal can't be edited, only approved or rejected.
-- **Before turning it on.** Set `policy.auto_acknowledge: false` (or use `owner_sla`), or a new ticket is acknowledged at intake before Athena can judge it. Crisp's token needs the scope `website:conversation:states`.
+- **Before turning it on.** Leave `policy.auto_acknowledge` off, its default (or use `owner_sla`), or a new ticket is acknowledged at intake before Athena can judge it. Crisp's token needs the scope `website:conversation:states`.
 
 ### Draft verification
 
@@ -260,7 +260,8 @@ alone, `queue.py` keeps what waits, and `offhours.py`, `holding.py` and `callbac
   The writer has no tools. Code and Jev check that it promises nothing, gives no time, claims no fix and asks for
   nothing. A failed check gets one rewrite; a second failure, or Jev being unavailable, sends the fixed L2
   acknowledgment instead (not twice). Unchecked text is never sent. The customer still counts as waiting. A
-  channel that only saves drafts (FreeScout through `freescout_mcp`) gets none: it would not reach the customer.
+  channel that only saves drafts (FreeScout through `freescout_mcp` without `send_replies`) gets none: it would not
+  reach the customer.
 - **Shift start** (#103). When someone comes on shift, each waiting case is one card: what the customer wrote, the
   holding reply they got and a Close button, then every waiting draft with its Approve and Reject (an n8n workflow says
   what it runs: "Run refund"). L5 first, then L4, then L3 by waiting
@@ -534,7 +535,7 @@ At a terminal, `init` and `serve` open with a banner: Athena's picture and name.
 | Connector | In | Out | Tools |
 |---|---|---|---|
 | FreeScout | polling + webhooks | thread replies | read conversation |
-| FreeScout via freescout-mcp | polling | reply drafts for an agent to send | read conversation |
+| FreeScout via freescout-mcp | polling | reply drafts for an agent to send, or thread replies with `send_replies` | read conversation; with `ticket_actions`: tag, status, close (L3) |
 | Crisp | webhooks (signed), plus a catch-up poll (`crisp_history`) | operator chat messages | read conversation, add private note (`crisp_history`) |
 | Chatwoot | webhooks (signed) | agent messages on any Chatwoot channel | read conversation |
 | Email | IMAP | SMTP, threaded | |

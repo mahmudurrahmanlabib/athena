@@ -28,8 +28,8 @@ raw list.
 
 | type | In | Out | Settings |
 |---|---|---|---|
-| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`), `mailbox_products` (`{mailbox id: product}`), `adds_signature` (default `true`: FreeScout signs every reply, so drafts end with the closing line and no name; see [PRODUCTS.md](PRODUCTS.md)), `send_mailboxes`, `sending`, `unmapped_sender`, `allow_http` (see "Sending through FreeScout") |
-| `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders`, `adds_signature` (default `true`, as above) |
+| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`), `mailbox_products` (`{mailbox id: product}`), `adds_signature` (default `true`: FreeScout signs every reply, so drafts end with the closing line and no name; see [PRODUCTS.md](PRODUCTS.md)), `send_mailboxes`, `sending`, `unmapped_sender`, `allow_http` (see "Sending through FreeScout"), `assignees` (see "Only some people's tickets") |
+| `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts, or thread replies with `send_replies` | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders`, `max_pages`, `send_replies`, `ticket_actions` (both off by default; see "FreeScout without the API module"), `assignees` (see "Only some people's tickets"), `adds_signature` (default `true`, as above) |
 
 Each person's own FreeScout (through one shared freescout-mcp) is separate from these: see "Each person's own FreeScout" below.
 
@@ -113,6 +113,23 @@ Until this connector shipped, the n8n workflow "Klasio AppSumo - Q&A alerts (Sla
 3. In n8n, open the workflow and toggle it **inactive**, or unpublish it. Keep it rather than deleting it, so you can switch back.
 4. If anything still posts AppSumo items to `POST /api/events` with `source: appsumo`, remove that too, or it will duplicate cases.
 
+### Only some people's tickets
+
+`assignees: [-1, 12]` on a `freescout` or `freescout_mcp` connector brings in only the conversations assigned to these
+FreeScout user ids, with `-1` for the unassigned ones. A user's id is the number at the end of their profile's address in
+FreeScout. Without the setting, or with an empty list, everyone's conversations come in, as before.
+
+- A conversation assigned to someone else makes no case.
+- When a ticket Athena already works goes to someone outside the list, its case stays, gets the new assignee, and its new
+  messages are no longer read by the poll or the webhook. `athena sync` and the daily pass still update it.
+- When it returns to someone on the list, what was written meanwhile comes in.
+- After the list is changed, open conversations of the people added come in too.
+- `freescout_mcp` finds the ids with `list_assignees`, read once an hour. Two people with the same name, and the
+  `mine` folder (which shows no owner), cost one page load per changed conversation. So does everyone else's conversation
+  when someone on your list is missing from `list_assignees` (it leaves out Admins, for one). `folders` must
+  include the folders these tickets are in: `unassigned` for `-1`, `assigned` for other people, `mine` for the agent
+  freescout-mcp is signed in as.
+
 ### Sending through FreeScout
 
 The API key can post as any user in any mailbox, so the `freescout` connector has its own guardrails. A refused
@@ -144,9 +161,40 @@ With `features: {helpdesk_send_guard: true}`:
 
 `freescout_mcp` reaches FreeScout through [freescout-mcp](https://github.com/ma-04/freescout-mcp), which works the inbox as a support agent, using a browser session cookie or that agent's username and password. Use it when the agent's account can't use the API & Webhooks module. See `example_config.yaml` for both the stdio and the HTTP setup.
 
-- **Intake** polls `list_conversations` for each folder in `folders` (default `unassigned`, `mine`, `assigned`) and opens only the active conversations whose thread count changed since the last poll. Each one opened is a page load on FreeScout, so keep `poll_seconds` at 120 or more on busy inboxes. There is no webhook.
-- **Delivery** never reaches the customer directly. freescout-mcp has no send tool, so every approved reply, follow-up, and auto-acknowledgment is saved with `save_draft`, and that agent sends it from FreeScout. Athena counts a reply as sent once the draft is saved. Set `policy.auto_acknowledge: false` if ack drafts are noise.
-- **Tools** match the `freescout` connector: `<name>_get_conversation`. To give Athena freescout-mcp's other tools (search, notes, tags, close), also list the server under `mcp_servers` with a level per tool group.
+- **Intake** polls `list_conversations` for each folder in `folders` (default `unassigned`, `mine`, `assigned`) and opens only the active conversations whose thread count changed, or that moved to another folder, since the last poll. Each one opened is a page load on FreeScout, so keep `poll_seconds` at 120 or more on busy inboxes. There is no webhook.
+- **Long folders.** freescout-mcp lists 50 conversations per page, the newest first. A poll reads on until a page has nothing new, and at most `max_pages` pages per folder (default `10`, at least `4`). When it stops there it logs a warning, and the next poll reads what is new at the top and goes on from that page, so a long folder is read over several polls. Once an hour every page is read, which finds an old conversation that was moved into the folder.
+- **Delivery, by default:** an approved reply is saved with `save_draft`, and that agent sends it from FreeScout. Athena counts a reply as sent once the draft is saved.
+- **Delivery with `send_replies: true`:** an approved reply is emailed to the customer with freescout-mcp's `send_reply`. See "Sending through freescout-mcp" below.
+- **Tools** match the `freescout` connector: `<name>_get_conversation`. With `ticket_actions: true` Athena can also propose `<name>_add_tag`, `<name>_set_status` (active or pending) and `<name>_close_conversation`. Each is L3: it waits as an action draft until a person approves it. `set_status` needs a freescout-mcp newer than the commit in `docker-compose.yml`; a tool the server doesn't have says so. To give Athena freescout-mcp's other tools (search, notes), also list the server under `mcp_servers` with a level per tool group.
+
+#### Sending through freescout-mcp
+
+Two switches must both be on, one on each side. Settings → Connections → FreeScout and *Test connection* say which mode is active.
+
+1. On freescout-mcp: `FREESCOUT_REPLY_ENABLED=1`, which is what makes it offer `send_reply`. Set
+   `FREESCOUT_REPLY_MAILBOXES=15,18` as well, so it can only reply in those mailboxes; empty means every mailbox the
+   agent sees. Restart it afterwards. If people connect their own FreeScout through the same server, run a second one
+   for this connector: Athena never offers them `send_reply`, but the shared server shouldn't have it.
+2. On the connector: `send_replies: true`. If the server doesn't offer `send_reply`, replies are saved as drafts, as before.
+
+What then holds:
+
+- **Approvals don't change.** Replies wait for a person exactly as before. What your levels already let Athena send on
+  its own (`auto_allowed_up_to`: the follow-ups with `followups_require_approval: false`, the off-hours holding reply)
+  now reaches the customer instead of becoming a draft, so check those settings first. Automatic acknowledgments are
+  only sent with `policy.auto_acknowledge: true`, except the fixed text `off_hours` sends when no holding reply passes
+  its check: that follows `off_hours.holding_reply`, as on every connector.
+- **A newer answer wins.** The conversation is read right before sending. If a teammate has answered, nothing is sent. If
+  FreeScout can't be read, nothing is sent either, and the draft waits for review again.
+- **A refusal is not a failure.** When freescout-mcp says it didn't send (signed out, mailbox not allowed, the same text
+  as the last reply), the draft goes back to review with the reason on the case.
+- **A send that can't be confirmed is never repeated.** On `POSSIBLY SENT:`, a lost connection or no answer within two
+  minutes, the Outbound becomes `unknown` and the team gets a `delivery_unknown` notice. Athena refuses to send that draft
+  again, and until a later message on the case is confirmed it sends nothing there without a person's approval; auto-send doesn't count as one. Look in
+  FreeScout: if the reply isn't there, answer from FreeScout or have Athena write a new draft.
+- **The assessment goes along.** After a sent reply, Athena adds an internal note with its summary, confidence and
+  evidence. If that fails, it is audited (`helpdesk.note_failed`) and the reply still counts as sent.
+- An `info_request` sets the conversation to pending. Other replies leave its status as it is.
 
 ### Each person's own FreeScout (people's FreeScout access)
 

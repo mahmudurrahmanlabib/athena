@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Automatic acknowledgments are off by default (issue #51)
+
+- **`policy.auto_acknowledge` now defaults to `false`.** A fresh install sends no customer anything a person hasn't read. **If you never set it and relied on the acknowledgment, add `auto_acknowledge: true` under `policy:`** (or tick *Acknowledge new cases* in setup). A value already in `athena.yaml`, or saved in the wizard or in Settings, is kept.
+- **What else follows it:** with `owner_sla`, the late acknowledgment and the "still working on it" reply go out only with it on; the warnings to the team are unchanged. With `off_hours`, the acknowledgment at intake needs it; the checked holding reply has its own switch (`off_hours.holding_reply`) and is unchanged.
+
+### FreeScout through freescout-mcp: every page is read (issue #52)
+
+- A folder with more than 50 conversations no longer hides the rest: the poll follows the pages, up to `max_pages` per folder (default 10, at least 4), stops early at a page with nothing new, and goes on from where it stopped when it runs out of pages. The first poll after the upgrade opens every active conversation once.
+- One conversation that can't be opened no longer fails the whole poll; it is tried again on the next one.
+
+### FreeScout: work only some people's tickets (issue #57)
+
+- **`assignees: [-1, 12]`** on a `freescout` or `freescout_mcp` connector (also on its page in Settings → Connections) brings in only conversations assigned to these FreeScout user ids, `-1` for unassigned. Without it nothing changes. A ticket that goes to someone else keeps its case, shows the new assignee and is then left alone until it returns.
+
+### FreeScout through freescout-mcp: approved replies can be sent (issue #55)
+
+- **`send_replies: true`** on a `freescout_mcp` connector (a switch in Settings → Connections, off by default) emails an approved reply with freescout-mcp's `send_reply` instead of saving a draft. The server must offer that tool: `FREESCOUT_REPLY_ENABLED=1`, and `FREESCOUT_REPLY_MAILBOXES` for the mailboxes it may reply in. Approvals are unchanged. Messages your levels already let out on their own (follow-ups without approval, holding replies) then reach the customer too; automatic acknowledgments only with `policy.auto_acknowledge: true`.
+- **Never twice.** A send freescout-mcp can't confirm (`POSSIBLY SENT:`, a lost connection) ends as `unknown`, the team is told, and that draft is never sent again. A refused send goes back to review.
+- **Athena's assessment as a note.** After a sent reply, its summary, confidence and evidence are added as an internal note. A failed note is audited and doesn't fail the reply.
+- **`ticket_actions: true`** (off by default) lets Athena propose tags, active or pending, and closing. Each waits for a person's approval (L3).
+
 ### What a Lead may change, decided in one place
 
 A Lead never gains an Admin's reach, and never makes a stored secret go to an address an Admin didn't save it at.
