@@ -17,6 +17,7 @@ async def test_resolution_requires_evidence(athena):
 
 
 async def test_two_followups_then_ready_to_close_and_a_person_closes(athena, channel):
+    athena.config.policy.auto_acknowledge = True
     case_id = (await athena.ingest(message_event())).case_id
     team_replied(athena, case_id)
     athena.supervisor.resolve(case_id, root_cause="disk full", resolution="cleaned", evidence=["backup #812 succeeded"], actor="t")
@@ -181,6 +182,7 @@ async def test_a_case_closed_without_a_reply_gets_no_followup_until_the_customer
 
 
 async def test_a_resolved_case_the_team_never_replied_on_gets_no_followup_even_after_an_acknowledgment(athena, channel):
+    athena.config.policy.auto_acknowledge = True
     case_id = (await athena.ingest(message_event())).case_id
     with athena.db.session() as s:
         assert s.get(Case, case_id).first_response_at is not None  # the acknowledgment set it (owner_sla off)
@@ -190,6 +192,7 @@ async def test_a_resolved_case_the_team_never_replied_on_gets_no_followup_even_a
 
 
 async def test_a_reply_athena_sent_counts_as_the_team_replying(athena, channel):
+    athena.config.policy.auto_acknowledge = True
     case_id = (await athena.ingest(message_event())).case_id
     d = athena.dispatcher.create_draft(kind="reply", body="Cleared the cache; try now.", case_id=case_id)
     await athena.dispatcher.approve(d.id, "agent", revision=d.revision, content_hash=d.content_hash)

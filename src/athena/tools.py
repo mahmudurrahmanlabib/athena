@@ -50,6 +50,13 @@ DRAFT_RUN_WRITES = frozenset({"draft_reply", "draft_resolution", "propose_no_rep
 DRAFT_RUN_READS = frozenset({"get_case", "list_cases", "search_cases", "search_knowledge", "get_incident", "list_incidents",
                              "list_pending_drafts", "get_product", "code_search", "read_file"})
 READ_KINDS = frozenset({"read", "search"})
+# The worked case's own tools: what /work may run on the right to work cases, without "chats with tools that change things".
+# Built-in, each needs a case_id, and each changes only that case or drafts for it. Named here, never judged by the input: a
+# customer's text can have the model add the case's id to any call. Left out on purpose: notify_team, flag_case and page_person
+# reach people, propose_knowledge the knowledge base, suggest_technical_level the customer's other cases, draft_issue and
+# draft_issue_comment the related cases they name.
+CASE_TOOLS = frozenset({"update_case", "add_note", "draft_reply", "draft_resolution", "resolve_case", "escalate_to_engineering",
+                        "link_dev_issue", "schedule_reminder", "propose_no_reply"})
 
 
 def draft_run_may(tool: Tool) -> bool:
@@ -111,7 +118,7 @@ class Toolbox:
         if ctx.origin in READ_ONLY_ORIGINS and tool.level > Level.READ:
             return ToolOutcome(f"{name} isn't available in a {ctx.origin} run, which only reads. Answer from what you have.", is_error=True)
         if (tool.level > Level.READ or tool.confirm) and ctx.origin not in UNSCOPED_ORIGINS:
-            refusal = _chat_refusal(self.athena, ctx, name, case=tool_input.get("case_id") or None)
+            refusal = _chat_refusal(self.athena, ctx, tool, tool_input)
             if refusal:  # a read-only person's chat only reads (round 8): nothing changes, no draft, no approval card
                 return ToolOutcome(refusal, is_error=True)
         summary = None
@@ -208,13 +215,14 @@ class Toolbox:
         return out.content[:300]
 
 
-def _chat_refusal(athena: Athena, ctx: ToolContext, name: str, *, case: Any) -> str | None:
+def _chat_refusal(athena: Athena, ctx: ToolContext, tool: Tool, tool_input: dict[str, Any]) -> str | None:
     """Why the person driving this chat (driver()) may not run a tool that changes something, or None: nobody known
     outside the operator's own editor or terminal (an unmapped Slack user, say), read-only people (Viewers by default),
     people whose role doesn't chat with tools that change things, and, for a tool on a case, people whose role doesn't
-    work cases (Settings → Roles & permissions). /work runs the case's own tools on the right to work cases; anything
-    else it does (an incident, the team channel, the knowledge base) still needs chat tools."""
-    p = driver(athena, ctx)
+    work cases (Settings → Roles & permissions). /work runs the case's own tools (CASE_TOOLS) on the right to work cases;
+    anything else it does (an incident, the team channel, the knowledge base, a connected server) still needs chat tools,
+    and so does a call that uses one of the case's own tools to reach past the case (_past_the_case)."""
+    name, p, case = tool.name, driver(athena, ctx), tool_input.get("case_id") or None
     if p is None:
         if ctx.origin in OPERATOR_ORIGINS:  # the operator's own tools with no `acp: true` reviewer: the gate decides
             return None
@@ -222,14 +230,58 @@ def _chat_refusal(athena: Athena, ctx: ToolContext, name: str, *, case: Any) -> 
     if read_only(p):
         return (f"{read_only_words(p)}, so {name} can't run for them. Answer from what you can read, and tell them "
                 f"{permissions.holders_words('change').replace(' and ', ' or ')} can make the change.")
-    own_case = bool(ctx.extra.get("work")) and case is not None and case == ctx.case_id
-    if permissions.lacks(p, "chat_tools") and not own_case:  # /work on its case is the right to work cases, below
-        return (f"{p.role.capitalize()}s don't make changes from chat here, so {name} can't run for them. Answer from what "
-                "you can read, and tell them to make the change in the Athena tab or ask an Admin.")
+    own_case = (bool(ctx.extra.get("work")) and tool.source == "athena" and name in CASE_TOOLS
+                and case is not None and case == ctx.case_id)
+    if permissions.lacks(p, "chat_tools"):  # /work on its case is the right to work cases, below
+        if not own_case:
+            return (f"{p.role.capitalize()}s don't make changes from chat here, so {name} can't run for them. Answer from what "
+                    "you can read, and tell them to make the change in the Athena tab or ask an Admin.")
+        past = _past_the_case(athena, ctx, name, tool_input)
+        if past:
+            return (f"{past} needs chat tools, which {p.role.capitalize()}s don't have here. Do it without that, or tell them "
+                    "to ask an Admin.")
     if case and permissions.lacks(p, "work_cases"):
         return (f"{p.role.capitalize()}s don't work cases here, so {name} can't run for them. Answer from what you can "
                 f"read, and tell them {permissions.holders_words('work_cases').replace(' and ', ' or ')} can do it.")
     return None
+
+
+def _past_the_case(athena: Athena, ctx: ToolContext, name: str, i: dict[str, Any]) -> str | None:
+    """What a call to one of the case's own tools (CASE_TOOLS) would do beyond the case, in words that start a sentence, or
+    None. The input only ever takes the right away here: it never grants one."""
+    if name in ("schedule_reminder", "link_dev_issue"):  # due at once, its text is a message to the team at the next tick
+        hours = i.get("hours") if name == "schedule_reminder" else i.get("next_update_hours") or None
+        if hours is not None and not hours >= 1:  # `not >=`, so that NaN is refused too
+            return "A reminder or an update due in less than an hour"
+        return None
+    if name not in ("update_case", "escalate_to_engineering"):
+        return None
+    case = _case_row(athena, str(i["case_id"]))
+    if case is None:
+        return None  # the tool says so itself
+    if name == "update_case":  # a case that leaves its product leaves that product's approval levels behind
+        if i.get("product") is None or i["product"] == case.product:
+            return None
+        product = athena.products.resolve(i["product"])
+        product_id = product.id if product else None
+        if case.product_id:
+            return None if product_id == case.product_id else "Moving the case to another product"
+        if product_id is None or tool_scope(athena, ctx).allows(product_id):
+            return None
+        return "Moving the case to a product they don't work on"
+    # Compared in lower case, as GitHub does. A connector may have no repo set: the tool says so, this must not raise.
+    trackers = {c.name: str(c.setting("repo") or "").lower() for c in athena.connectors.all() if c.type == "github"}
+    named = sorted(_product_repos(athena, case.product_id)) if case.product_id else []
+    own = {r.lower() for r in named}
+    first = next(iter(trackers), None)  # where the tool files when no connector is named
+    chosen = i.get("connector") or first
+    files_in = trackers.get(chosen, "") if chosen else ""
+    target = str(i.get("repo") or files_in).lower()
+    if (chosen == first or files_in in own) and (target in own or target == files_in):
+        # The first connector's repo is everyone's, unless it is another product's and this case's product has its own.
+        if target in own or not own or target not in {r.lower() for r in _product_repos(athena)}:
+            return None
+    return f"Filing anywhere but {' or '.join(named)}" if named else "Filing in a repo that isn't the case's"
 
 
 def _validate(sch: dict[str, Any], data: Any) -> str | None:
@@ -346,12 +398,18 @@ def is_web_link(url: Any) -> bool:
 
 def _known_repos(athena: Athena, connector: str) -> set[str]:
     """The repos an escalation may go to: the GitHub connector's own and the products' github_repo sources."""
+    return {c.repo for c in athena.connectors.all() if c.type == "github" and c.name == connector} | _product_repos(athena)
+
+
+def _product_repos(athena: Athena, product_id: str | None = None) -> set[str]:
+    """The github_repo sources of one product, or of every product."""
     from .db_sources import ProductSource
     from .issues import _repo_from_url
-    repos = {c.repo for c in athena.connectors.all() if c.type == "github" and c.name == connector}
+    query = select(ProductSource.url).where(ProductSource.kind == "github_repo")
+    if product_id:
+        query = query.where(ProductSource.product_id == product_id)
     with athena.db.session() as s:
-        urls = s.scalars(select(ProductSource.url).where(ProductSource.kind == "github_repo")).all()
-    return repos | {r for r in (_repo_from_url(u) for u in urls if u) if r}
+        return {r for r in (_repo_from_url(u) for u in s.scalars(query) if u) if r}
 
 
 def _case_row(athena: Athena, case_id: str) -> Case | None:

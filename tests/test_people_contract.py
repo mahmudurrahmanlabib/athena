@@ -13,6 +13,7 @@ from athena import access as access_mod
 from athena.accounts import AccountError, principal_of
 from athena.db import Case
 from athena.db_accounts import User
+from athena.identity import CLI
 from athena.products import auto_send_mode
 from athena.profile import (
     Profile,
@@ -51,7 +52,7 @@ def _case(a: Athena, case_id: str) -> Case:
 
 
 def _person(a: Athena, email: str, role: str = "engineer"):
-    user, temp = a.accounts.create(email=email, role=role, by="test")
+    user, temp = a.accounts.create(email=email, role=role, by=CLI)
     a.accounts.change_password(user.id, temp, PW)
     return user
 
@@ -131,14 +132,14 @@ def test_auto_send_is_the_lesser_of_project_and_person():
 
 
 def test_temporary_password_expires_unused(athena):
-    user, temp = athena.accounts.create(email="new@example.com", role="engineer", by="ada")
+    user, temp = athena.accounts.create(email="new@example.com", role="engineer", by=CLI)
     assert athena.accounts.temp_password_age(athena.accounts.get(user.id)) < timedelta(minutes=1)
     with athena.db.session() as s:
         s.get(User, user.id).temp_password_at = datetime.utcnow() - timedelta(hours=73)
     result = athena.accounts.login("new@example.com", temp)
     assert not result.ok and result.reason == "temp_expired"
     # the Admin makes a new one: it works, and choosing a real password clears the clock
-    temp2 = athena.accounts.reset_password(user.id, by="ada")
+    temp2 = athena.accounts.reset_password(user.id, by=CLI)
     assert athena.accounts.login("new@example.com", temp2).ok
     athena.accounts.change_password(user.id, temp2, PW)
     u = athena.accounts.get(user.id)
@@ -147,8 +148,8 @@ def test_temporary_password_expires_unused(athena):
 
 
 def test_temp_password_hours_setting(athena):
-    user, temp = athena.accounts.create(email="new@example.com", role="viewer", by="ada")
-    athena.accounts.update_settings({"temp_password_hours": 1}, by="ada")
+    user, temp = athena.accounts.create(email="new@example.com", role="viewer", by=CLI)
+    athena.accounts.update_settings({"temp_password_hours": 1}, by=CLI)
     with athena.db.session() as s:
         s.get(User, user.id).temp_password_at = datetime.utcnow() - timedelta(hours=2)
     assert athena.accounts.login("new@example.com", temp).reason == "temp_expired"
@@ -165,7 +166,7 @@ def test_direct_projects_and_inboxes_narrow_scope(athena):
     principal = principal_of(athena.accounts.get(sam.id))
     assert not scope_for(principal).allows_case(_case(athena, klasio))
 
-    athena.access.set_user_projects(sam.id, [products["klasio"]], by="ada")
+    athena.access.set_user_projects(sam.id, [products["klasio"]], by=CLI)
     assert athena.access.user_projects(sam.id) == [products["klasio"]]
     scope = scope_for(principal)
     assert scope.allows_case(_case(athena, klasio)) and not scope.allows_case(_case(athena, dokan))
@@ -173,15 +174,15 @@ def test_direct_projects_and_inboxes_narrow_scope(athena):
 
     # narrowed to an inbox the case didn't come through: hidden; the right inbox: shown
     connector = _case(athena, klasio).connector
-    athena.access.set_user_inboxes(sam.id, ["some-other-inbox"], by="ada")
+    athena.access.set_user_inboxes(sam.id, ["some-other-inbox"], by=CLI)
     assert not scope_for(principal).allows_case(_case(athena, klasio))
-    athena.access.set_user_inboxes(sam.id, [connector], by="ada")
+    athena.access.set_user_inboxes(sam.id, [connector], by=CLI)
     assert scope_for(principal).allows_case(_case(athena, klasio))
-    athena.access.set_user_inboxes(sam.id, [], by="ada")
+    athena.access.set_user_inboxes(sam.id, [], by=CLI)
     assert athena.access.user_inboxes(sam.id) == []
 
     with pytest.raises(AccountError):
-        athena.access.set_user_projects(sam.id, ["prd_nope"], by="ada")
+        athena.access.set_user_projects(sam.id, ["prd_nope"], by=CLI)
     assert access_mod.project_members(athena.db, products["klasio"]) == [sam.id]
 
 
@@ -194,6 +195,6 @@ def test_projects_for_without_team_scope(tmp_path, monkeypatch):
     p = principal_of(a.accounts.get(sam.id))
     assert {x.slug for x in access_mod.projects_for(a.db, p, team_scope=False)} == {"klasio", "dokan"}
     klasio = next(x.id for x in a.products.all() if x.slug == "klasio")
-    access_mod.set_user_projects(a.db, sam.id, [klasio], by="ada")
+    access_mod.set_user_projects(a.db, sam.id, [klasio], by=CLI)
     assert [x.slug for x in access_mod.projects_for(a.db, p, team_scope=False)] == ["klasio"]
 

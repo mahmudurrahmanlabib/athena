@@ -172,7 +172,10 @@ def install(app: FastAPI, athena: Athena, *, require: Callable[..., Principal], 
     @app.post(f"{TEAM}/people/remove", include_in_schema=False)
     async def team_remove(request: Request, p: Principal = Depends(manager)) -> Response:
         await form_of(request, p)
-        fsp.clear_server(athena, by=p.id)
+        try:
+            fsp.clear_server(athena, by=p.id)
+        except fsp.ConnectError as e:
+            return team_back(error=str(e))
         return team_back(done="people-removed")
 
     # ----- Admins: check one person, or everyone ---------------------------------------------------------------------

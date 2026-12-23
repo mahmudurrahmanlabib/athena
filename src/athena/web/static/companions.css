@@ -184,3 +184,17 @@ html[data-theme="light"] .cb-hero .brand-tile { box-shadow: 0 12px 28px -16px rg
 .cb-stack textarea, .cb-stack select { flex: 1 1 240px; }
 .cb-stack .frow-hint { flex-basis: 100%; }
 @media (max-width: 640px) { .cb-sites form { grid-template-columns: minmax(0, 1fr); } .cb-sites label { padding-top: 0; } }
+/* ----- Settings → Storage and Backups: the bucket's fields only while a bucket is picked, the keys only while keys are ----- */
+.st-form fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.st-form:has(input[name="backend"][value="local"]:checked) .st-bucket { display: none; }
+.st-form:has(input[name="identity"][value="server"]:checked) .st-keys { display: none; }
+.st-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+.st-form:has(input[name="every"][value="off"]:checked) .bk-when, .st-form:has(input[name="every"][value="hourly"]:checked) .bk-hour,
+.st-form:not(:has(input[name="every"][value="weekly"]:checked)) .bk-day, .st-form:not(:has(input[name="every"][value="hourly"]:checked)) .bk-minute { display: none; }
+.bk-now { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; }
+.bk-now > div { flex: 1 1 260px; min-width: 0; }
+.bk-now h2 { margin: 0; font-size: 18px; }
+.bk-now p { margin: 4px 0 0; color: var(--tx-2); font-size: 14px; }
+.bk-list .row { flex-wrap: wrap; }
+.bk-list .row-main { flex: 1 1 220px; }
+.bk-list .row-meta { white-space: normal; overflow-wrap: anywhere; }

@@ -145,7 +145,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             mode = form.get("mode", "off")
             try:
                 services.save(name, by=p.id, mode=mode, url=form.get("url") if mode == "existing" else None, values=values,
-                              clear=[k[6:] for k in form if k.startswith("clear_")])
+                              clear=[k[6:] for k in form if k.startswith("clear_")], admin=p.role == "admin")
             except (AccountError, SecretBoxError) as e:
                 return go(back, error=str(e))
             nxt = form.get("next", "")
@@ -314,7 +314,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             if not isinstance(values, dict):
                 raise HTTPException(422, "settings must be an object")
             try:
-                return services.save(service_name(name), by=p.id, mode=str(payload.get("mode", "off")), url=payload.get("url"), values=values)
+                return services.save(service_name(name), by=p.id, mode=str(payload.get("mode", "off")), url=payload.get("url"),
+                                     values=values, admin=p.role == "admin")
             except (AccountError, SecretBoxError) as e:
                 raise HTTPException(404 if str(e).startswith("unknown service") else 422, str(e)) from None
 

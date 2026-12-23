@@ -18,7 +18,7 @@ Who may do what
 Routes: GET /knowledge · POST /knowledge/entries · /knowledge/upload · /knowledge/sources ·
 /knowledge/sources/{id}/{sync|approve|export|settings} · /knowledge/{id}/edit · /knowledge/{id}/status/{verified|rejected|deprecated} ·
 /knowledge/changes/{id}/{apply|reject} · /knowledge/{id}/product (Admins) · /ui/knowledge/{id}/{verb} (the older form, kept) ·
-GET /api/knowledge/{id}/versions.
+GET /api/knowledge/{id}/versions · GET /knowledge/{id}/original (the uploaded file, for whoever may read the entry).
 """
 
 from __future__ import annotations
@@ -43,7 +43,8 @@ from ..knowledge_repo import KnowledgeRepo, clean_folder
 from ..policy import Level
 from ..scope import scope_for
 from ..sources import SourceError, hidden_upload
-from . import ui
+from ..storage import StorageError, attachment
+from . import forms, ui
 
 if TYPE_CHECKING:
     from ..runtime import Athena
@@ -196,7 +197,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     @app.get("/knowledge", response_class=HTMLResponse)
     async def knowledge_page(request: Request, q: str = "", tab: str = "all", panel: str = "", edit: str = "",
-                             p: Principal = Depends(require)) -> HTMLResponse:
+                             entry: str = "", p: Principal = Depends(require)) -> HTMLResponse:
         principal = athena.identity.get(p.id) or p
         scope = scope_for(principal)
         products = {x.id: x for x in visible_products(p)}
@@ -204,6 +205,9 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         current = ui.current_project_id(request)
         if current not in products:  # "all products" (or one they lost): the only one they have, else they pick
             current = next(iter(products)) if len(products) == 1 else ""
+        one = visible_entry(p, entry) if entry else None  # a search result: this entry alone, in its own product
+        if one is not None:
+            q, tab, current = "", "all" if one.product_id else UNASSIGNED[0], one.product_id or current
         cur = products.get(current)
         with athena.db.session() as s:
             n_unassigned = s.scalar(select(func.count(Knowledge.id)).where(
@@ -228,6 +232,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 select(Knowledge.status, Knowledge.visibility, func.count())).where(Knowledge.status.in_(LIVE))
                 .group_by(Knowledge.status, Knowledge.visibility))}
             stmt = listed(select(Knowledge)).where(Knowledge.status.in_(LIVE))
+            if one is not None:
+                stmt = stmt.where(Knowledge.id == one.id)
             if tab == "verified":
                 stmt = stmt.where(Knowledge.status == "verified")
             elif tab == "proposed":
@@ -288,7 +294,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             return back(tab=t if t != "all" else None, q=(q.strip() or None) if keep_q else None, panel=panel_, edit=edit_) + \
                 (f"#{anchor}" if anchor else "")
 
-        return page(request, "knowledge.html", p, kb_url=kb_url, q=q, tab=tab, panel=panel if panel in ("write", "upload", "source") else "",
+        return page(request, "knowledge.html", p, kb_url=kb_url, one=one is not None, q=q, tab=tab, panel=panel if panel in ("write", "upload", "source") else "",
                     edit=edit, rows=rows, tabs=tabs, counts={"all": n_ver + n_open, "verified": n_ver, "proposed": n_open_all,
                                                              "internal": n_int, "sources": len(source_rows),
                                                              "unassigned": n_unassigned or 0},
@@ -298,7 +304,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                     mcp_servers=[m.name for m in athena.config.mcp_servers], drafts=drafts, name_of=name_of,
                     hybrid={"flag": athena.config.feature("hybrid_search"), "on": athena.hybrid.enabled},
                     products_on=athena.config.feature("product_onboarding"), leads=lead_names(), page_size=PAGE_SIZE,
-                    repo_store={"on": athena.config.feature(REPO_FEATURE), "admin": principal.role == "admin"})
+                    repo_store={"on": athena.config.feature(REPO_FEATURE), "admin": principal.role == "admin"},
+                    originals=athena.storage.with_original([r["e"].id for r in rows]))
 
     def lead_names() -> list[str]:
         people = athena.identity.all()
@@ -416,6 +423,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             product = form_product(p, str(form.get("product_id") or ""))
             made = []
             for f in files:
+                forms.still_allowed(request)  # reading the file before this one can take minutes
                 if not is_lead(p) and _upload_exists(athena, product.id, f.filename or ""):
                     raise ValueError(f"{f.filename} is already there. A lead can replace it; or upload it under a new name.")
                 entry = await athena.sources.import_upload(product.id, f.filename or "upload.md", await f.read(), visibility=visibility, actor=p.id)
@@ -623,6 +631,20 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         msg = (f"Applied the change to “{entry.title}”: version {store.version_of(entry.id)}, credited to {name_of(change.changed_by)}."
                if verb == "apply" else "Rejected the proposed change. The current version stays.")
         return RedirectResponse(back(done=msg) + f"#e-{entry.id}", status_code=303)
+
+    @app.get("/knowledge/{entry_id}/original", tags=["knowledge"])
+    async def original(entry_id: str, p: Principal = Depends(require)) -> Response:
+        """The file an entry was uploaded from. Asked for by entry, never by storage key, so the entry's own check
+        decides; Athena reads the file itself, so a bucket's address or link never reaches the browser."""
+        visible_entry(p, entry_id)
+        kept = athena.storage.original(entry_id)
+        if kept is None:
+            raise HTTPException(404, "this entry has no original file")
+        try:
+            data = await asyncio.to_thread(athena.storage.read, kept)
+        except StorageError as e:
+            raise HTTPException(502, f"The original can't be read: {e}") from e
+        return Response(data, media_type=kept.content_type, headers=attachment(kept.filename))
 
     @app.get("/api/knowledge/{entry_id}/versions", tags=["knowledge"])
     async def api_versions(entry_id: str, p: Principal = Depends(require)) -> list[dict[str, Any]]:

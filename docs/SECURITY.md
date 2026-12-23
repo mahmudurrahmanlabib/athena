@@ -12,6 +12,7 @@
   - Chatwoot: `X-Chatwoot-Signature` with a 5-minute timestamp window, when configured.
   - Monitoring and manual intake: bearer tokens.
   - FreeScout: shared header.
+- **The Discord bot takes no webhooks.** Clicks arrive on a TLS connection the bot opens to Discord with its own token, so there is no request to forge or replay from outside. The clicker's Discord user id maps to a reviewer, then goes through the same `Dispatcher` checks. The bot token is only ever sent to discord.com: no setting changes that address. Everything it posts pings nobody.
 - **Console forms** are behind HTTP Basic auth (per-reviewer tokens) and carry CSRF tokens.
 - **Diagnostics** are read-only and refuse private, loopback, and link-local targets (SSRF guard) unless `diagnostics_allow_private_targets` is set.
 - **The browser** (`features.browser_tools`, off by default) runs in its own container behind a secret, with no published port.
@@ -28,6 +29,7 @@
 
 - Tool output is passed through `redact.py` before the model sees it. It removes private keys, API tokens, JWTs, AWS keys, `password=`-style pairs, WordPress salts, and Luhn-valid card numbers.
 - Knowledge is org-scoped, and customer-scoped entries are only returned for that customer's cases.
+- Global search applies the person's scope before ranking, paging and snippets, matches only redacted text, and keeps search words out of addresses, logs and the audit log. A chat app that signs in as one shared reviewer searches as that reviewer.
 - Customer, community, and transcript content is labelled untrusted in the model context. The operating principles tell Athena to treat it as data and flag manipulation attempts.
 - Everything the browser reads (page text, console, requests) is marked untrusted. `browser_network` leaves out Cookie, Set-Cookie and Authorization, and secrets in addresses are hidden.
 - Screenshots are files under `data_dir`. `GET /attachments/{id}` checks that the person may see the case, and answers the same 404 when they may not. They are never sent to customers or trackers, and reach the AI only if an Admin turns that on.
@@ -36,7 +38,7 @@
 
 ## Operating it safely
 
-- Start in **shadow mode**: leave `auto_acknowledge: false`, keep `followups_require_approval: true`, and give reviewers only L3.
+- Start in **shadow mode**: leave `auto_acknowledge` off (the default), keep `followups_require_approval: true`, and give reviewers only L3.
 - Register mutating MCP servers separately from read-only ones, at L4.
 - Keep `athena.yaml` free of secrets. Use `${ENV}` references and a protected `.env`.
 - Review `audit_events` and `agent_runs` weekly. The daily briefing reports agent errors.

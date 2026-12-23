@@ -405,6 +405,7 @@ async def test_without_a_model_onboarding_still_syncs_and_proposes(tmp_path):
 
 async def test_an_applied_acknowledgment_template_is_used_for_that_product(tmp_path):
     athena = klasio(tmp_path)
+    athena.config.policy.auto_acknowledge = True
     channel = athena.connectors.get("desk")
     p = product(athena)
     settings, _ = athena.onboarding.proposed_settings(p, {"acknowledgment_template": "Hi {customer_name}, {product_name} support has {case_id}."})

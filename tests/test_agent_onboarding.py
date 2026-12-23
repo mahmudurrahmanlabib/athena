@@ -17,6 +17,7 @@ from athena.agent_setup import OperatorLink, briefing_at, next_step, step_state,
 from athena.config import ConnectorConfig
 from athena.db import AuditEvent, TeamMember, now
 from athena.db_mcp import OAuthClient, OAuthToken
+from athena.identity import CLI
 from athena.profile import Profile, get_profile, mark_onboarding, update_profile
 from athena.runtime import Athena
 from athena.team import on_shift, shift_minutes
@@ -90,7 +91,7 @@ def build(tmp_path: Any, monkeypatch: Any, *, crisp: bool = True, slack: bool = 
     for c in athena.connectors.all():
         if c.type in ("crisp", "slack"):
             c._http = httpx.AsyncClient(transport=httpx.MockTransport(fake))
-    ada, temp = athena.accounts.create(email="ada@example.com", role="admin", name="Ada Lovelace", by="test")
+    ada, temp = athena.accounts.create(email="ada@example.com", role="admin", name="Ada Lovelace", by=CLI)
     athena.accounts.change_password(ada.id, temp, PW)
     return athena, fake
 
@@ -134,7 +135,7 @@ def world(tmp_path, monkeypatch):
 def test_after_the_first_password_an_agent_goes_to_their_setup_and_an_admin_does_not(tmp_path, monkeypatch):
     athena, _ = build(tmp_path, monkeypatch)
     _, temp = new_agent(athena)
-    boss, boss_temp = athena.accounts.create(email="bea@example.com", role="admin", name="Bea", by="ada")
+    boss, boss_temp = athena.accounts.create(email="bea@example.com", role="admin", name="Bea", by=CLI)
     with TestClient(create_app(athena, run_loop=False)) as client:
         assert first_password(client, "sam@example.com", temp) == "/welcome"
         assert client.get("/welcome", follow_redirects=False).headers["location"] == "/welcome/crisp"

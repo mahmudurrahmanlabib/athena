@@ -30,6 +30,8 @@
 {%- elif done.endswith('-problem') %}{{ ui.callout("Saved, but the test didn’t work. The card below says what went wrong.", 'warn', role='status') }}
 {%- elif done.endswith('-tested') %}{{ ui.callout("Test passed: it answered with your account.", 'ok', role='status') }}
 {%- elif done.endswith('-removed') %}{{ ui.callout("Disconnected. Athena deleted your sign-in for it.", 'ok', role='status') }}
+{%- elif done.endswith('-hidden') %}{{ ui.callout("Hidden from your lists and menus. Nothing was disconnected. Find it under Hidden, below your AI.", 'ok', role='status') }}
+{%- elif done.endswith('-shown') %}{{ ui.callout("Shown in your lists and menus again.", 'ok', role='status') }}
 {%- elif done == 'use' %}{{ ui.callout("Saved. New chats use your choice.", 'ok', role='status') }}
 {%- elif done == 'background' %}{{ ui.callout("Saved. Athena uses it for your waiting tickets from its next round.", 'ok', role='status') }}{% endif %}
 

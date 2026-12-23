@@ -11,6 +11,7 @@ when it ran. All of it is read-only: nothing reaches customers or channels.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -279,7 +280,9 @@ def report(athena: Athena, collected: dict[str, Any]) -> dict[str, Any]:
         ready = dialect == "postgresql"
         _row(g, "Search by meaning", "Full text plus pgvector similarity", "Ready" if ready else "Needs PostgreSQL",
              "ok" if ready else "warn")
-    _row(g, "Backups", "Yours to run: the database and athena.yaml", "Reminder", "warn")
+    _backups_row(g, athena, at)
+
+    _storage_row(g, athena, at)
 
     # secrets
     g = groups["secrets"]
@@ -337,6 +340,40 @@ def report(athena: Athena, collected: dict[str, Any]) -> dict[str, Any]:
                         "attention": sum(1 for g in groups.values() if g["status"] != "ok")}}
 
 
+def _backups_row(g: dict[str, Any], athena: Athena, at: Any) -> None:
+    """Whether backups run, and when the last good one was. The reason of a failure is on the Admins' page."""
+    now_in = athena.backups.state()
+    good = now_in["last_good"]
+    when = good.started_at if good else now_in["command_line_copy"]
+    meta = f"Last good one {ago(when, at)}" if when else "None yet"
+    _row(g, "Backups", meta + (f" · {now_in['schedule'].lower()}" if now_in["schedule"] != "Off" else ""), now_in["word"], now_in["level"],
+         href="/settings/backups", href_label="Open")
+    if now_in["level"] == "bad":
+        _check(g, "bad", f"backups: {now_in['word'][:1].lower()}{now_in['word'][1:]}", "/settings/backups", "Open Backups")
+    elif now_in["level"] == "warn":
+        _check(g, "warn", "no backup is scheduled", "/settings/backups", "Set up backups")
+    else:
+        _check(g, "ok", "backups run")
+
+
+def _storage_row(g: dict[str, Any], athena: Athena, at: Any) -> None:
+    """Where uploaded files are kept and whether it answers. No bucket name or address: Leads and Viewers read Health."""
+    from .storage import BACKENDS
+
+    now_in = athena.storage.public()
+    last = athena.storage.last_check()
+    if last and last["backend"] != now_in["backend"]:
+        last = None
+    good = not now_in["problem"] and (last["ok"] if last else True)
+    when = f"checked {ago_iso(last['at'], at)}" if last else ""
+    _row(g, "File storage", "Original uploads" + (f" · {when}" if when else ""),
+         BACKENDS[now_in["backend"]] + ("" if good else " · not reachable"), "ok" if good else "bad", href="/settings/storage", href_label="Open")
+    if not good:
+        _check(g, "bad", "file storage doesn't work: uploads are refused until it does", "/settings/storage", "Open Storage")
+    elif last or now_in["backend"] == "local":
+        _check(g, "ok", "file storage answers")
+
+
 def _word(g: dict[str, Any]) -> str:
     key, status = g["key"], g["status"]
     if key == "model":
@@ -390,6 +427,8 @@ async def run_all(athena: Athena, *, by: str) -> dict[str, Any]:
         await health.test_connector(athena, c.name)
         count += 1
     await health.check_webhooks(athena)
+    count += 1
+    await asyncio.to_thread(athena.storage.check)
     count += 1
     services = getattr(athena, "services", None)
     if services is not None:

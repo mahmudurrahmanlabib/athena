@@ -40,9 +40,23 @@ export function ownModelFor(ai, saved) {
   if (isOwnAi(saved) && connected.includes(saved)) return saved;
   if (ai.use && isOwnAi(`personal:${ai.use}`)) return `personal:${ai.use}`;
   if (connected.length) return connected[0];
-  const allowed = (Array.isArray(ai.allowed) ? ai.allowed : []).map((p) => `personal:${p}`).filter(isOwnAi);
+  const allowed = offered(ai).map((p) => `personal:${p}`).filter(isOwnAi);
   return allowed[0] || OWN_AI[0];
 }
+
+// The AI Athena offers this person: allowed and not hidden (`listed`; an older Athena only says `allowed`).
+export function offered(ai) {
+  const listed = Array.isArray(ai?.listed) && ai.listed.length ? ai.listed : ai?.allowed;
+  return Array.isArray(listed) ? listed : [];
+}
+
+// Nothing connected, and something to connect: AI that is hidden never counts as "not set up".
+export const needsAi = (ai) => !!ai && Array.isArray(ai.connected) && ai.connected.length === 0
+  && (Array.isArray(ai.listed) ? ai.listed : ai.allowed || []).length > 0;
+
+// Left out of the model menu: hidden by the person or by an Admin, and not the one this chat uses.
+export const ownAiHidden = (value, ai, current) => isOwnAi(value) && value !== current
+  && (Array.isArray(ai?.connections) ? ai.connections : []).some((c) => c.hidden && c.provider === providerOf(value));
 
 const STATE_WORDS = { none: 'Not connected', pending: 'Waiting for you to sign in', problem: 'Has a problem', off: 'Turned off by an Admin' };
 

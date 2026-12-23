@@ -222,7 +222,7 @@ def test_athena_does_not_need_playwright() -> None:
 
 
 async def test_nothing_is_sent_while_the_browser_is_off(athena: Athena, service: Service) -> None:
-    athena.services.save("browser", by="cto", mode="off")
+    athena.services.save("browser", by="cto", mode="off", admin=True)
     out = await ask(athena, "browser_navigate", run_ctx(), url="https://shop.example.com")
     assert out.is_error and "Settings → Services → Browser" in out.content and not service.calls
 

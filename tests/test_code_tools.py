@@ -22,6 +22,7 @@ from athena.brain import RunResult
 from athena.config import CodeCheckout, CodeConfig, McpServerConfig, run_origins
 from athena.config_layer import ConfigError, ConfigLayer
 from athena.connectors.mcp import McpConnection
+from athena.identity import CLI
 from athena.mcp_store import McpStore, McpStoreError
 from athena.policy import Level
 from athena.providers.cli import ClaudeCodeProvider
@@ -70,7 +71,7 @@ def build(tmp_path: Path, monkeypatch: Any, *, on: bool = True, accounts: bool =
     if accounts:
         athena.accounts.hasher = FAST  # type: ignore[union-attr]
         for email, role in (("ada@example.com", "admin"), ("sam@example.com", "engineer")):
-            user, temp = athena.accounts.create(email=email, role=role, name=email.split("@")[0], by="test")  # type: ignore[union-attr]
+            user, temp = athena.accounts.create(email=email, role=role, name=email.split("@")[0], by=CLI)  # type: ignore[union-attr]
             athena.accounts.change_password(user.id, temp, PW)  # type: ignore[union-attr]
     return athena
 
@@ -324,7 +325,7 @@ async def test_a_person_cannot_read_a_product_outside_their_scope(tmp_path, monk
     ada = athena.identity.get(athena.accounts.by_email("ada@example.com").id)  # type: ignore[union-attr]
     sam = athena.accounts.by_email("sam@example.com").id  # type: ignore[union-attr]
     athena.permissions.save({"engineer": {"perms": {"see_all": False}}}, actor=ada)
-    access.set_user_projects(athena.db, sam, [pid(athena, "FlyWP")], by="test")
+    access.set_user_projects(athena.db, sam, [pid(athena, "FlyWP")], by=CLI)
     permissions.invalidate()
     ctx = ToolContext(origin="draft", operator=sam)
     assert not (await call(athena, "read_file", {"path": "src/Billing.php", "product": "FlyWP"}, ctx)).is_error
@@ -360,7 +361,7 @@ def test_the_console_cannot_set_or_show_checkouts(tmp_path, monkeypatch):
     athena = build(tmp_path, monkeypatch)
     layer = ConfigLayer(athena.config)
     with pytest.raises(ConfigError, match="athena.yaml"):
-        layer.write({"code": {"checkouts": [{"product": "FlyWP", "path": "/"}]}}, by="lead")
+        layer.write({"code": {"checkouts": [{"product": "FlyWP", "path": "/"}]}}, by=CLI)
     assert not layer.override_file.exists()
     assert "code" not in [f.path for s in config_layer.sections() for f in s["fields"]]
 

@@ -18,6 +18,7 @@ from athena import morning as mornings
 from athena.access import set_user_projects
 from athena.db import Case, Draft, Incident, Product, QuestLog, now
 from athena.db_autosend import AutoSend
+from athena.identity import CLI
 from athena.profile import Hours, Profile, get_profile, update_profile
 from athena.runtime import Athena
 from athena.web.app import create_app
@@ -43,7 +44,7 @@ def build(tmp_path: Any, **features: bool) -> Athena:
                                        ("sam@example.com", "engineer", "Sam Rivera", "Klasio"),
                                        ("kim@example.com", "engineer", "Kim Lee", "Dokan"),
                                        ("lou@example.com", "lead", "Lou Reed", "Dokan")):
-        user, temp = athena.accounts.create(email=email, role=role, name=name, by="test")
+        user, temp = athena.accounts.create(email=email, role=role, name=name, by=CLI)
         athena.accounts.change_password(user.id, temp, PW)
         if project:
             set_user_projects(athena.db, user.id, [pid(athena, project)], by="ada")

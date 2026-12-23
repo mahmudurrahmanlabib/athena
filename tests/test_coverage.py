@@ -21,6 +21,7 @@ from athena.access import set_user_projects
 from athena.commands import run_command
 from athena.connectors.chat_bot import SLASH_COMMANDS, Collector
 from athena.db import AuditEvent
+from athena.identity import CLI
 from athena.overview import overview
 from athena.product_readiness import check_product
 from athena.profile import update_profile
@@ -51,7 +52,7 @@ def build(tmp_path, monkeypatch, *, on: bool = True, products=("FlyWP", "Klasio"
     athena.accounts.hasher = FAST  # type: ignore[union-attr]
     ids = {}
     for name, (zone, schedule, slug) in PEOPLE.items():
-        user, _ = athena.accounts.create(email=f"{name}@example.com", role="engineer", name=name.title(), by="test")
+        user, _ = athena.accounts.create(email=f"{name}@example.com", role="engineer", name=name.title(), by=CLI)
         update_profile(athena.db, user.id, by="test", schedule=schedule, hours_enabled=True, timezone=zone)
         product = athena.products.resolve(slug)
         if product is not None:
@@ -129,7 +130,7 @@ def test_a_day_off_or_leave_is_a_day_left_out_of_the_hours(tmp_path, monkeypatch
 
 def test_an_overnight_shift_covers_past_midnight(tmp_path, monkeypatch):
     athena, ids = build(tmp_path, monkeypatch)
-    night, _ = athena.accounts.create(email="nina@example.com", role="engineer", name="Nina", by="test")
+    night, _ = athena.accounts.create(email="nina@example.com", role="engineer", name="Nina", by=CLI)
     update_profile(athena.db, night.id, by="test", schedule=days("mon", "22:00", "06:00"), hours_enabled=True, timezone="UTC")
     athena.config.off_hours.cover = {"klasio": [night.id]}  # cover names who covers a product, over its assignments
     assert [p.id for p in coverage.covering(athena, "klasio")] == [night.id]
@@ -150,7 +151,7 @@ def test_who_covers_a_product_assignments_its_lead_then_everyone(tmp_path, monke
 
         s.get(Product, athena.products.resolve("dokan").id).settings = {"lead": ids["sam"]}
     assert [p.id for p in coverage.covering(athena, "dokan")] == [ids["sam"]]
-    athena.accounts.update(ids["ana"], by="test", disabled=True)  # a disabled account covers nothing
+    athena.accounts.update(ids["ana"], by=CLI, disabled=True)  # a disabled account covers nothing
     assert [p.id for p in coverage.covering(athena, "flywp")] == [ids["imon"]]
 
 

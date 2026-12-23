@@ -32,7 +32,7 @@ from .accounts import ROLE_MAX_LEVEL, AccountError, Accounts, NotAllowed, effect
 from .db import Database, Product
 from .db_access import ProductLevel, Team, TeamProduct, TeamUser
 from .db_accounts import InboxMember, ProjectMember
-from .identity import normalize_role, sees_all
+from .identity import Operator, normalize_role, sees_all
 from .scope import Scope
 
 if TYPE_CHECKING:
@@ -69,6 +69,7 @@ class Access:
             return s.get(Team, ref) or s.scalars(select(Team).where(Team.slug == _slug(ref))).first()
 
     def create_team(self, name: str, *, by: str) -> Team:
+        self._acting(by)
         slug = _slug(name)
         if not slug:
             raise AccountError("give the team a name")
@@ -82,6 +83,7 @@ class Access:
         return team
 
     def rename_team(self, team_id: str, name: str, *, by: str) -> Team:
+        self._acting(by)
         with self.db.session() as s:
             team = s.get(Team, team_id)
             if team is None:
@@ -91,6 +93,7 @@ class Access:
         return team
 
     def delete_team(self, team_id: str, *, by: str) -> None:
+        self._acting(by)
         if by in self.members(team_id):
             self._no_rise(by, teams=self._team_ids(by) - {team_id})
         with self.db.session() as s:
@@ -179,6 +182,10 @@ class Access:
         if target is not None and target.id != by:
             self.accounts.check_actor(by, target)
 
+    def _acting(self, by: str) -> Any:
+        """The account making a change, None for the operator; NotAllowed once it was deleted or disabled."""
+        return None if isinstance(by, Operator) else self.accounts.live(by)
+
     def _known_users(self, user_ids: list[str]) -> list[str]:
         missing = [u for u in user_ids if self.accounts.get(u) is None]
         if missing:
@@ -199,7 +206,7 @@ class Access:
                  changes: list[tuple[str, str, int | None]] | None = None) -> None:
         """An Admin may have set a level on purpose: nobody else raises their own on any product, whether by a level,
         joining or leaving a team, or deleting one (accounts.update keeps the account level the same way)."""
-        actor = self.accounts.get(by) if by else None
+        actor = self._acting(by)
         if actor is None or normalize_role(actor.role) == "admin":
             return
         current = self._team_ids(by)
@@ -304,7 +311,7 @@ class Access:
 
     def _scoped_actor(self, by: str | None) -> Any:
         """The account `by`, when it sees only some products (None for Admins, those who see all, and Athena itself)."""
-        actor = self.accounts.get(by) if by else None
+        actor = self._acting(by)
         if actor is None or sees_all(actor) or normalize_role(actor.role) == "admin":
             return None
         return actor

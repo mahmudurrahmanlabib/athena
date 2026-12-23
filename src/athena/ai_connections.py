@@ -31,6 +31,10 @@ What is stored where (one row per person and AI in `ai_connections`, migrations/
 
 Tokens are never shown back, not even in part. Turning a provider off (`set_allowed`) stops every connection to it
 from being used at once; the rows stay until their person disconnects.
+
+Hiding is only about lists. An Admin hides one for everyone (`set_team_choices`), a person for themself (`set_hidden`):
+it leaves the cards, the menus and the "not set up" counts (`listed`). It never touches a connection: one that is
+connected still works, and stays the AI its person's chats use until they pick another.
 """
 
 from __future__ import annotations
@@ -73,6 +77,8 @@ PLANS = {"claude-code": "Your own Claude Pro or Max plan", "codex": "Your own Ch
 OFF_BY_DEFAULT = ("antigravity",)
 _NS, _KEY = "ai", "allowed"
 _PREF_NS = "ai.preferred"
+_TEAM_HIDDEN = "hidden"  # in _NS: what an Admin hid for everyone
+_HIDDEN_NS = "ai.hidden"  # per person: what they hid for themself
 
 PREFIX = "personal:"  # a person's own AI in the chat's model menu: personal:claude-code, personal:codex, personal:antigravity
 TEAM = "team"  # "Use for my chats: Team AI" before round 8; a stored "team" now reads as unset
@@ -157,6 +163,60 @@ def set_allowed(db: Database, providers: Any, *, by: str, org_id: str) -> list[s
     db.kv_set(_NS, _KEY, chosen)
     db.audit(org_id, by, "ai.allowed", providers=chosen)
     return chosen
+
+
+# ----- hiding: lists only, never a connection ----------------------------------------------------------------------------
+
+TEAM_CHOICES = ("on", "hidden", "off")  # the Admin's choice for each: listed, not listed but still working, turned off
+
+
+def hidden(db: Database, user_id: str | None = None) -> dict[str, str]:
+    """The allowed AI that lists leave out, and who hid each: "team" (an Admin, for everyone) or "you". Without a
+    person, only the Admin's. One that is turned off isn't here: turning off is a different thing (`allowed`)."""
+    team = db.kv_get(_NS, _TEAM_HIDDEN) or []
+    mine = (db.kv_get(_HIDDEN_NS, user_id) or []) if user_id else []
+    return {p: "team" if p in team else "you" for p in allowed(db) if p in team or p in mine}
+
+
+def listed(db: Database, user_id: str | None = None) -> list[str]:
+    """The AI to offer this person: allowed, and not hidden. "Not set up" is only ever about these."""
+    gone = hidden(db, user_id)
+    return [p for p in allowed(db) if p not in gone]
+
+
+def set_hidden(db: Database, user_id: str, provider: str, hide: bool, *, by: str, org_id: str) -> None:
+    """A person hides one of the AI from their own lists, or shows it again. Their connection isn't touched."""
+    if provider not in PERSONAL:
+        raise ConnectError("Pick Claude Code, Codex or Antigravity.")
+    if not hide and hidden(db, user_id).get(provider) == "team":
+        raise ConnectError(f"An Admin hid {PERSONAL_LABELS[provider]} for everyone. Ask an Admin to show it again.")
+    mine = [p for p in db.kv_get(_HIDDEN_NS, user_id) or [] if p in PERSONAL]
+    if (provider in mine) == hide:
+        return
+    db.kv_set(_HIDDEN_NS, user_id, [p for p in PERSONAL if (p in mine or p == provider) and (hide or p != provider)])
+    db.audit(org_id, by, "ai.hidden" if hide else "ai.shown", provider=provider, user_id=user_id)
+
+
+def team_choices(db: Database) -> dict[str, dict[str, Any]]:
+    """For the Admin's settings: each AI's choice (TEAM_CHOICES), and how many people have connected it."""
+    ok, gone = allowed(db), hidden(db)
+    with db.session() as s:
+        rows = list(s.scalars(select(AIConnection.provider).where(AIConnection.status != "pending")))
+    return {p: {"choice": "off" if p not in ok else "hidden" if p in gone else "on", "people": rows.count(p)} for p in PERSONAL}
+
+
+def set_team_choices(db: Database, choices: dict[str, str], *, by: str, org_id: str) -> None:
+    """Save an Admin's choice for each AI. One left out of `choices` keeps what it had."""
+    now_ = {p: c["choice"] for p, c in team_choices(db).items()}
+    if any(c not in TEAM_CHOICES for c in choices.values()):
+        raise ValueError("Pick shown, hidden or off for each AI.")
+    new = {p: choices.get(p, now_[p]) for p in PERSONAL}
+    if [p for p in PERSONAL if new[p] != "off"] != allowed(db):
+        set_allowed(db, [p for p in PERSONAL if new[p] != "off"], by=by, org_id=org_id)
+    gone = [p for p in PERSONAL if new[p] == "hidden"]
+    if gone != list(hidden(db)):
+        db.audit(org_id, by, "ai.hidden_for_team", providers=gone)
+    db.kv_set(_NS, _TEAM_HIDDEN, gone)
 
 
 # ----- names -----------------------------------------------------------------------------------------------------------
@@ -293,9 +353,11 @@ def summary(db: Database, user_id: str) -> list[dict[str, str]]:
 
 def status_for(athena: Athena, user_id: str) -> list[dict[str, Any]]:
     """One entry per personal AI the person may connect (Claude Code first), plus any they still have that an Admin
-    turned off, so they can remove it. Words first; the secret never."""
+    turned off, so they can remove it. `hidden` says who hid it ("team" or "you"), or None. Words first; the secret
+    never."""
     db = athena.db
     ok = allowed(db)
+    gone = hidden(db, user_id)
     with db.session() as s:
         rows = {r.provider: r for r in s.scalars(select(AIConnection).where(AIConnection.user_id == user_id))}
     out = []
@@ -315,7 +377,8 @@ def status_for(athena: Athena, user_id: str) -> list[dict[str, Any]]:
         else:
             state = "connected"
             words = "Connected" + (f" · checked {_ago(row.checked_at)}" if row.checked_at else "")
-        out.append({"provider": p, "name": PERSONAL_LABELS[p], "allowed": p in ok, "state": state, "words": words,
+        out.append({"provider": p, "name": PERSONAL_LABELS[p], "allowed": p in ok, "hidden": gone.get(p), "state": state,
+                    "words": words,
                     "label": row.label if row else "", "detail": row.detail if row else "",
                     "checked_at": row.checked_at.isoformat() + "Z" if row and row.checked_at else None,
                     "checked": _ago(row.checked_at) if row else "",
@@ -346,9 +409,10 @@ def preferred(athena: Athena, user_id: str) -> str | None:
 
 
 def own_model(athena: Athena, user_id: str) -> str:
-    """The model a person's chat runs on when nothing else is picked: their own AI (preferred), else the first an
-    Admin allows, so the chat says how to connect it (run_env)."""
-    return model_id_for(preferred(athena, user_id) or next(iter(allowed(athena.db)), PERSONAL[0]))
+    """The model a person's chat runs on when nothing else is picked: their own AI (preferred), else the first they
+    are offered (listed, else allowed), so the chat says how to connect it (run_env)."""
+    first = next(iter(listed(athena.db, user_id) or allowed(athena.db)), PERSONAL[0])
+    return model_id_for(preferred(athena, user_id) or first)
 
 
 def _either(providers: list[str]) -> str:

@@ -151,6 +151,7 @@ class Retention:
             if periods["agent_runs"]:
                 removed["agent_runs"] = s.execute(delete(AgentRun).where(
                     AgentRun.started_at <= at - timedelta(days=periods["agent_runs"]))).rowcount or 0
+        self.athena.storage.sweep_soon()  # original files of knowledge that went with its customer
         self.db.kv_set(KV_NS, "last_run", {"at": at.isoformat() + "Z", "by": by, **removed})
         if any(removed.values()):
             self.db.audit(self.org_id, by, "retention.applied", **removed)
@@ -277,6 +278,7 @@ class Retention:
                     events = s.execute(delete(Event).where(Event.id.in_(ids))).rowcount or 0
             if s.get(Customer, customer_id) is not None:
                 self._delete_customer_rows(s, [customer_id], tables)
+        self.athena.storage.sweep_soon()  # original files of knowledge kept only about them
         self.db.audit(self.org_id, by, "customer.deleted", customer_ref=email_ref(email or customer_id), cases=got["cases"],
                       messages=got["messages"], events=events)
         return {"cases": got["cases"], "messages": got["messages"], "events": events}
