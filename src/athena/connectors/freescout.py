@@ -317,6 +317,7 @@ def live_state(conv: dict[str, Any] | None, turns: list[Turn]) -> dict[str, Any]
 @register
 class FreeScout(Connector):
     type = "freescout"
+    sets_ticket = True  # issue 178: a reply may close its ticket and change its tags (ticket_changes.py)
     capabilities = frozenset({"intake", "deliver", "webhook", "tools"})
     adds_signature = True  # the mailbox's signature goes below every reply FreeScout sends
 
@@ -796,7 +797,8 @@ class FreeScout(Connector):
                                   "earlier attempt whose result Athena didn't know")
         user = await self.sender(d, conv)
         d.meta["sent_as"] = str(user)
-        payload = {"type": "message", "text": html, "user": user, "status": "pending" if d.kind == "info_request" else "active"}
+        payload = {"type": "message", "text": html, "user": user, "status": self.status_after(d)}
+        d.meta["ticket_status"] = payload["status"]
         from ..db import now
 
         started = now()
@@ -814,9 +816,11 @@ class FreeScout(Connector):
             except Exception:  # noqa: BLE001 - can't tell
                 found = None
             if found is not None:
+                await self.apply_tags(d)
                 return found
             raise DeliveryUnknown(f"FreeScout didn't confirm the reply ({type(e).__name__}: {str(e)[:200]}) and it "
                                   "isn't in the conversation yet") from e
+        await self.apply_tags(d)
         return r.headers.get("Resource-ID") or str(r.status_code)
 
     async def assign(self, thread_ref: str, fs_user_id: int | str) -> None:
@@ -840,6 +844,90 @@ class FreeScout(Connector):
         r = await self.http.put(f"{self.base}/api/conversations/{thread_ref}", headers=self.headers,
                                 json={"byUser": int(user or self.setting("user_id", required=True)), "status": "closed"})
         r.raise_for_status()
+
+    # ----- issue 178: the ticket's status and tags after a reply ----------------------------------------------------
+
+    def status_after(self, d: Delivery) -> str:
+        """The status a reply leaves its conversation in. An information request: pending, it waits for the customer.
+        An acknowledgment or holding reply: active, the team still owes an answer. A reply, follow-up or resolution:
+        closed when its draft asks to close the ticket and `allow_close_on_send` is on, else setting
+        `status_after_reply` (`active`, the default, or `pending`). Anything else: active, as before."""
+        from ..ticket_changes import close_allowed
+
+        if d.kind == "info_request":
+            return "pending"
+        if d.kind not in ("reply", "followup", "resolution"):
+            return "active"
+        if (d.meta.get("ticket") or {}).get("close"):
+            if close_allowed(self):
+                return "closed"
+            d.meta["ticket_note"] = "closing on send was turned off for this connection after the draft was approved, so the ticket stays open"
+        return "pending" if str(self.setting("status_after_reply") or "active").strip().lower() == "pending" else "active"
+
+    # FreeScout's API & Webhooks module (api-docs.freescout.net), as Athena reads it: GET /api/tags lists the helpdesk's
+    # tags in pages (`_embedded.tags[].name`); GET /api/conversations/{id}?embed=tags returns the conversation's tags in
+    # `_embedded.tags`; PUT /api/conversations/{id}/tags with {"tags": [...]} REPLACES the whole list and CREATES any
+    # name it doesn't know. So Athena reads the conversation's tags first, sends the merged list, and checks every name
+    # it adds against the helpdesk's list right before, never creating one.
+
+    async def helpdesk_tags(self) -> list[str]:
+        """Every tag name the helpdesk has. Raises when FreeScout can't list them (the Tags module is off, a timeout)."""
+        names: list[str] = []
+        for page in range(1, 41):
+            r = await self.http.get(f"{self.base}/api/tags", params={"page": page, "pageSize": PAGE_SIZE},
+                                    headers=self.headers, timeout=10, follow_redirects=False)
+            r.raise_for_status()
+            data = r.json() or {}
+            rows = (data.get("_embedded") or {}).get("tags", [])
+            names += [str(t["name"]) for t in rows if t.get("name")]
+            total = int((data.get("page") or {}).get("totalPages") or 0)
+            if len(rows) < PAGE_SIZE or not total or page >= total:
+                break
+        return names
+
+    async def conversation_tags(self, thread_ref: str) -> list[str]:
+        """The conversation's tags now. Raises when FreeScout doesn't list them: sending a list without them would
+        remove every tag already on the ticket."""
+        r = await self.http.get(f"{self.base}/api/conversations/{quote(str(thread_ref), safe='')}", params={"embed": "tags"},
+                                headers=self.headers, timeout=10, follow_redirects=False)
+        r.raise_for_status()
+        embedded = (r.json() or {}).get("_embedded") or {}
+        if not isinstance(embedded.get("tags"), list):
+            raise ValueError("FreeScout didn't list the conversation's tags")
+        return [str(t["name"]) for t in embedded["tags"] if t.get("name")]
+
+    async def put_tags(self, thread_ref: str, names: list[str]) -> None:
+        """Set the conversation's whole tag list."""
+        r = await self.http.put(f"{self.base}/api/conversations/{quote(str(thread_ref), safe='')}/tags", json={"tags": names},
+                                headers=self.headers, timeout=10, follow_redirects=False)
+        r.raise_for_status()
+
+    async def apply_tags(self, d: Delivery) -> None:
+        """After the reply is posted: add and remove the tags its draft asks for, keeping every other tag on the ticket.
+        Never raises: the reply went out, so a tag failure is recorded (`ticket_tags_error`) and never fails or repeats
+        the send. What changed goes in `ticket_tags`."""
+        from ..ticket_changes import known, prefixes
+
+        ticket = d.meta.get("ticket") or {}
+        add, remove = list(ticket.get("tags_add") or []), list(ticket.get("tags_remove") or [])
+        if not add and not remove:
+            return
+        try:
+            allowed = prefixes(self)
+            if add:  # checked again right before: a tag deleted in FreeScout since the draft would be created by the call
+                add = known(add, await self.helpdesk_tags(), allowed)
+            outside = [t for t in remove if allowed and not t.lower().startswith(tuple(p.lower() for p in allowed))]
+            if outside:
+                raise ValueError(f"outside tag_prefixes: {', '.join(outside)}")
+            current = await self.conversation_tags(str(d.thread_ref))
+            have, drop = {t.lower() for t in current}, {t.lower() for t in remove}
+            added = [t for t in add if t.lower() not in have]
+            removed = [t for t in current if t.lower() in drop]
+            if added or removed:
+                await self.put_tags(str(d.thread_ref), [t for t in current if t.lower() not in drop] + added)
+            d.meta["ticket_tags"] = {"added": added, "removed": removed}
+        except Exception as e:  # noqa: BLE001 - the reply is out; a tag problem is shown, never raised
+            d.meta["ticket_tags_error"] = f"{type(e).__name__}: {str(e)[:300]}"
 
     async def activity_since(self, thread_ref: str, since: datetime) -> str | None:
         """Right before closing without a reply: did the customer or a teammate write in FreeScout after `since`? Says

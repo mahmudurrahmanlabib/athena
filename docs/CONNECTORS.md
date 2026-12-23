@@ -28,7 +28,7 @@ raw list.
 
 | type | In | Out | Settings |
 |---|---|---|---|
-| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`), `mailbox_products` (`{mailbox id: product}`), `adds_signature` (default `true`: FreeScout signs every reply, so drafts end with the closing line and no name; see [PRODUCTS.md](PRODUCTS.md)), `send_mailboxes`, `sending`, `unmapped_sender`, `allow_http` (see "Sending through FreeScout") |
+| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`), `mailbox_products` (`{mailbox id: product}`), `adds_signature` (default `true`: FreeScout signs every reply, so drafts end with the closing line and no name; see [PRODUCTS.md](PRODUCTS.md)), `send_mailboxes`, `sending`, `unmapped_sender`, `allow_http`, `status_after_reply`, `allow_close_on_send`, `tag_prefixes` (see "Sending through FreeScout" and "The ticket after a reply") |
 | `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders`, `adds_signature` (default `true`, as above) |
 
 Each person's own FreeScout (through one shared freescout-mcp) is separate from these: see "Each person's own FreeScout" below.
@@ -139,6 +139,36 @@ With `features: {helpdesk_send_guard: true}`:
 - A reply goes out as the approver's FreeScout user when Athena knows it (their own FreeScout connection, or the
   same email) and that user can open the mailbox (`GET /api/mailboxes?userId=`). Otherwise `unmapped_sender`
   decides: `fallback` (default) sends as `user_id`, `refuse` sends nothing. `dispatch.sent` records `sent_as`.
+
+### The ticket after a reply
+
+The `freescout` connector sets the conversation's status on every reply it posts, and a reply can close the ticket and
+change its tags. All of it is on the draft card (console, chat app, Slack, Mattermost, Telegram) before anyone
+approves, and part of the revision's content hash: a reviewer who changes the words, the close or the tags makes a new
+revision, and an approval of an older one sends nothing.
+
+- `status_after_reply: active` (default) or `pending`: the status a reply, follow-up or resolution leaves the ticket in.
+  A question to the customer (`info_request`) always leaves it `pending`; an acknowledgment always `active`.
+- `allow_close_on_send: true` (off by default): `draft_reply` may carry `close_ticket: true`, shown as "Closes the
+  ticket after sending". On send the ticket is set to `closed`, and the Athena case closes on the next poll, the way it
+  does when someone closes the ticket in FreeScout. With the setting off, `draft_reply` drops the request and the draft
+  says that closing on send is off for this connection. A question to the customer can't close the ticket. A draft
+  that closes the ticket always waits for a person: auto-send never sends it (`closes_ticket`).
+- `tags_add` / `tags_remove` on `draft_reply`: tags set when the reply is sent. Only tags that already exist in
+  FreeScout, and only those starting with one of `tag_prefixes` when it is set (`tag_prefixes: [flywp_]`). Any other
+  tag refuses the draft, naming the closest existing ones. When FreeScout's tag list can't be read, the draft is written
+  without the tag change and says so. Athena never creates a tag.
+- After the reply is posted Athena reads the conversation's tags, checks the added ones still exist, and sends the
+  merged list, so tags already on the ticket stay. A tag call that fails never fails or repeats the send: the reply is
+  recorded as sent once, and the case timeline says "sent, tags not applied" with the reason.
+- `dispatch.sent` records `ticket_status`, and `tags_added`, `tags_removed` or `tags_error`; the case timeline gets a
+  line when the status differs from before (anything but `pending` after a question, `active` after the rest) or tags
+  were asked for.
+
+FreeScout's API (api-docs.freescout.net) as Athena uses it: `GET /api/tags` lists the helpdesk's tags in pages,
+`GET /api/conversations/{id}?embed=tags` lists a conversation's, and `PUT /api/conversations/{id}/tags` replaces the
+whole list and creates any name it doesn't know, which is why every added name is checked right before. The tag list
+needs FreeScout's Tags module. A reply's status goes in the same `POST …/threads` that posts it.
 
 ### FreeScout without the API module
 

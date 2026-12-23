@@ -734,6 +734,19 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                     settings[key] = str(settings[key]).lower()
             if current is not None and "send_mailboxes" in data and not settings.get("send_mailboxes"):
                 remove = [*(remove or []), "send_mailboxes"]
+            # Issue 178: what a reply may do to its ticket. Only known values; an emptied prefix list means any tag again.
+            if "status_after_reply" in settings:
+                settings["status_after_reply"] = str(settings["status_after_reply"]).lower()
+                if settings["status_after_reply"] not in ("active", "pending"):
+                    return back(here, error="status_after_reply is active or pending")
+            if "allow_close_on_send" in settings:
+                if str(settings["allow_close_on_send"]).lower() not in ("on", "off"):
+                    return back(here, error="allow_close_on_send is on or off")
+                settings["allow_close_on_send"] = str(settings["allow_close_on_send"]).lower() == "on"
+            if "tag_prefixes" in settings:
+                settings["tag_prefixes"] = [str(x) for x in settings["tag_prefixes"]]
+            if current is not None and "tag_prefixes" in data and not settings.get("tag_prefixes"):
+                remove = [*(remove or []), "tag_prefixes"]
             owner = str(data.get("belongs") or "")
             if owner in ("me", "team") or owner.startswith("team:"):
                 fields = {"owner_user_id": p.id if owner == "me" else None,

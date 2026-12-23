@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from . import routines
+from . import routines, ticket_changes
 from .connectors.base import ConnectorSet, Delivery, DeliveryUnknown, SendRefused
 from .db import Approval, Case, Customer, Database, Draft, Message, Outbound, Product, now
 from .db_inbound import has_reply_channel
@@ -100,9 +100,11 @@ def hash_matches(shown: str | None, draft_hash: str | None) -> bool:
 
 
 def content_hash(*, body: str, subject: str | None, connector: str | None, destination: str | None,
-                 action: dict[str, Any] | None) -> str:
-    blob = json.dumps({"body": body, "subject": subject, "connector": connector, "destination": destination,
-                       "action": action}, sort_keys=True)
+                 action: dict[str, Any] | None, ticket: dict[str, Any] | None = None) -> str:
+    fields = {"body": body, "subject": subject, "connector": connector, "destination": destination, "action": action}
+    if ticket:  # issue 178: closing the ticket or changing its tags is part of what a reviewer approves; absent, hashes stay as before
+        fields["ticket"] = ticket
+    blob = json.dumps(fields, sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
@@ -182,7 +184,8 @@ class Dispatcher:
                 connector=connector, destination=destination, subject=subject, body=body,
                 internal_summary=internal_summary, evidence=evidence or [], confidence=confidence, action=action,
                 required_level=int(required_level), meta=meta or {}, created_by=created_by,
-                content_hash=content_hash(body=body, subject=subject, connector=connector, destination=destination, action=action),
+                content_hash=content_hash(body=body, subject=subject, connector=connector, destination=destination, action=action,
+                                          ticket=(meta or {}).get("ticket")),
             )
             s.add(draft)
             if case is not None:
@@ -318,7 +321,10 @@ class Dispatcher:
                                   meta={"stage": stage, **({"act_as": act_as} if act_as else {})})
         return await self.submit(draft)
 
-    def edit(self, draft_id: str, *, body: str, editor: str, subject: str | None = None) -> Draft:
+    def edit(self, draft_id: str, *, body: str, editor: str, subject: str | None = None,
+             ticket: tuple[dict[str, Any], list[str]] | None = None) -> Draft:
+        """A reviewer's new revision. `ticket`: the ticket change and its notes, already checked (ticket_changes.check);
+        None keeps the old revision's."""
         old = self.get(draft_id)
         if old is None or old.status != "pending":
             raise DispatchError("only pending drafts can be edited")
@@ -332,6 +338,11 @@ class Dispatcher:
                 raise DispatchError("draft not found")
         # A claim check (verification.py) is of one revision's words: the edit says it wasn't checked, not the old result.
         meta = {k: v for k, v in (old.meta or {}).items() if k != "verification"}
+        if ticket is not None:
+            meta = {k: v for k, v in meta.items() if k not in ("ticket", "ticket_notes")}
+            meta.update({k: v for k, v in (("ticket", ticket[0]), ("ticket_notes", ticket[1])) if v})
+            if ticket[0].get("close"):
+                meta["needs_person"] = True  # a reply that closes the ticket is always a person's call
         checked = isinstance((old.meta or {}).get("verification"), dict)
         draft = self.create_draft(
             kind=old.kind, body=body, case_id=old.case_id, incident_id=old.incident_id, connector=old.connector,
@@ -683,10 +694,12 @@ class Dispatcher:
                 if kind == "info_request":
                     case.status = "awaiting_customer"
                 case.last_activity_at = now()
+                if note := ticket_changes.sent(kind, delivery.meta)[1]:  # issue 178: the status and tags the send set
+                    s.add(Message(case_id=case.id, direction="internal", author="athena", body=note))
             out = o
         sender = {k: delivery.meta[k] for k in ("sent_as", "sender_note") if delivery.meta.get(k)}  # who it went out as (plan 037)
         self.db.audit(self.org_id, actor, "dispatch.sent", d.case_id, draft_id=draft_id, kind=kind, provider_ref=out.provider_ref,
-                      **({"waited_min": waited} if waited is not None else {}), **sender)
+                      **({"waited_min": waited} if waited is not None else {}), **sender, **ticket_changes.sent(kind, delivery.meta)[0])
         for other in stale:  # after the send is recorded: a failure here must not undo it
             try:
                 self.withdraw(other, actor=actor, code="answered", via="send", reason=f"draft {draft_id} answered the customer first")
@@ -800,6 +813,9 @@ class Dispatcher:
             "action": d.action, "console_url": f"{self.config.web.public_url.rstrip('/')}/drafts/{d.id}", "case_link": link,
             "investigation": (d.meta or {}).get("investigation"),  # an external agent handed it over (investigations.py)
             "verification": verification.view(d),  # the claim check of this revision, if one ran (verification.py)
+            "ticket": (d.meta or {}).get("ticket") or {}, "ticket_line": ticket_changes.line(d.meta),  # issue 178
+            "ticket_editable": d.kind in ("reply", "info_request", "followup", "resolution")
+            and bool(getattr(self.connectors.get(d.connector), "sets_ticket", False)),
         }
         written = ((d.meta or {}).get("model") or {}).get("label")
         if written:  # the named model that wrote it ("Sonnet 5.5"), when the run was routed (model_router.py)

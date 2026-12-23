@@ -411,6 +411,8 @@ class ChatBot(Connector):
             summary += f"\nWritten by: {self.escape(str(draft['model']))}"
         if draft.get("judgments"):  # what Jev judged about the case (features.jev_supervisor)
             summary += f"\n{self.escape(str(draft['judgments']))}"
+        if draft.get("ticket_line"):  # issue 178: closing the ticket and its tags are part of what is approved
+            summary += f"\nTicket: {self.escape(str(draft['ticket_line']))}"
         summary += self._ext(draft.get("case_link"))
         body = draft.get("body") or ""
         shown = private(body[:MAX_BODY])

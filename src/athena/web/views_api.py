@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import false, func, or_, select
 
-from .. import model_health, no_reply, permissions, verification
+from .. import model_health, no_reply, permissions, ticket_changes, verification
 from ..db import AgentRun, AuditEvent, Case, Customer, DevIssue, Draft, Incident, Knowledge, Product, now
 from ..identity import Principal, sees_all
 from ..inbox_stats import BY_SLUG, KINDS, LABEL, _row, ago_words, classify, connector_types, inbox_stats, open_cases, sla_words, via_name
@@ -368,6 +368,10 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
                                          ((checked or {}).get("warning") or "", bool((checked or {}).get("warning")))) if on],
             "verification": checked,
             "scheduled": scheduled,
+            # issue 178: closing the ticket and its tags, what the reviewer approves with the words
+            "ticket": (d.meta or {}).get("ticket") or {}, "ticket_line": ticket_changes.line(d.meta),
+            "ticket_editable": d.kind in ("reply", "info_request", "followup", "resolution")
+            and bool(getattr(athena.connectors.get(d.connector), "sets_ticket", False)),
         }
 
     # ----- knowledge -----------------------------------------------------------------------------------------------

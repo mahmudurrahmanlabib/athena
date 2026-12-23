@@ -12,8 +12,8 @@ Who allows it
 What qualifies (evaluate(), checked when the draft goes to reviewers and again when it is due)
 1. The draft is a reply, info_request or followup to a customer case, at exactly L3 (the customer-reply level). Never
    L4+, never actions, resolutions (they close the case) or community replies (public posts).
-2. It is still pending, the case isn't closed, and Athena wrote it on her own (a person's own draft or edit waits for
-   them, and so does a draft someone asked for in a chat, the CLI or an MCP client: `meta.requested_by`; and so does
+2. It is still pending, it doesn't close the helpdesk ticket (a draft's `close_ticket`, issue 178), the case isn't
+   closed, and Athena wrote it on her own (a person's own draft or edit waits for them, and so does a draft someone asked for in a chat, the CLI or an MCP client: `meta.requested_by`; and so does
    any draft on a case whose product code a run read with code_search or read_file). Only drafts
    from background work (origin proactive, no operator) and the supervisor's follow-up templates qualify.
    Its confidence is at least auto_send.min_confidence (0.8); a model draft without one waits. A model's draft also needs
@@ -99,6 +99,7 @@ REASONS = {
     "not_a_reply": "Only replies, questions and follow-ups to a customer go out on their own.",
     "level": "Only L3 customer replies go out on their own.",
     "not_pending": "The draft isn't waiting for approval any more.",
+    "closes_ticket": "A reply that closes the ticket waits for a person.",
     "case_closed": "The case is closed.",
     "answered_in_helpdesk": "A teammate already answered the customer in the helpdesk.",
     "no_person": "The case has no assignee to send it for.",
@@ -225,6 +226,8 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
         return _no("level", f"This draft is L{draft.required_level}.")
     if draft.status != "pending":
         return _no("not_pending", f"It is {draft.status}.")
+    if ((draft.meta or {}).get("ticket") or {}).get("close"):  # issue 178: never closed by Athena on its own
+        return _no("closes_ticket")
     if case.status == "closed":
         return _no("case_closed")
     with db.session() as s:  # round 10: a teammate answered in the helpdesk after the customer's last message

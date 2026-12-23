@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 import httpx
 from sqlalchemy import or_, select
 
-from . import investigations, no_reply, permissions, product_voice, technical_level
+from . import investigations, no_reply, permissions, product_voice, technical_level, ticket_changes
 from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, now
 from .helpdesk import is_team_reply
 from .identity import Principal, read_only, read_only_words
@@ -595,15 +595,29 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         # A background draft on its owner's AI names the owner, but nobody asked for it (runtime.draft_for, background).
         asked = {"requested_by": ctx.operator or ctx.origin} \
             if (ctx.operator or ctx.origin != "proactive") and not ctx.extra.get("background") else {}
+        ticket, notes = await ticket_change(i, kind)
         draft = athena.dispatcher.create_draft(
             kind=kind, body=i["body"], case_id=i["case_id"], subject=i.get("subject"),
             internal_summary=i.get("internal_summary", ""), evidence=i.get("evidence") or [],
             confidence=i.get("confidence"), required_level=Level.CUSTOMER, created_by=ctx.actor,
-            meta={**asked, **investigations.carried(athena, ctx), **written_by(ctx)},  # an external agent's hand-over keeps its mark
+            meta={**asked, **investigations.carried(athena, ctx), **written_by(ctx),  # an external agent's hand-over keeps its mark
+                  **({"ticket": ticket} if ticket else {}), **({"ticket_notes": notes} if notes else {}),
+                  **({"needs_person": True} if ticket.get("close") else {})},  # closing the ticket is always a person's call
         )
         await athena.dispatcher.submit(draft)
         return (f"Draft {draft.id} r{draft.revision} is waiting for human approval. It has NOT been sent. "
-                f"Don't tell anyone it was sent.")
+                f"Don't tell anyone it was sent." + "".join(f" Note: {n}." for n in notes))
+
+    async def ticket_change(i: dict[str, Any], kind: str) -> tuple[dict[str, Any], list[str]]:
+        """Issue 178: the ticket change a reply asks for (close, tags), checked against its case's connection."""
+        asked = {k: i.get(k) for k in ("close_ticket", "tags_add", "tags_remove")}
+        if not any(asked.values()):
+            return {}, []
+        with db.session() as s:
+            case = s.get(Case, i["case_id"])
+            name = case.connector if case is not None else None
+        return await ticket_changes.check(athena.connectors.get(name), kind, {
+            "close": asked["close_ticket"], "tags_add": asked["tags_add"], "tags_remove": asked["tags_remove"]})
 
     async def draft_resolution(i: dict[str, Any], ctx: ToolContext) -> Any:
         if not i.get("evidence"):
@@ -762,7 +776,13 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
              schema({"case_id": S, "body": S, "subject": S,
                      "kind": {"type": "string", "enum": ["reply", "info_request", "community_reply"]},
                      "internal_summary": {"type": "string", "description": "For the reviewer: what you found and why this reply."},
-                     "evidence": evidence, "confidence": {"type": "number", "description": "0-1"}}, ["case_id", "body"]),
+                     "evidence": evidence, "confidence": {"type": "number", "description": "0-1"},
+                     "close_ticket": {"type": "boolean", "description": "Close the helpdesk ticket when this reply is sent. Only when "
+                                      "the connection allows it; never with an info_request."},
+                     "tags_add": {"type": "array", "items": S, "description": "Helpdesk tags to add on send. Only tags that "
+                                  "already exist in the helpdesk; Athena never creates one."},
+                     "tags_remove": {"type": "array", "items": S, "description": "Helpdesk tags to remove on send."}},
+                    ["case_id", "body"]),
              draft_reply, Level.DIAGNOSE, "edit"),
         Tool("draft_resolution", "Draft the resolution message. Requires verified evidence. When sent, the case resolves and two follow-ups are scheduled. "
                                  "Write it in the case's `product_voice` (get_case) when it has one.",

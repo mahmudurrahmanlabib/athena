@@ -373,6 +373,10 @@ function HandedOver({ from }) {
     ${actions.length > 0 && html`<div class="ath-summary"><div class="cap">Suggested next steps (nothing runs them)</div><${Text}>${actions.map((x) => `• ${x}`).join('\n')}<//></div>`}`;
 }
 
+// A draft's ticket change (issue 178) as the edit form holds it: tags as one comma-separated line each.
+const ticketFields = (d) => ({ close: !!d?.ticket?.close, add: (d?.ticket?.tags_add || []).join(', '), remove: (d?.ticket?.tags_remove || []).join(', ') });
+const tagList = (text) => text.split(',').map((t) => t.trim()).filter(Boolean);
+
 export function DraftCard({ draft, onChanged, withCase = true, head = true }) {
   const [shown, setShown] = useState(draft); // approving binds to the revision and hash on screen
   const [changed, setChanged] = useState(false);
@@ -380,6 +384,7 @@ export function DraftCard({ draft, onChanged, withCase = true, head = true }) {
   const [body, setBody] = useState(draft.body || '');
   const [subject, setSubject] = useState(draft.subject || '');
   const [note, setNote] = useState('');
+  const [ticket, setTicket] = useState(ticketFields(draft)); // issue 178: close the ticket and its tags, part of the revision
   const [busy, setBusy] = useState('');
   const [error, setError] = useState(null);
   const [done, setDone] = useState(null);
@@ -389,7 +394,7 @@ export function DraftCard({ draft, onChanged, withCase = true, head = true }) {
     if (draft.revision === shown.revision && draft.content_hash === shown.content_hash) { setShown((x) => ({ ...x, ...draft })); return; }
     setShown(draft);
     setChanged(true); // someone else changed it: say so, so an approval never lands on text nobody read
-    if (mode !== 'edit') { setBody(draft.body || ''); setSubject(draft.subject || ''); }
+    if (mode !== 'edit') { setBody(draft.body || ''); setSubject(draft.subject || ''); setTicket(ticketFields(draft)); }
   }, [draft.revision, draft.content_hash]);
   const hasSubject = shown.subject != null && shown.subject !== '';
   const title = shown.case_title || shown.case_id || 'this draft';
@@ -412,18 +417,25 @@ export function DraftCard({ draft, onChanged, withCase = true, head = true }) {
     toast(`Rejected the draft for “${title}”.`);
     onChanged?.();
   });
-  const save = () => act('edit', hasSubject ? { body, subject } : { body }, (next) => {
+  const ticketPayload = shown.ticket_editable ? {
+    close_ticket: shown.kind !== 'info_request' && ticket.close,
+    tags_add: tagList(ticket.add), tags_remove: tagList(ticket.remove),
+  } : {};
+  const save = () => act('edit', { ...(hasSubject ? { body, subject } : { body }), ...ticketPayload }, (next) => {
     setShown({ ...shown, ...next });
     setChanged(false);
     setMode(null);
     setBody(next.body || '');
     setSubject(next.subject || '');
+    setTicket(ticketFields(next));
     toast(`Saved as r${next.revision}. Approve that revision to send it.`);
     onChanged?.();
   });
-  const cancel = () => { setMode(null); setBody(shown.body || ''); setSubject(shown.subject || ''); setNote(''); setError(null); };
+  const cancel = () => { setMode(null); setBody(shown.body || ''); setSubject(shown.subject || ''); setTicket(ticketFields(shown)); setNote(''); setError(null); };
   const escape = (e) => { if (e.key === 'Escape') { e.stopPropagation(); cancel(); } };
-  const unchanged = body === (shown.body || '') && subject === (shown.subject || '');
+  const was = ticketFields(shown);
+  const unchanged = body === (shown.body || '') && subject === (shown.subject || '')
+    && ticket.close === was.close && ticket.add === was.add && ticket.remove === was.remove;
   const id = `drf-${shown.id}`;
 
   if (done) {
@@ -455,11 +467,21 @@ export function DraftCard({ draft, onChanged, withCase = true, head = true }) {
         <div class="f"><label for=${`${id}-body`}>Message</label>
           <textarea id=${`${id}-body`} class="inp ath-area" rows="10" value=${body} onInput=${(e) => setBody(e.target.value)}></textarea>
           <small>Saving makes r${shown.revision + 1}. Nothing is sent until that revision is approved.</small></div>
+        ${shown.ticket_editable && html`<div class="f">
+          ${shown.kind !== 'info_request' && html`<label class="ath-line"><input type="checkbox" checked=${ticket.close}
+            onChange=${(e) => setTicket({ ...ticket, close: e.target.checked })} /> Close the ticket after sending</label>`}
+          <label for=${`${id}-tags-add`}>Tags to add</label>
+          <input id=${`${id}-tags-add`} class="inp" placeholder="Existing helpdesk tags, comma separated" value=${ticket.add}
+            onInput=${(e) => setTicket({ ...ticket, add: e.target.value })} />
+          <label for=${`${id}-tags-remove`}>Tags to remove</label>
+          <input id=${`${id}-tags-remove`} class="inp" value=${ticket.remove} onInput=${(e) => setTicket({ ...ticket, remove: e.target.value })} />
+        </div>`}
       </div>`
       : html`<div class="ath-draft-body">
         ${hasSubject && html`<div class="ath-subject"><span class="cap">Subject</span><span>${shown.subject}</span></div>`}
         <${Text} class="ath-message">${shown.body}<//>
       </div>`}
+    ${mode !== 'edit' && shown.ticket_line && html`<div class="ath-summary"><div class="cap">Ticket</div><${Text}>${shown.ticket_line}<//></div>`}
     ${shown.action && html`<div class="ath-action"><div class="cap">Action it runs</div><pre class="cmd">${JSON.stringify(shown.action, null, 2)}</pre></div>`}
     <${Sources} draft=${shown} id=${id} />
     <${ClaimCheck} check=${shown.verification} id=${id} />

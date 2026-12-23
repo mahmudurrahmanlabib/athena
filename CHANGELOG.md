@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### FreeScout: the ticket's status and tags after a reply (issue 178)
+
+- **`status_after_reply`** on the `freescout` connector: `active` (the default, as before) or `pending`, for replies, follow-ups and resolutions. A question to the customer still leaves the ticket pending, an acknowledgment active.
+- **Close on send.** `draft_reply` takes `close_ticket: true` when the connection has `allow_close_on_send: true` (off by default); the draft card says "Closes the ticket after sending", and the case closes on the next poll. Without the setting the draft says closing on send is off. A question can't close the ticket, and auto-send never sends a reply that does (`closes_ticket`).
+- **Tags.** `draft_reply` takes `tags_add` and `tags_remove`: only tags FreeScout already has, limited by `tag_prefixes`; anything else is refused with the closest existing names, and Athena never creates a tag. On send Athena merges them with the ticket's tags. A tag failure is recorded as "sent, tags not applied" and never fails or repeats the send.
+- Reviewers change the close and the tags with the words, in the console and the chat app; that makes a new revision, and both are part of the content hash. Slack, Mattermost and Telegram cards show them too.
+- `dispatch.sent` records the status and tags that were set (`ticket_status`, `tags_added`, `tags_removed`, `tags_error`), and the case timeline says so when they differ from before.
+- Settings → Connections → FreeScout has the three settings; `example_config.yaml` and docs/CONNECTORS.md ("The ticket after a reply") describe them. The `freescout_mcp` connector is unchanged.
+
 ### SLA v2: everyone sees the queue, Athena nudges one person at a time (round 10, WP3b)
 
 Revises the owner-first warnings below (not released yet), with the product owner's decisions of 2026-11-19.
