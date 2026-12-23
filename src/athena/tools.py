@@ -387,7 +387,7 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
             for m in msgs
         ],
         "open_drafts": [{"id": d.id, "kind": d.kind, "revision": d.revision, "status": d.status, "level": d.required_level,
-                         "body": d.body[:2000]} for d in drafts],
+                         "body": d.body[:2000], **ticket_changes.shown(d.meta)} for d in drafts],  # issue 178: what it does to the ticket
         "engineering_issues": [{"url": i.url, "title": i.title, "state": i.state, "owner": i.owner,
                                 "next_update_due": _iso(i.next_update_due)} for i in devs],
         "recent_activity": [{"at": _iso(a.created_at), "actor": a.actor, "action": a.action} for a in history],

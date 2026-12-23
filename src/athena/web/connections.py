@@ -743,6 +743,10 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 if str(settings["allow_close_on_send"]).lower() not in ("on", "off"):
                     return back(here, error="allow_close_on_send is on or off")
                 settings["allow_close_on_send"] = str(settings["allow_close_on_send"]).lower() == "on"
+            if "allow_tags_on_send" in settings:
+                if str(settings["allow_tags_on_send"]).lower() not in ("on", "off"):
+                    return back(here, error="allow_tags_on_send is on or off")
+                settings["allow_tags_on_send"] = str(settings["allow_tags_on_send"]).lower() == "on"
             if current is not None and "tag_prefixes" in data and not settings.get("tag_prefixes"):
                 remove = [*(remove or []), "tag_prefixes"]
             owner = str(data.get("belongs") or "")

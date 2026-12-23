@@ -75,8 +75,10 @@ class Telegram(Connector):
             note += f"\n{private(checked)}" if checked else ""
             note += f"\nWritten by: {draft['model']}" if draft.get("model") else ""  # features.model_routing
             note += f"\n{draft['judgments']}" if draft.get("judgments") else ""  # features.jev_supervisor
-            note += f"\nTicket: {draft['ticket_line']}" if draft.get("ticket_line") else ""  # issue 178
-            text = f"{text}\n\nCase: {title}\nReviewer note: {note}\n\n---\n{body}\n---\n{draft['console_url']}"
+            # Issue 178: what Approve does to the ticket goes above the reviewer note, which has no length limit, so the
+            # message's cut can't take it while the buttons stay.
+            ticket = f"Ticket: {draft['ticket_line']}\n" if draft.get("ticket_line") else ""
+            text = f"{text}\n\nCase: {title}\n{ticket}Reviewer note: {note}\n\n---\n{body}\n---\n{draft['console_url']}"
             if (link := draft.get("case_link")) and str(link.get("url") or "").startswith("http"):  # round 10
                 text += f"\n{link.get('title') or 'Open'} {link.get('label') or ''}: {link['url']}"
             from .chat_bot import approval_key

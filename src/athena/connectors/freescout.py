@@ -798,7 +798,7 @@ class FreeScout(Connector):
                                   "earlier attempt whose result Athena didn't know")
         user = await self.sender(d, conv)
         d.meta["sent_as"] = str(user)
-        payload = {"type": "message", "text": html, "user": user, "status": self.status_after(d)}
+        payload = {"type": "message", "text": html, "user": user, "status": await self.status_to_send(d)}
         d.meta["ticket_status"] = payload["status"]
         from ..db import now
 
@@ -817,11 +817,11 @@ class FreeScout(Connector):
             except Exception:  # noqa: BLE001 - can't tell
                 found = None
             if found is not None:
-                await self.apply_tags(d)
                 return found
             raise DeliveryUnknown(f"FreeScout didn't confirm the reply ({type(e).__name__}: {str(e)[:200]}) and it "
                                   "isn't in the conversation yet") from e
-        await self.apply_tags(d)
+        # Tags come later (apply_tags), after the dispatcher has recorded this send: until then a poll would take the
+        # reply for a teammate's, and a cancel there would leave a reply that went out unrecorded.
         return r.headers.get("Resource-ID") or str(r.status_code)
 
     async def assign(self, thread_ref: str, fs_user_id: int | str) -> None:
@@ -862,8 +862,40 @@ class FreeScout(Connector):
         if (d.meta.get("ticket") or {}).get("close"):
             if close_allowed(self):
                 return "closed"
-            d.meta["ticket_note"] = "closing on send was turned off for this connection after the draft was approved, so the ticket stays open"
+            self.skip_close(d, "closing on send was turned off for this connection after the draft was approved")
+        return self.open_status()
+
+    def open_status(self) -> str:
+        """The status a reply, follow-up or resolution leaves when it doesn't close: setting `status_after_reply`."""
         return "pending" if str(self.setting("status_after_reply") or "active").strip().lower() == "pending" else "active"
+
+    @staticmethod
+    def skip_close(d: Delivery, why: str) -> None:
+        """Record that the reply goes out without the close it was approved with, and why: the dispatcher puts it on the
+        case and audits it (`dispatch.close_skipped`)."""
+        d.meta["ticket_close_skipped"] = why
+        d.meta["ticket_note"] = f"the ticket was left open: {why}"
+
+    async def status_to_send(self, d: Delivery) -> str:
+        """`status_after`, and for a reply that would close the ticket, a live look at the conversation first: a message
+        the poll hasn't brought in yet would be buried under a closed ticket. Any message since the draft was first
+        written, or a look that fails, sends the reply without the close; Athena never closes on a guess."""
+        status = self.status_after(d)
+        if status != "closed":
+            return status
+        from ..helpdesk import parse_time
+
+        since = parse_time(d.meta.get("draft_written_at"))
+        try:
+            if since is None:
+                raise ValueError("the draft's time is missing")
+            why = await self.activity_since(str(d.thread_ref), since)
+        except Exception as e:  # noqa: BLE001 - can't tell, so don't close
+            why = f"Athena couldn't check FreeScout for new messages before closing ({type(e).__name__})"
+        if why:
+            self.skip_close(d, why)
+            return self.open_status()
+        return status
 
     # FreeScout's API & Webhooks module (api-docs.freescout.net), as Athena reads it: GET /api/tags lists the helpdesk's
     # tags in pages (`_embedded.tags[].name`); GET /api/conversations/{id}?embed=tags returns the conversation's tags in
@@ -905,17 +937,19 @@ class FreeScout(Connector):
         r.raise_for_status()
 
     async def apply_tags(self, d: Delivery) -> None:
-        """After the reply is posted: add and remove the tags its draft asks for, keeping every other tag on the ticket.
-        Never raises: the reply went out, so a tag failure is recorded (`ticket_tags_error`) and never fails or repeats
-        the send. What changed goes in `ticket_tags`."""
+        """After the reply's send is recorded (the dispatcher calls this): add and remove the tags its draft asks for,
+        keeping every other tag on the ticket. Never raises: the reply went out, so a tag failure is recorded
+        (`ticket_tags_error`) and never fails or repeats the send. What changed goes in `ticket_tags`."""
         from ..redact import forget_known
-        from ..ticket_changes import TAG_KINDS, known, prefixes
+        from ..ticket_changes import TAG_KINDS, known, prefixes, tags_allowed
 
-        try:  # inside: a stored change Athena can't read must not mark a reply that went out as failed
+        try:  # inside: a stored change Athena can't read must not be taken for a failed send
             ticket = d.meta.get("ticket") or {}
             add, remove = list(ticket.get("tags_add") or []), list(ticket.get("tags_remove") or [])
             if (not add and not remove) or d.kind not in TAG_KINDS:
                 return
+            if not tags_allowed(self):
+                raise ValueError("changing tags on send was turned off for this connection after the draft was approved")
             allowed = prefixes(self)
             if add:  # checked again right before: a tag deleted in FreeScout since the draft would be created by the call
                 add = known(add, await self.helpdesk_tags(), allowed)

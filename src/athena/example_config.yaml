@@ -116,7 +116,8 @@ connectors:
     poll_seconds: 60
     # status_after_reply: active   # or pending: the ticket waits for the customer after a reply (a question always does)
     # allow_close_on_send: false   # true: a reviewer may approve a reply that closes its ticket; never auto-sent
-    # tag_prefixes: [flywp_]       # the only tags a reply may add or remove; Athena never creates a tag
+    # allow_tags_on_send: false    # true: a reply may add and remove tags FreeScout already has, after it is sent
+    # tag_prefixes: [flywp_]       # with tags on, the only tags a reply may add or remove; Athena never creates a tag
 
   # The same inbox without the API module, through freescout-mcp (https://github.com/ma-04/freescout-mcp),
   # logged in as a support agent. It has no send tool, so approved replies (and auto-acks) become FreeScout

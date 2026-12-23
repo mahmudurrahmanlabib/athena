@@ -401,8 +401,12 @@ class ChatBot(Connector):
     def card_text(self, draft: dict[str, Any]) -> tuple[str, str]:
         """(summary, body) of an approval card, made safe for a team channel."""
         summary = (f"**{self.escape(self.headline(draft))}**\n"
-                   f"Case: {self.escape(private(draft.get('case_title') or draft.get('case_id') or '-'))}\n"
-                   f"Reviewer note: {self.escape(private(draft.get('internal_summary') or '-'))}")
+                   f"Case: {self.escape(private(draft.get('case_title') or draft.get('case_id') or '-'))}\n")
+        if draft.get("ticket_line"):
+            # Issue 178: closing the ticket and its tags are part of what Approve does. Above the reviewer note, which
+            # has no length limit, so a long note can't push it past the card's cut while the button stays.
+            summary += f"Ticket: {self.escape(str(draft['ticket_line']))}\n"
+        summary += f"Reviewer note: {self.escape(private(draft.get('internal_summary') or '-'))}"
         from .. import verification  # it imports the dispatcher, which imports the connectors
 
         if checked := verification.card_line(draft.get("verification")):  # the claim check (features.draft_verification)
@@ -411,8 +415,6 @@ class ChatBot(Connector):
             summary += f"\nWritten by: {self.escape(str(draft['model']))}"
         if draft.get("judgments"):  # what Jev judged about the case (features.jev_supervisor)
             summary += f"\n{self.escape(str(draft['judgments']))}"
-        if draft.get("ticket_line"):  # issue 178: closing the ticket and its tags are part of what is approved
-            summary += f"\nTicket: {self.escape(str(draft['ticket_line']))}"
         summary += self._ext(draft.get("case_link"))
         body = draft.get("body") or ""
         shown = private(body[:MAX_BODY])

@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
-from . import permissions
+from . import permissions, ticket_changes
 from .connectors.chat_bot import Button, ChatBot, ChatMessage, Field, Row, private
 from .db import Approval, Case, Draft, Knowledge, QuestLog, ScheduledJob, TeamMember, now
 from .events import OPEN_STATUSES
@@ -494,7 +494,9 @@ class TeamDesk:
             for d in s.scalars(_drafts_in(scope, select(Draft).where(Draft.status == "pending", Draft.required_level <= who.max_level))
                                .order_by(Draft.created_at).limit(MAX_QUESTS)):
                 out.append(Quest(f"approval:{d.id}", "approval", f"Approve or reject {d.kind} {d.id} r{d.revision}"
-                                 + (f" on {d.case_id}" if d.case_id else ""), d.id, f"{base}/drafts/{d.id}",
+                                 + (f" on {d.case_id}" if d.case_id else "")
+                                 # issue 178: the quest's Approve button sends the ticket change too
+                                 + (f". Ticket: {said}" if (said := ticket_changes.line(d.meta)) else ""), d.id, f"{base}/drafts/{d.id}",
                                  f"{d.revision}:{d.content_hash[:16]}"))
             mine = self._mine(who)
             near = at - timedelta(minutes=policy.first_response_minutes / 2)

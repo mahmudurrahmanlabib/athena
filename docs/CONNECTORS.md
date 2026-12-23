@@ -28,7 +28,7 @@ raw list.
 
 | type | In | Out | Settings |
 |---|---|---|---|
-| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`), `mailbox_products` (`{mailbox id: product}`), `adds_signature` (default `true`: FreeScout signs every reply, so drafts end with the closing line and no name; see [PRODUCTS.md](PRODUCTS.md)), `send_mailboxes`, `sending`, `unmapped_sender`, `allow_http`, `status_after_reply`, `allow_close_on_send`, `tag_prefixes` (see "Sending through FreeScout" and "The ticket after a reply") |
+| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`), `mailbox_products` (`{mailbox id: product}`), `adds_signature` (default `true`: FreeScout signs every reply, so drafts end with the closing line and no name; see [PRODUCTS.md](PRODUCTS.md)), `send_mailboxes`, `sending`, `unmapped_sender`, `allow_http`, `status_after_reply`, `allow_close_on_send`, `allow_tags_on_send`, `tag_prefixes` (see "Sending through FreeScout" and "The ticket after a reply") |
 | `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders`, `adds_signature` (default `true`, as above) |
 
 Each person's own FreeScout (through one shared freescout-mcp) is separate from these: see "Each person's own FreeScout" below.
@@ -142,10 +142,14 @@ With `features: {helpdesk_send_guard: true}`:
 
 ### The ticket after a reply
 
-The `freescout` connector sets the conversation's status on every reply it posts, and a reply can close the ticket and
-change its tags. All of it is on the draft card (console, chat app, Slack, Mattermost, Telegram) before anyone
-approves, and part of the revision's content hash: a reviewer who changes the words, the close or the tags makes a new
-revision, and an approval of an older one sends nothing.
+The `freescout` connector sets the conversation's status on every reply it posts, and where the connection allows it a
+reply can close the ticket and change its tags. With `allow_close_on_send` and `allow_tags_on_send` both off (the
+defaults) a reply is posted exactly as before and no tag endpoint is ever called. Every place a person can approve or
+sees a pending draft shows the change first, as one line ("Closes the ticket after sending · Tags: + flywp_waiting"):
+the console, the chat app, Slack, Mattermost and Telegram cards (above the reviewer note, so a long note never cuts it
+off), `/approvals`, the terminal's approve menu, Hello Athena's approval tasks, and over MCP `my_queue` and `get_case`
+(`ticket` and `ticket_line` on each draft). The change is part of the revision's content hash: a reviewer who changes
+the words, the close or the tags makes a new revision, and an approval of an older one sends nothing.
 
 - `status_after_reply: active` (default) or `pending`: the status a reply, follow-up or resolution leaves the ticket in.
   A question to the customer (`info_request`) always leaves it `pending`; an acknowledgment always `active`.
@@ -155,18 +159,28 @@ revision, and an approval of an older one sends nothing.
   says that closing on send is off for this connection. Only a reply, follow-up or resolution can close the ticket;
   a question to the customer or an acknowledgment can't. A draft that closes the ticket always waits for a person:
   auto-send holds it (`closes_ticket`). A draft that only changes tags is held by the usual auto-send rules, no others.
-- `tags_add` / `tags_remove` on `draft_reply`: tags set when the reply is sent. Only tags that already exist in
-  FreeScout, and only those starting with one of `tag_prefixes` when it is set (`tag_prefixes: [flywp_]`). Any other
-  tag refuses the draft, naming the closest existing ones. When FreeScout's tag list can't be read (or has more pages
-  than Athena reads), the model's draft is written without the tag change and says so, and a reviewer's change is
-  refused with the reason so they can try again; saving new words with the same tags doesn't ask FreeScout at all.
-  At most 50 tags a list, 100 characters a tag. Athena never creates a tag.
-- After the reply is posted Athena reads the conversation's tags, checks the added ones still exist, and sends the
-  merged list, so tags already on the ticket stay. A tag call that fails never fails or repeats the send: the reply is
-  recorded as sent once, and the case timeline says "sent, tags not applied" with the reason.
-- `dispatch.sent` records `ticket_status`, and `tags_added`, `tags_removed` or `tags_error`; the case timeline gets a
-  line when the status differs from before (anything but `pending` after a question, `active` after the rest) or tags
-  were asked for.
+- Right before a send that would close, Athena reads the conversation in FreeScout. If the customer or a teammate wrote
+  after the reply was first drafted (before any reviewer's edit), or the conversation can't be read, the reply goes out
+  with the usual status instead and the ticket stays open: never a close on a failed read. The case timeline says "the
+  ticket was left open" and why, and the audit log has `dispatch.close_skipped` with the reason. The same happens when
+  closing on send was turned off after the draft was approved.
+- `allow_tags_on_send: true` (off by default): `draft_reply` may carry `tags_add` / `tags_remove`. With the setting
+  off, `draft_reply` and a reviewer's edit drop the tags and the draft says that changing tags on send is off for this
+  connection, without asking FreeScout anything. With it on, only tags that already exist in FreeScout, and only those
+  starting with one of `tag_prefixes` when it is set (`tag_prefixes: [flywp_]`), a further limit. Any other tag refuses
+  the draft, naming the closest existing ones. A tag name can't contain a comma (forms separate names with commas, so
+  such a name could never be asked for in one); a list holding one is refused in words. When FreeScout's tag list can't
+  be read (or has more pages than Athena reads), the model's draft is written without the tag change and says so, and a
+  reviewer's change is refused with the reason so they can try again; saving new words with the same tags doesn't ask
+  FreeScout at all. At most 50 tags a list, 100 characters a tag. Athena never creates a tag.
+- Tags are a second step, after the send is recorded exactly as without them (one `dispatch.sent`, the reply on the
+  case as Athena's own, so a poll in between never takes it for a teammate's). Athena then reads the conversation's
+  tags, checks the added ones still exist (and the setting is still on), and sends the merged list, so tags already on
+  the ticket stay. The step has its own audit line, `dispatch.tags_set` (`tags_added`, `tags_removed`) or
+  `dispatch.tags_failed` (`error`), and its own timeline line ("Tags after the reply: …" or "The reply was sent; its
+  tags were not changed: …"). A tag failure never fails, repeats or re-opens the send.
+- `dispatch.sent` records `ticket_status`, and `ticket_note` when a close didn't happen; the case timeline gets a line
+  when the status differs from before (anything but `pending` after a question, `active` after the rest).
 
 FreeScout's API (api-docs.freescout.net) as Athena uses it: `GET /api/tags` lists the helpdesk's tags in pages,
 `GET /api/conversations/{id}?embed=tags` lists a conversation's, and `PUT /api/conversations/{id}/tags` replaces the

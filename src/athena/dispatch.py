@@ -708,6 +708,8 @@ class Dispatcher:
         sender = {k: delivery.meta[k] for k in ("sent_as", "sender_note") if delivery.meta.get(k)}  # who it went out as (plan 037)
         self.db.audit(self.org_id, actor, "dispatch.sent", d.case_id, draft_id=draft_id, kind=kind, provider_ref=out.provider_ref,
                       **({"waited_min": waited} if waited is not None else {}), **sender, **ticket_changes.sent(kind, delivery.meta)[0])
+        if skipped := delivery.meta.get("ticket_close_skipped"):  # issue 178: approved to close, but left open
+            self.db.audit(self.org_id, actor, "dispatch.close_skipped", d.case_id, draft_id=draft_id, reason=str(skipped)[:500])
         for other in stale:  # after the send is recorded: a failure here must not undo it
             try:
                 self.withdraw(other, actor=actor, code="answered", via="send", reason=f"draft {draft_id} answered the customer first")
@@ -718,6 +720,7 @@ class Dispatcher:
                 await cb(d)
             except Exception:
                 log.exception("on_sent hook failed for %s", draft_id)
+        await self._after_tags(connector_name, delivery, d.case_id, actor)
         return out
 
     def _send_context(self, s: Any, d: Draft, out_id: str, retry_of: datetime | None) -> dict[str, Any]:
@@ -729,6 +732,9 @@ class Dispatcher:
                                                             Approval.decision == "approve").order_by(Approval.created_at.desc()))
         if approver:
             extra["approved_by"] = approver
+        if ((d.meta or {}).get(ticket_changes.KEY) or {}).get("close"):
+            # issue 178: a send that closes looks for messages since the reply was first written, before any edit
+            extra["draft_written_at"] = self._first_written(s, d).isoformat()
         if self.config.feature("helpdesk_send_guard"):
             drafts = select(Draft.id).where(Draft.case_id == d.case_id) if d.case_id else select(Draft.id).where(Draft.id == d.id)
             first = s.scalar(select(func.min(Outbound.created_at)).where(
@@ -738,6 +744,39 @@ class Dispatcher:
             if first is not None:
                 extra["resend_since"] = first.isoformat()
         return extra
+
+    @staticmethod
+    def _first_written(s: Any, d: Draft) -> datetime:
+        """When the first revision of this draft was written: an edit is a new draft that points back (`edited_from`)."""
+        first, seen = d, {d.id}
+        while (back := (first.meta or {}).get("edited_from")) and back not in seen and len(seen) < 100:
+            seen.add(back)
+            if (older := s.get(Draft, back)) is None:
+                break
+            first = older
+        return first.created_at
+
+    async def _after_tags(self, connector_name: str, delivery: Delivery, case_id: str | None, actor: str) -> None:
+        """Issue 178: the tags a sent reply asks for, set after its send is recorded, so a poll in between already knows
+        the reply is Athena's and a failure here can't touch the send. Audited and put on the case either way; never
+        raises, never retries, never re-opens the send."""
+        if not ticket_changes.asks_tags(delivery.meta) or delivery.kind not in ticket_changes.TAG_KINDS:
+            return
+        step = getattr(self.connectors.get(connector_name), "apply_tags", None)
+        if step is None:
+            return
+        try:
+            await step(delivery)
+        except Exception as e:  # noqa: BLE001 - apply_tags records its own failures; this is the one it didn't expect
+            delivery.meta["ticket_tags_error"] = forget_known(f"{type(e).__name__}: {str(e)[:300]}")
+        try:
+            action, fields, note = ticket_changes.tagged(delivery.meta)
+            if case_id:
+                with self.db.session() as s:
+                    s.add(Message(case_id=case_id, direction="internal", author="athena", body=note))
+            self.db.audit(self.org_id, actor, action, case_id, draft_id=delivery.draft_id, **fields)
+        except Exception:
+            log.exception("recording the tags of %s failed", delivery.draft_id)
 
     def _refused(self, draft_id: str, out_id: str, actor: str, reason: str, *, keep: str | None = None) -> None:
         """A connector's guardrail refused the send (plan 037). Nothing left Athena, so this is not a failure: the draft

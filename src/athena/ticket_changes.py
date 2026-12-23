@@ -35,10 +35,14 @@ def clean(close: Any = None, tags_add: Any = None, tags_remove: Any = None) -> d
 def _names(key: str, tags: Any) -> list[str]:
     if tags is None:
         return []
-    if isinstance(tags, str):
+    if isinstance(tags, str):  # a form's text box: commas separate the names
         tags = tags.split(",")
     elif not isinstance(tags, (list, tuple)) or not all(isinstance(t, str) for t in tags):
         raise ValueError(f"{key} is a list of tag names")
+    elif bad := [t.strip() for t in tags if "," in t]:
+        # Every form that edits tags (the console, the chat app) separates names with commas, so a name with one
+        # would come back as two tags the next time a reviewer saves the draft.
+        raise ValueError(f"a tag name can't contain a comma: '{bad[0][:MAX_TAG_LENGTH]}'")
     names: list[str] = []
     seen: set[str] = set()
     for t in tags:
@@ -64,8 +68,22 @@ def prefixes(conn: Any) -> list[str]:
 
 def close_allowed(conn: Any) -> bool:
     """Setting `allow_close_on_send` (off by default): a reply may close the ticket when it is sent."""
-    value = conn.setting("allow_close_on_send") if conn is not None else None
+    return _on(conn, "allow_close_on_send")
+
+
+def tags_allowed(conn: Any) -> bool:
+    """Setting `allow_tags_on_send` (off by default): a reply may add and remove the ticket's tags after it is sent."""
+    return _on(conn, "allow_tags_on_send")
+
+
+def _on(conn: Any, name: str) -> bool:
+    value = conn.setting(name) if conn is not None else None
     return value is True or str(value).strip().lower() in ("true", "yes", "on", "1")
+
+
+def asks_tags(meta: dict[str, Any] | None) -> bool:
+    ticket = (meta or {}).get(KEY) or {}
+    return bool(ticket.get("tags_add") or ticket.get("tags_remove"))
 
 
 async def check(conn: Any, kind: str, ticket: dict[str, Any], *, strict: bool = False) -> tuple[dict[str, Any], list[str]]:
@@ -92,6 +110,11 @@ async def check(conn: Any, kind: str, ticket: dict[str, Any], *, strict: bool = 
     if ticket.get("close") and not close_allowed(conn):
         ticket.pop("close")
         notes.append("closing on send is off for this connection (allow_close_on_send), so this reply won't close the ticket")
+    if (ticket.get("tags_add") or ticket.get("tags_remove")) and not tags_allowed(conn):
+        ticket.pop("tags_add", None)
+        ticket.pop("tags_remove", None)
+        notes.append("changing tags on send is off for this connection (allow_tags_on_send), so this reply won't change "
+                     "the ticket's tags")
     if ticket.get("tags_add") or ticket.get("tags_remove"):
         try:
             existing = await conn.helpdesk_tags()
@@ -145,11 +168,20 @@ def line(meta: dict[str, Any] | None) -> str:
     return " · ".join(parts + [n[:1].upper() + n[1:] for n in notes])
 
 
+def shown(meta: dict[str, Any] | None) -> dict[str, Any]:
+    """The ticket change for a surface that lists a draft for approval: the stored change and its line, or nothing
+    when the draft changes nothing, so a draft without one reads as it always has."""
+    ticket = (meta or {}).get(KEY) or {}
+    said = line(meta)
+    return {"ticket": ticket, "ticket_line": said} if ticket or said else {}
+
+
 def sent(kind: str, meta: dict[str, Any]) -> tuple[dict[str, Any], str]:
-    """After a send: the fields for its audit line, and a sentence for the case timeline. The connector records what it
-    set in the delivery's meta (`ticket_status`, `ticket_tags`, `ticket_tags_error`). The timeline gets a line only when
-    something differs from what every send did before (pending after an information request, active after the rest), so
-    a connection on its defaults reads as it always has."""
+    """After a send: the status it set, for its audit line, and a sentence for the case timeline. The connector records
+    what it set in the delivery's meta (`ticket_status`, and `ticket_note` when a close it was asked for didn't happen).
+    The timeline gets a line only when something differs from what every send did before (pending after an information
+    request, active after the rest), so a connection on its defaults reads as it always has. Tags come after the send
+    is recorded, on their own line (`tagged`)."""
     fields: dict[str, Any] = {}
     words = []
     if meta.get("ticket_status"):
@@ -159,15 +191,20 @@ def sent(kind: str, meta: dict[str, Any]) -> tuple[dict[str, Any], str]:
     if meta.get("ticket_note"):
         fields["ticket_note"] = meta["ticket_note"]
         words.append(meta["ticket_note"])
-    applied = meta.get("ticket_tags") or {}
-    if applied:
-        fields["tags_added"], fields["tags_removed"] = applied.get("added", []), applied.get("removed", [])
-        changes = [f"+ {t}" for t in fields["tags_added"]] + [f"− {t}" for t in fields["tags_removed"]]
-        words.append("tags " + (", ".join(changes) if changes else "already as asked"))
-    if meta.get("ticket_tags_error"):
-        fields["tags_error"] = meta["ticket_tags_error"]
-        words.append(f"sent, tags not applied: {meta['ticket_tags_error']}")
     return fields, ("Sent; " + "; ".join(words) + ".") if words else ""
+
+
+def tagged(meta: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
+    """After the tag step: its audit action, the fields for that line, and a sentence for the case timeline. The
+    connector records what changed in `ticket_tags`, or why nothing did in `ticket_tags_error`."""
+    if meta.get("ticket_tags_error"):
+        error = meta["ticket_tags_error"]
+        return "dispatch.tags_failed", {"error": error}, f"The reply was sent; its tags were not changed: {error}."
+    applied = meta.get("ticket_tags") or {}
+    added, removed = list(applied.get("added", [])), list(applied.get("removed", []))
+    changes = [f"+ {t}" for t in added] + [f"− {t}" for t in removed]
+    return ("dispatch.tags_set", {"tags_added": added, "tags_removed": removed},
+            "Tags after the reply: " + (", ".join(changes) if changes else "already as asked") + ".")
 
 
 async def revise(conn: Any, kind: str, meta: dict[str, Any] | None, given: dict[str, Any]) -> tuple[dict[str, Any], list[str]] | None:

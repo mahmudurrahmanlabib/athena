@@ -37,7 +37,7 @@ from mcp.server.auth.provider import (
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from sqlalchemy import select
 
-from . import investigations, permissions
+from . import investigations, permissions, ticket_changes
 from .db import Case, new_id, now
 from .db_mcp import OAuthClient, OAuthCode, OAuthRequest
 from .db_mcp import OAuthToken as TokenRow
@@ -416,6 +416,8 @@ def my_queue(athena: Athena, p: Principal) -> dict[str, Any]:
                 drafts.append({"draft_id": d.id, "revision": d.revision, "content_hash": d.content_hash, "kind": d.kind,
                                "level": d.required_level, "case_id": d.case_id, "body": d.body[:1500],
                                "internal_summary": d.internal_summary,
+                               # issue 178: approving this sends the ticket change with the words (`ticket`, `ticket_line`)
+                               **ticket_changes.shown(d.meta),
                                # A hand-over from an external agent: approve_draft refuses it here, a person approves it in Athena.
                                **({"from_external_agent": True} if investigations.of(d) else {})})
     return {"cases": rows[:50], "approvals": drafts[:30], "you": {"id": p.id, "role": p.role, "max_level": p.max_level}}
