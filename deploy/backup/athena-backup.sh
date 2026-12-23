@@ -64,6 +64,10 @@ override=$(printf '%s\n' "$athena_out" | sed -n 2p)
 if [ -n "$override" ]; then
     copy_out athena "$override"
 fi
+trusted=$(printf '%s\n' "$athena_out" | sed -n 3p)  # which secrets are an Admin's: belongs to that override
+if [ -n "$trusted" ]; then
+    copy_out athena "$trusted"
+fi
 chats_db=$(printf '%s\n' "$chats_out" | tail -n 1)
 [ -n "$chats_db" ] || { echo "athena-backup: the chat app's backup printed no file" >&2; exit 1; }
 copy_out agentwebui "$chats_db"
@@ -76,6 +80,7 @@ prune() {  # prune GLOB (relative to $DEST, unquoted on purpose so it expands): 
 cd "$DEST"
 prune 'athena-[0-9]*T[0-9]*Z.db'
 prune 'athena.override-[0-9]*T[0-9]*Z.yaml'
+prune 'athena.override-[0-9]*T[0-9]*Z.trusted.json'
 prune 'chats-[0-9]*-[0-9]*.db'
 
 offsite="kept on this server only (set ATHENA_BACKUP_REMOTE to copy them off it)"

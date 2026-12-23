@@ -69,6 +69,11 @@ change settings or behavior, and its entry says how.
 
 ### Changed
 
+- **Hide** a model provider or an agent you don't use in Settings → Providers and agents: it leaves your pickers on this
+  browser, stays set up, and is under **Hidden** on the same page with **Show again**. AI hidden in Athena leaves the
+  model menu and no longer counts as "not set up".
+- **Add an agent** offers Antigravity (`agy acp`) in place of Gemini CLI, which Google has moved to it. An agent already
+  set up with `AGENT_GEMINI_COMMAND` keeps working.
 - The Python package, the command, the systemd service and the install script's paths are all named `agentwebui`:
   run `agentwebui` (and `agentwebui backup`), and the install script uses `/opt/agentwebui`, `/etc/agentwebui` and
   `/var/lib/agentwebui`. Browser settings, sign-ins and `.env` settings are unchanged. Docker setups need nothing: the

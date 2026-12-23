@@ -23,6 +23,7 @@ from athena import access, cli, permissions, product_voice
 from athena.db import AuditEvent, Case, Draft, Knowledge, Message, Product
 from athena.db_sources import ProductProposal
 from athena.dispatch import DispatchError
+from athena.identity import CLI
 from athena.knowledge import InternalQuote, reply_check
 from athena.onboarding import ProductSettingsProposal
 from athena.runtime import Athena
@@ -93,7 +94,7 @@ def sent_before(athena: Athena, case_id: str, body: str) -> None:
 def test_the_migration_runs_twice_and_keeps_the_rules(tmp_path):
     athena = build(tmp_path)
     set_rules(athena, "FlyWP", RULES)
-    migration = importlib.import_module("athena.migrations.1416_product_reply_rules")
+    migration = importlib.import_module("athena.migrations.1702_product_reply_rules")
     migration.upgrade(athena.db.engine)
     migration.upgrade(athena.db.engine)  # `athena serve` and `athena acp` may both start against one database
     assert product(athena, "FlyWP").reply_rules == RULES
@@ -184,7 +185,7 @@ def with_accounts(tmp_path: Any, monkeypatch: Any, **features: bool) -> Athena:
     athena.accounts.hasher = FAST  # type: ignore[union-attr]
     for email, role, name in (("ada@example.com", "admin", "Ada Admin"), ("sam@example.com", "engineer", "Sam Rivera"),
                               ("nadia@example.com", "lead", "Nadia Karim"), ("vic@example.com", "viewer", "Vic Viewer")):
-        user, temp = athena.accounts.create(email=email, role=role, name=name, by="test")  # type: ignore[union-attr]
+        user, temp = athena.accounts.create(email=email, role=role, name=name, by=CLI)  # type: ignore[union-attr]
         athena.accounts.change_password(user.id, temp, PW)  # type: ignore[union-attr]
     return athena
 
@@ -1645,6 +1646,41 @@ async def test_a_telegram_card_that_cannot_show_everything_has_no_approve(tmp_pa
     buttons = [b["callback_data"][:2] for b in sent[0]["reply_markup"]["inline_keyboard"][0]]
     assert ("a:" in buttons) == approvable and "r:" in buttons
     assert sent[0]["text"].startswith(CONSOLE_ONLY) == (not approvable)
+
+
+# Discord shows the summary in an embed cut at 1,900 characters and the reply in one cut at 3,600 (main's #175).
+DISCORD_CASES = {"one note": (1, LIST_REPLY, True), "forty notes": (40, LIST_REPLY, False),
+                 "a long reply": (1, "Hi! " + "Please try again. " * 250, False), "a long plain reply": (0, "Hi! " + "Try. " * 900, True)}
+
+
+def discord_bot(athena: Athena) -> Any:
+    from athena.connectors.discord import Discord
+
+    return Discord("dc", {"bot_token": "fake-token", "channel": "100000000000000001"}, athena.ctx)
+
+
+@pytest.mark.parametrize("case", list(DISCORD_CASES), ids=list(DISCORD_CASES))
+async def test_a_discord_card_that_cannot_show_everything_has_no_approve(tmp_path, case):
+    from athena.connectors.chat_bot import CONSOLE_ONLY
+
+    n, body, approvable = DISCORD_CASES[case]
+    athena = build(tmp_path, discord_bot=True)
+    draft = await card_draft(athena, many_notes(n) if n else None, body)
+    card = discord_bot(athena)._message("Approval needed", draft, None)
+    ids = [b.get("custom_id", "") for bar in card["components"] for b in bar["components"]]
+    assert any(i.startswith("athena_approve|") for i in ids) == approvable and any(i.startswith("athena_reject|") for i in ids)
+    assert (CONSOLE_ONLY in card["content"]) == (not approvable)
+
+
+async def test_a_discord_card_shows_the_list_line_and_the_quote_line(tmp_path):
+    athena = build(tmp_path, discord_bot=True)
+    meta = {**many_notes(1), "internal_quote": [{"knowledge_id": "k2", "title": "Ticket note"}]}
+    draft = await card_draft(athena, meta)
+    card = discord_bot(athena)._message("Approval needed", draft, None)
+    summary = card["embeds"][0]["description"]
+    assert "Repeats an internal note word for word" in summary and "Ticket note" in summary
+    assert all(label in summary for label in FIELDS.split(", "))
+    assert any(b.get("custom_id", "").startswith("athena_approve|") for bar in card["components"] for b in bar["components"])
 
 
 async def test_the_chat_app_card_gets_the_whole_line_and_the_whole_reply(tmp_path, monkeypatch):

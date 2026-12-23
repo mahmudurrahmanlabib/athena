@@ -75,6 +75,12 @@ class Mattermost(ChatBot):
         """No @channel/@here/@user pings and no Markdown links from untrusted text."""
         return text.replace("@", "@​").replace("[", "\\[").replace("]", "\\]")
 
+    def plain(self, text: str) -> str:
+        """Every Markdown mark escaped. The backslash first: `\\[words](address)` would otherwise come out as a live link. The
+        angle brackets become look-alikes, because Mattermost also reads Slack's <address|words>."""
+        text = re.sub(r"([\\`*~\[\]|!#]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9]))", r"\\\1", text.replace("<", "‹").replace(">", "›"))
+        return re.sub(r"@(?!\u200b)", "@\u200b", text)
+
     def _button(self, b: Button) -> dict[str, Any] | None:
         if b.url:
             return None  # Mattermost buttons can't open links: they go in the text instead
@@ -86,13 +92,16 @@ class Mattermost(ChatBot):
 
     def card(self, draft: dict[str, Any], outcome: str | None = None) -> list[dict[str, Any]]:
         summary, body = self.card_text(draft)
-        text = f"{summary}\n\n{body}"
-        if draft.get("console_url"):
-            text += f"\n\n[Edit in console]({draft['console_url']})"
-        whole = outcome is not None or approvable_card(draft, (text, 7000))
+        edit = f"\n\n[Edit in console]({draft['console_url']})" if draft.get("console_url") else ""
+        room = max(6998 - len(body[:4000]) - len(edit), 1)  # the reply and the way to the console have their room first
+        whole = outcome is not None or approvable_card(draft, (summary, room), (body, 4000))
         if not whole:  # first, so the cut can't take it
-            text = f"**{CONSOLE_ONLY}**\n\n{text}"
-        attachment: dict[str, Any] = {"fallback": self.headline(draft), "text": text[:7000]}
+            summary = f"**{CONSOLE_ONLY}**\n\n{summary}"
+        body = body[:4000]
+        text = f"{summary if len(summary) <= room else summary[:room - 1] + '…'}\n\n{body}{edit}"
+        attachment: dict[str, Any] = {"fallback": self.headline(draft), "text": text}
+        if found := self.evidence_block(draft, 3000):  # its own field, below the text: long evidence can't cut the reply
+            attachment["fields"] = [{"title": found[0], "value": found[1], "short": False}]
         if outcome:
             attachment["text"] += f"\n\n{outcome}"
         else:

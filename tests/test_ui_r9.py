@@ -11,6 +11,7 @@ from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 
 from athena.config import FEATURES
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.web import ui
 from athena.web.app import create_app
@@ -30,9 +31,9 @@ def athena(tmp_path, monkeypatch) -> Athena:
     features.pop("hybrid_search", None)
     a = Athena(make_config(tmp_path, features=features, products=["Klasio"]), client=FakeClient([]))
     a.accounts.hasher = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
-    user, temp = a.accounts.create(email="admin@example.com", role="admin", by="test", name="Ada")
+    user, temp = a.accounts.create(email="admin@example.com", role="admin", by=CLI, name="Ada")
     a.accounts.change_password(user.id, temp, PW)
-    a.accounts.create(email="sam@example.com", role="engineer", by="test", name="Sam Rivera")
+    a.accounts.create(email="sam@example.com", role="engineer", by=CLI, name="Sam Rivera")
     return a
 
 
@@ -161,7 +162,7 @@ def test_a_settings_page_added_with_one_registration_lands_beside_its_neighbours
 
 
 def test_an_engineer_has_no_settings_home(athena):
-    user, temp = athena.accounts.create(email="eli@example.com", role="engineer", by="test", name="Eli")
+    user, temp = athena.accounts.create(email="eli@example.com", role="engineer", by=CLI, name="Eli")
     athena.accounts.change_password(user.id, temp, PW)
     with TestClient(create_app(athena, run_loop=False)) as c:
         assert c.post("/api/auth/login", json={"email": "eli@example.com", "password": PW}).status_code == 200

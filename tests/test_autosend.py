@@ -14,7 +14,7 @@ from sqlalchemy import select
 from athena.autosend import _MONEY as MONEY
 from athena.autosend import _PROMISE as PROMISE
 from athena.autosend import DELAY, LATE, ROUTINE_MAX_CHARS, matches, pause, plan_auto_send, resume
-from athena.db import Approval, AuditEvent, Case, Customer, Draft, Message, Product, now
+from athena.db import Approval, AuditEvent, Case, Customer, Draft, Message, Outbound, Product, now
 from athena.db_autosend import AutoSend
 from athena.db_flags import CaseFlag
 from athena.profile import update_profile
@@ -647,6 +647,20 @@ async def test_an_auto_send_waits_when_the_helpdesk_check_fails(tmp_path, monkey
     await athena.supervisor.tick(now() + DELAY + timedelta(seconds=1))
     assert sent_bodies(athena) == [] and athena.dispatcher.get(answered.id).status == "superseded"
     assert rows(athena)[-1].status == "failed" and "Tom already answered" in rows(athena)[-1].reason
+
+
+async def test_after_a_send_nobody_can_confirm_auto_send_waits_for_a_person(tmp_path, monkeypatch):
+    athena = build(tmp_path)
+    case_id = await new_case(athena)
+    lost = athena.dispatcher.create_draft(kind="reply", body="An earlier answer.", case_id=case_id)
+    draft = await reply(athena, case_id)
+    assert verdict(athena, draft).plan is not None
+    monkeypatch.setattr(athena.connectors.get("desk"), "resends_unknown", False, raising=False)
+    with athena.db.session() as s:
+        s.add(Outbound(draft_id=lost.id, idempotency_key=f"{lost.id}:r1", connector="desk", status="unknown", attempts=1))
+    assert verdict(athena, draft).reason == "last_send_unsure"
+    assert await athena.supervisor.autosend.tick(now() + DELAY + timedelta(seconds=1)) == 0
+    assert athena.dispatcher.get(draft.id).status == "pending" and sent_bodies(athena) == []
 
 
 async def test_a_persons_approval_still_sends_when_the_check_fails(tmp_path, monkeypatch):

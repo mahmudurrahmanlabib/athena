@@ -33,6 +33,7 @@ def test_an_empty_glance_is_all_zeros(tmp_path):
 
 async def test_the_glance_counts_what_needs_you_and_whats_new_today(tmp_path):
     athena = build(tmp_path)
+    athena.config.policy.auto_acknowledge = True
     at = now()
     sla = timedelta(minutes=athena.config.policy.first_response_minutes)
     c1 = await case(athena, 1)

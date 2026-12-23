@@ -11,6 +11,7 @@ import os
 import secrets
 import sys
 import threading
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -44,9 +45,21 @@ def _banner() -> None:
 
 
 def _athena(args: argparse.Namespace) -> Any:
+    from . import running
     from .runtime import Athena
 
-    return Athena(load_config(args.config))
+    cfg = load_config(args.config)
+    _in_use(cfg.data_dir, running.announce)
+    return Athena(cfg)
+
+
+def _in_use(data_dir: str, announce: Any) -> Any:
+    from .running import RunningError
+
+    try:
+        return announce(data_dir)
+    except RunningError as e:
+        sys.exit(f"athena can't start: {e}.")
 
 
 def _clear_stale_run_folders(athena: Any) -> threading.Thread:
@@ -67,10 +80,12 @@ def _clear_stale_run_folders(athena: Any) -> threading.Thread:
 
 def _init(target: Path) -> None:
     """Writes athena.yaml with its database beside it, plus a .env of fresh tokens if there isn't one."""
+    from . import running
     from .runtime import Athena
 
     home = target.parent.resolve()
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _in_use(os.environ.get("ATHENA_DATA_DIR") or str(home / "data"), running.announce)
     target.write_text(EXAMPLE.read_text().replace("data_dir: ./data", f"data_dir: {home / 'data'}", 1))
     env = home / ".env"
     if not env.exists():
@@ -189,6 +204,7 @@ def _mcp_http(args: argparse.Namespace) -> None:
     the proactive loop (run `athena serve` for that)."""
     import uvicorn
 
+    from . import running
     from .runtime import Athena
     from .web.app import create_app
 
@@ -196,6 +212,7 @@ def _mcp_http(args: argparse.Namespace) -> None:
     if not cfg.feature("accounts"):
         raise SystemExit("The remote MCP server signs people in with Athena accounts: set `features: {accounts: true}` first.")
     cfg.features["remote_mcp"] = True
+    _in_use(cfg.data_dir, running.announce)
     athena = Athena(cfg)
     uvicorn.run(create_app(athena, run_loop=False), host=args.host or cfg.web.host, port=args.port or cfg.web.port,
                 log_level="info", proxy_headers=True)
@@ -465,12 +482,19 @@ def cmd_sync_helpdesk(args: argparse.Namespace) -> None:
 
 
 def cmd_backup(args: argparse.Namespace) -> None:
-    """A consistent copy of Athena's SQLite database (and the console's override file), safe while Athena runs.
-    Never copies .env: it holds the secrets, so it is backed up separately (docs/DEPLOYMENT.md, Backups)."""
+    """A consistent copy of Athena's SQLite database (and the console's override file with its record of trusted secrets),
+    safe while Athena runs.
+    Never copies .env: it holds the secrets, so it is backed up separately (docs/DEPLOYMENT.md, Backups).
+    With a word after it (create, list, restore) it is about whole archives instead: cmd_backup_archive."""
+    if args.what:
+        return cmd_backup_archive(args)
+    if args.force:
+        sys.exit("--force goes with: athena backup restore")
     import time
 
     from sqlalchemy.engine import make_url
 
+    from . import running
     from .backup import BackupError, backup_sqlite, copy_private, prune, verify
 
     cfg = load_config(args.config)
@@ -480,6 +504,7 @@ def cmd_backup(args: argparse.Namespace) -> None:
                  "with pg_dump (docs/DEPLOYMENT.md, Backups).")
     if args.keep < 1:
         sys.exit("--keep must be 1 or more")
+    _in_use(cfg.data_dir, running.announce)  # not in the middle of a restore: the copy would be half of each
     out = Path(args.out) if args.out else Path(args.config).resolve().parent / "backups"
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
@@ -496,12 +521,122 @@ def cmd_backup(args: argparse.Namespace) -> None:
         sys.exit(f"athena backup failed: {e}")
     copied = [target]
     if cfg.override_path and Path(cfg.override_path).is_file():
-        copied.append(copy_private(Path(cfg.override_path), out / f"athena.override-{stamp}.yaml"))
+        override = Path(cfg.override_path)
+        copied.append(copy_private(override, out / f"athena.override-{stamp}.yaml"))
+        # Which secrets are an Admin's and where they go (hashes only): restored with the override (config_layer.TrustRecord).
+        record = override.with_name(override.name + ".trusted.json")
+        if record.is_file():
+            copied.append(copy_private(record, out / f"athena.override-{stamp}.trusted.json"))
     # Only names this command writes are rotated, so backups made by hand in the same folder are left alone.
     prune(out, "athena-[0-9]*T[0-9]*Z.db", args.keep)
     prune(out, "athena.override-[0-9]*T[0-9]*Z.yaml", args.keep)
+    prune(out, "athena.override-[0-9]*T[0-9]*Z.trusted.json", args.keep)
     for path in copied:
         print(path)
+
+
+@contextlib.contextmanager
+def _backups(args: argparse.Namespace) -> Iterator[Any]:
+    """The backup service without the rest of Athena, holding the data folder so a restore can't start meanwhile."""
+    from . import running
+    from .backups import BackupService
+    from .db import Database
+    from .secretbox import SecretBox
+    from .storage import StorageService
+
+    cfg = load_config(args.config)
+    held = _in_use(cfg.data_dir, running.hold)
+    db = Database(cfg.db_url)
+    try:
+        db.create_all()
+
+        def box() -> SecretBox:
+            return SecretBox.from_env(cfg.data_dir)
+
+        yield BackupService(db, cfg, box, StorageService(db, cfg, box))
+    finally:
+        db.engine.dispose()
+        if held is not None:
+            held.close()
+
+
+def cmd_backup_archive(args: argparse.Namespace) -> None:
+    """athena backup create | list | restore <archive>: whole archives, as in Settings → Backups."""
+    from .backup import BackupError
+    from .storage import BACKENDS, StorageError
+
+    if args.what != "restore" and (args.archive or args.force):
+        sys.exit("an archive's name and --force go with: athena backup restore")
+    if args.what == "restore":
+        from .backup_restore import restore
+
+        if not args.archive:
+            sys.exit("which one? athena backup restore <file or name> (`athena backup list` shows them)")
+        try:
+            aside = restore(load_config(args.config), Path(args.config), args.archive, force=args.force)
+        except BackupError as e:
+            sys.exit(f"athena backup restore failed: {e}")
+        print("Restored. " + (f"What was here before is in {aside}: delete it once all is well. " if aside.exists() else "") + "Start Athena now.")
+        return
+    with _backups(args) as service:
+        if args.what == "create":
+            try:
+                row = service.run(service.begin(trigger="cli", by="cli"))
+            except BackupError as e:
+                sys.exit(f"athena backup create failed: {e}")
+            if row.status != "ok":
+                sys.exit(f"athena backup create failed: {row.error}")
+            print(f"{row.name} ({_size(row.size)}, {row.seconds:.0f} s) · {BACKENDS[row.destination]}")
+            return
+        for place in BACKENDS:
+            if place == "s3" and not service.storage.public()["s3"]["bucket"]:
+                continue
+            try:
+                service.reconcile(place)
+                for name, size in service.unlisted(place):
+                    print(f"{name}  {_size(size):>9}  found    {BACKENDS[place]}")
+            except StorageError as e:
+                print(f"{BACKENDS[place]} can't be listed: {e}", file=sys.stderr)
+        rows = service.rows(200)
+        for row in rows:
+            print(f"{row.name or '-'}  {_size(row.size) if row.size else '-':>9}  {row.status:<8} {BACKENDS[row.destination]}"
+                  + (f" · {service.local_time(row.started_at)}" if row.started_at else "") + (f" · {row.error}" if row.error else ""))
+        if not rows:
+            print("No backup was made yet: athena backup create", file=sys.stderr)
+
+
+def _size(n: int) -> str:
+    from .backups import size_words
+
+    return size_words(n)
+
+
+def cmd_storage_test(args: argparse.Namespace) -> None:
+    from .storage import BACKENDS, StorageError
+
+    try:
+        with _backups(args) as backups:
+            got = backups.storage.test()
+    except StorageError as e:
+        sys.exit(f"storage test failed: {e}")
+    print(f"{BACKENDS[got['backend']]}: works ({got['ms']} ms"
+          + (f", encrypted with {got['encryption']}, bucket versioning {'on' if got['versioning'] else 'off'}" if got["encryption"] else "") + ")")
+
+
+def cmd_storage_migrate(args: argparse.Namespace) -> None:
+    """Copy managed files between this server and the bucket. Safe to run again: it only takes what isn't there yet."""
+    from .storage import StorageError
+
+    try:
+        with _backups(args) as backups:
+            how: dict[str, Any] = {"remove_source": args.remove_source, "say": lambda m: print(m, file=sys.stderr)}
+            uploads, archives = backups.storage.migrate(args.to, **how), backups.migrate(args.to, **how)
+            got = {k: uploads[k] + archives[k] for k in uploads}
+    except StorageError as e:
+        sys.exit(f"storage migrate failed: {e}")
+    print(f"Moved {got['moved']} file{'' if got['moved'] == 1 else 's'} to {args.to}, each checked against its checksum.")
+    if got["failed"]:
+        sys.exit(f"{got['failed']} couldn't be moved and stay where they were. Run it again once that is fixed.")
 
 
 def cmd_doctor(args: argparse.Namespace) -> None:
@@ -787,11 +922,25 @@ def main(argv: list[str] | None = None) -> None:
     k.add_argument("--limit", type=int, default=None, help="at most this many conversations")
     k.set_defaults(fn=cmd_sync_helpdesk)
 
-    p = sub.add_parser("backup", help="a consistent copy of the SQLite database, safe while Athena runs (not .env)")
+    p = sub.add_parser("backup", help="a consistent copy of the SQLite database, safe while Athena runs (not .env); "
+                                      "or whole backups: create, list, restore")
+    p.add_argument("what", nargs="?", choices=("create", "list", "restore"),
+                   help="create a whole backup as Settings → Backups does, list them, or restore one. Leave out for a copy of the database alone")
+    p.add_argument("archive", nargs="?", help="with restore: the archive's file, or its name from `athena backup list`")
+    p.add_argument("--force", action="store_true", help="with restore: even while Athena runs")
     p.add_argument("--out", help="folder for the copies (default: backups/ beside athena.yaml)")
     p.add_argument("--keep", type=int, default=14, help="how many copies to keep in that folder (default 14)")
     p.add_argument("--verify", action="store_true", help="check the copy opens and passes SQLite's integrity check")
     p.set_defaults(fn=cmd_backup)
+
+    p = sub.add_parser("storage", help="where uploaded files are kept: test it, or move them (Settings → Storage)")
+    st = p.add_subparsers(dest="storage_command", required=True)
+    k = st.add_parser("test", help="write, read back and delete a tiny file in the storage in use")
+    k.set_defaults(fn=cmd_storage_test)
+    k = st.add_parser("migrate", help="copy Athena's files to the other storage, checking every copy")
+    k.add_argument("--to", choices=("local", "s3"), required=True)
+    k.add_argument("--remove-source", action="store_true", help="delete each file from the old storage once its copy is checked")
+    k.set_defaults(fn=cmd_storage_migrate)
 
     p = sub.add_parser("doctor", help="check configuration, credentials, connectors")
     p.set_defaults(fn=cmd_doctor)

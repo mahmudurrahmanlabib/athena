@@ -1,0 +1,109 @@
+{% extends "wizard.html" %}
+{% import "_ui.html" as ui %}
+{#- Settings → Services → Browser. web/companions.py: svc, test, may_change (Admins), tools_on (features.browser_tools),
+    token_from_env (BROWSER_SERVICE_TOKEN is set), private_on, products (id, name, domains). -#}
+{% set wizard_title = "Connections" %}
+{% set wizard_badge = "Admin setup" if in_setup else none %}
+{% set wizard_layout = "solo" %}
+{% set back_url = hub %}{% set back_label = "All connections" %}
+{% if may_change %}{% set continue_label = "Save" %}{% set continue_form = "browser-form" %}{% endif %}
+{% set locked = '' if may_change else ' disabled' %}
+{% block title %}Set up the browser{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/companions.css?v={{ static_v() }}">{% endblock %}
+{% block main_class %}cb-wide cb-modes{% endblock %}
+{% block wizard_top_end %}
+{%- set up = test and test.ok and svc.mode != 'off' %}
+<span class="cb-status {{ 'ok' if up and tools_on else 'bad' if test and not test.ok and svc.mode != 'off' else '' }}"><span class="dot" aria-hidden="true"></span>{% if svc.mode == 'off' %}Off{% elif up and tools_on %}Working{% elif up %}Running · tools off{% elif test %}Not working{% else %}Not tested{% endif %}</span>
+<a class="cb-close" href="{{ hub }}" aria-label="Close">{{ ui.icon('x', 16) }}</a>
+{% endblock %}
+{% block content %}
+{% if request.query_params.get('done') %}{{ ui.callout(request.query_params.get('done')|capitalize ~ '.', 'ok', role='status') }}{% endif %}
+{% if not may_change %}{{ ui.callout("Only Admins change these settings: they decide which sites Athena may open. You can run the test.", 'info') }}{% endif %}
+<form method="post" action="/settings/services/browser" id="browser-form" hidden><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="next" value="browser"></form>
+
+<div class="cb-hero">
+  <span class="tile">{{ ui.icon('globe', 24) }}</span>
+  <div class="cb-hero-text">
+    <h1>Set up the browser</h1>
+    <p>Athena opens a page the way a customer sees it, reads it and keeps a screenshot with the case. Clicking, typing and choosing wait for a person's approval.</p>
+  </div>
+  <div class="cb-mode">
+    <div class="seg" role="radiogroup" aria-label="Where the browser runs">
+      {% for v, l in [('bundled', 'Bundled'), ('existing', 'Your own'), ('off', 'Off')] %}<label><input type="radio" name="mode" value="{{ v }}" form="browser-form"{% if svc.mode == v %} checked{% endif %}{{ locked }}><span>{{ l }}</span></label>{% endfor %}
+    </div>
+    <p class="note">Bundled: the browser compose profile · Your own: Athena's browser service on another server · Off: no browser</p>
+  </div>
+</div>
+
+<div class="cb-cols">
+<div class="cb-main">
+  {% if not tools_on %}
+  {% call ui.callout(tone='warn', title="Athena can't use the browser yet") %}<span>The feature <code>browser_tools</code> is off. {% if may_change %}Turn it on under <a href="/settings/config">Settings → Configuration</a>, then restart Athena.{% else %}An Admin turns it on under Settings → Configuration.{% endif %}</span>{% endcall %}
+  {% endif %}
+
+  <section class="section" aria-labelledby="browser-where">
+    {{ ui.section_head("Where the browser runs", id="browser-where") }}
+    <div class="form-rows">
+      <div class="frow when bundled"><span class="frow-label">Compose profile</span><span class="frow-value cluster">{{ ui.tag('browser', mono=true) }}<span class="note">install.sh --with browser</span></span></div>
+      <div class="frow when existing"><label class="frow-label" for="browser-url">Address</label><input id="browser-url" type="url" name="url" form="browser-form" value="{{ svc.url if svc.mode == 'existing' else '' }}" placeholder="https://browser.internal.example.com" autocomplete="off"{{ locked }}></div>
+      <div class="frow when bundled existing"><label class="frow-label" for="browser-key">Secret</label><input id="browser-key" type="password" name="set_api_key" form="browser-form" value="{{ svc.secrets.get('api_key', '') }}" autocomplete="off"{{ locked }}>
+        <span class="frow-hint">{% if svc.secrets.get('api_key') %}<span class="mono">{{ svc.secrets.api_key }}</span> · encrypted{% if may_change %} <label class="check" style="vertical-align:middle;margin-left:10px"><input type="checkbox" name="clear_api_key" value="1" form="browser-form"> Forget this secret{% if token_from_env %} and use the one in the server's .env{% endif %}</label>{% endif %}{% elif svc.mode == 'bundled' and token_from_env %}Leave it empty: Athena uses BROWSER_SERVICE_TOKEN from the server's .env.{% else %}The service's BROWSER_SERVICE_TOKEN, at least 24 characters. For the bundled one, set it in the server's .env and leave this empty.{% endif %}</span></div>
+    </div>
+    <div class="when off">{{ ui.callout("Athena reads pages only through her simple web checks. She takes no screenshots.", 'info', title="No browser") }}</div>
+  </section>
+
+  <section class="section when bundled existing" aria-labelledby="browser-rules">
+    {{ ui.section_head("What Athena may open", id="browser-rules") }}
+    <div class="form-rows">
+      <div class="frow cb-stack"><label class="frow-label" for="browser-domains">Allowed sites</label><textarea id="browser-domains" name="set_domains" form="browser-form" rows="4" placeholder="example.com&#10;*.example.com" spellcheck="false"{{ locked }}>{{ svc.settings.get('domains', '') }}</textarea>
+        <span class="frow-hint">One per line. <code>example.com</code> is that site only; <code>*.example.com</code> is its subdomains. Empty: any public site. The list also covers what a page loads, such as fonts and scripts from other sites.</span></div>
+      <div class="frow cb-stack"><label class="frow-label" for="browser-vision">Screenshots</label><select id="browser-vision" name="set_vision" form="browser-form"{{ locked }}><option value="off"{% if svc.settings.get('vision') != 'on' %} selected{% endif %}>For people only</option><option value="on"{% if svc.settings.get('vision') == 'on' %} selected{% endif %}>The team's AI sees them too</option></select>
+        <span class="frow-hint">A screenshot can show personal data. With the second choice it is sent to Claude through the API; other AIs never get it.</span></div>
+    </div>
+    <p class="section-foot">Only http and https. {% if private_on %}<b>Addresses inside your network are allowed</b>, because diagnostics_allow_private_targets is on.{% else %}Addresses inside your network are always refused.{% endif %} We recommend a list: a page Athena reads could try to talk her into opening an address that gives away what she knows.</p>
+  </section>
+
+  {% if products %}
+  <section class="section when bundled existing" id="products" aria-labelledby="browser-products">
+    {{ ui.section_head("Fewer sites for one product", id="browser-products") }}
+    <div class="card cb-sites">
+      {% for x in products %}
+      <form method="post" action="/settings/services/browser/products"><input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="product_id" value="{{ x.id }}">
+        <label for="sites-{{ x.id }}">{{ x.name }}</label>
+        <textarea id="sites-{{ x.id }}" name="domains" rows="2" placeholder="Same as above" spellcheck="false"{{ locked }}>{{ x.domains|join('\n') }}</textarea>
+        {% if may_change %}<button class="sm" aria-label="Save the sites for {{ x.name }}">Save</button>{% endif %}
+      </form>
+      {% endfor %}
+    </div>
+    <p class="section-foot">For a case of this product, a site has to be on both lists. Empty: the list above alone decides.</p>
+  </section>
+  {% endif %}
+</div>
+
+<aside class="cb-aside" aria-label="About the browser">
+  <div class="card" id="test">
+    <div class="spread"><h2>Does it work?</h2><span class="note">{% if test %}{{ test.at[:16]|replace('T', ' ') }} UTC{% endif %}</span></div>
+    {% if test %}
+    <ul class="cb-tests">
+      {% for s in test.steps %}<li class="{{ 'ok' if s.ok else 'bad' if s.ok is false else 'wait' }}">{{ ui.icon('check-circle' if s.ok else 'x-circle' if s.ok is false else 'circle', 16) }}<span>{{ s.text }}{% if s.sub %}<small>{{ s.sub }}</small>{% endif %}</span></li>{% endfor %}
+    </ul>
+    {% else %}<p class="note mb-0">Not tested yet. The test starts the browser and opens no site.</p>{% endif %}
+    <form method="post" action="/settings/services/browser/test"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm block">{{ ui.icon('refresh', 16) }}{{ 'Run test again' if test else 'Test the browser' }}</button></form>
+  </div>
+
+  <div class="card">
+    <h2>What Athena does with it</h2>
+    <ul class="cb-levels">
+      <li>{{ ui.icon('globe', 16) }}<span><b>Reads on her own (L1).</b> She opens a page, reads it, its messages and its requests, and takes screenshots.</span></li>
+      <li>{{ ui.icon('check-circle', 16) }}<span><b>Changes wait for a person (L4).</b> The reviewer sees the page first. An approval works on that page only, for at most 30 minutes.</span></li>
+      <li>{{ ui.icon('layers', 16) }}<span><b>Screenshots stay with the case.</b> People who may see the case can open them. They are never sent to a customer.</span></li>
+      <li>{{ ui.icon('lock', 16) }}<span><b>No sign-in.</b> She can't type passwords or sign in to a site. Each run starts with an empty browser that closes at the end.</span></li>
+    </ul>
+  </div>
+</aside>
+</div>
+
+{% call ui.dev_details() %}
+<p class="note mb-0">Tools: <code>browser_navigate</code>, <code>browser_snapshot</code>, <code>browser_screenshot</code>, <code>browser_wait_for</code>, <code>browser_console</code>, <code>browser_network</code>, <code>browser_close</code> (L1); <code>browser_click</code>, <code>browser_type</code>, <code>browser_select</code> (L4). API: <code>PUT /api/services/browser</code>, <code>POST /api/services/browser/test</code>. See docs/DEPLOYMENT.md (The browser).</p>
+{% endcall %}
+{% endblock %}

@@ -53,7 +53,7 @@ Athena is a single agent that plays every support role. It puts on whichever rol
 - **One event contract.** Every source is normalized to an `InboundEvent` with a type, source, idempotency key, correlation id, and payload.
 - **Deduplication.** Redelivered webhooks and overlapping polls are ignored, keyed by `source + idempotency_key`.
 - **Threading.** Replies join their existing case by channel thread. Customers are matched by email or per-channel id.
-- **Automatic acknowledgment.** New tickets get a templated acknowledgment (L2) with their case reference. Turn this off with `auto_acknowledge: false`.
+- **Automatic acknowledgment.** Off by default. With `policy.auto_acknowledge: true`, new tickets get a templated acknowledgment (L2) with their case reference, sent without a person reading it. It was on by default before issue #51: an install that relied on that must now set it. A value already in `athena.yaml`, or saved in the setup wizard or in Settings, is kept.
 - **Continuous conversation.** When a customer replies, follow-ups that haven't been sent are cancelled and pending drafts are superseded, so nobody approves a reply written before the customer's latest message.
 - **Reopening.** A message on a resolved or recently closed case (within `reopen_window_days`) reopens it. An older closed case gets a new, linked case.
 - **Statuses.** new → triaged → investigating → awaiting_customer / escalated → resolved → closed.
@@ -85,10 +85,10 @@ Athena is a single agent that plays every support role. It puts on whichever rol
 | L2 | templated acknowledgments, engineering tickets, team notices | automatic by policy |
 | L3 | individual customer and community replies | one reviewer |
 | L4 | restarts and production config changes (connector or MCP tools) | reviewer cleared for L4 |
-| L5 | deletion, credential rotation, destructive restores | With `features.pager`, Athena calls a person, who approves; without it, two different reviewers. Never the author. `policy.restricted_reviewers` overrides |
+| L5 | deletion, credential rotation, destructive restores | With `features.pager`, Athena calls a person, who approves; without it, two different reviewers. Never the author. `policy.restricted_reviewers` overrides. Only Admins and Leads reduce the number |
 
 - **Enforced in code.** Levels are checked when a tool is called and again at delivery. No prompt can bypass them.
-- **Drafts with revisions.** Each draft carries a revision number, a content hash, a summary for the reviewer, evidence, and confidence. Editing creates a new revision.
+- **Drafts with revisions.** Each draft carries a revision number, a content hash, a summary for the reviewer, evidence, and confidence. The console, Slack, Mattermost and Telegram cards all show the confidence and the evidence. Editing creates a new revision.
 - **Approval binds to the exact bytes.** An approval names the revision and content hash. Stale or changed drafts can't be approved, and approvals expire after `approval_ttl_hours`.
 - **Reviewers.** Each reviewer has a `max_level`. A reviewer can approve each draft only once.
 - **Rejection sends work back.** The reviewer's note is added to the case and Athena reworks the draft on the next cycle.
@@ -114,7 +114,7 @@ Behind `features: {no_reply_needed: true}` (`src/athena/no_reply.py`, plan 034).
 - **Approve.** The conversation is closed in the helpdesk (FreeScout: status closed, as the approver's FreeScout user when Athena knows it; Crisp: resolved) and the case is closed in Athena. The customer is sent nothing, follow-ups and reminders are cancelled, and no review invite goes out. Audited as `case.closed_without_reply`. A helpdesk Athena can't close (`freescout_mcp`, the fake desk) is closed in Athena only, and the case note says to close it there too.
 - **Reject.** The case stays open and comes back to Athena with the reviewer's reason. Athena can't propose closing it again until the customer writes again.
 - **Always a person.** The proposal is created at L3, or the first level above it the policy holds for a person; a product's levels can't lower it. The close itself refuses to run without a person's recorded approval. A new customer message, a teammate's reply or a close in the helpdesk sets a waiting proposal aside. On approval Athena checks again, in its own record and live in FreeScout or Crisp (the poll can be minutes behind), that nobody wrote since; if someone did, or the helpdesk can't be read, nothing is closed and the case is flagged. A proposal can't be edited, only approved or rejected.
-- **Before turning it on.** Set `policy.auto_acknowledge: false` (or use `owner_sla`), or a new ticket is acknowledged at intake before Athena can judge it. Crisp's token needs the scope `website:conversation:states`.
+- **Before turning it on.** Leave `policy.auto_acknowledge` off, its default (or use `owner_sla`), or a new ticket is acknowledged at intake before Athena can judge it. Crisp's token needs the scope `website:conversation:states`.
 
 ### Draft verification
 
@@ -261,7 +261,8 @@ alone, `queue.py` keeps what waits, and `offhours.py`, `holding.py` and `callbac
   The writer has no tools. Code and Jev check that it promises nothing, gives no time, claims no fix and asks for
   nothing. A failed check gets one rewrite; a second failure, or Jev being unavailable, sends the fixed L2
   acknowledgment instead (not twice). Unchecked text is never sent. The customer still counts as waiting. A
-  channel that only saves drafts (FreeScout through `freescout_mcp`) gets none: it would not reach the customer.
+  channel that only saves drafts (FreeScout through `freescout_mcp` without `send_replies`) gets none: it would not
+  reach the customer.
 - **Shift start** (#103). When someone comes on shift, each waiting case is one card: what the customer wrote, the
   holding reply they got and a Close button, then every waiting draft with its Approve and Reject (an n8n workflow says
   what it runs: "Run refund"). L5 first, then L4, then L3 by waiting
@@ -387,6 +388,7 @@ Behind `features: {customer_technical_level: true}` (`src/athena/technical_level
 - **Per-product action levels** (`features: {product_levels: true}`). A lead raises or lowers the level of any tool (`add_note`, `escalate_to_engineering`, an MCP or n8n tool) or draft kind (`draft:reply`, `draft:ack`, …) for one product (`PUT /api/levels/products/{slug}`). Floors are enforced in code:
   - Anything that needs a person by default (L3+, such as individual customer messages) always does.
   - L4 and L5 actions can only be raised.
+  - Only Admins and Leads lower a destructive tool's level, or reset one that was raised.
   - Routine internal work below the approval line can move freely.
 
   The gate uses the case's product, both for tool calls and for new drafts. `GET /api/levels/products/{slug}` shows each action's default, floor, override and effective level.
@@ -420,13 +422,38 @@ Built-in tools available to the model, with their autonomy level:
 
 Connectors add their own tools: FreeScout conversation reader, GitHub issue search and reader, and release lister. Every tool on a configured MCP server becomes an Athena tool at that server's level, with an optional allowlist. A server's `origins` says which runs are offered its tools (docs/CONNECTORS.md). Tool inputs are validated against their schemas, tool output is redacted and truncated, and every tool failure is returned to the model rather than crashing the run.
 
+## Global search
+
+One box finds cases, drafts waiting for approval, knowledge, incidents and engineering issues. It is in the top bar of
+every console page (⌘K, Ctrl+K or `/`); with the chat app in front, it is the chat app's ⌘K palette, also from inside a
+console page shown there. The arrow keys move, Enter opens, Esc closes.
+
+- **What it looks in.** Cases: subject, summary, customer name and email, case id, ticket number, internal notes (the
+  first 6,000 characters), root cause and fix. Drafts: subject, destination, text and id. Knowledge: verified, proposed
+  and waiting for review, also by its id. Incidents: title and affected resources. Engineering issues: title and address.
+  The customer's own messages aren't searched.
+- **How it matches.** Every word must be there, in any order, as the start of a word: `ref pri` finds "Refund for Priya".
+  Case and accents don't matter on SQLite; on PostgreSQL accents do. When few knowledge entries have every word, up to
+  three *close matches* follow, from the knowledge search (by meaning too with `hybrid_search` on).
+- **Only what you may open.** Results are narrowed to your scope before they are ranked, cut or paged. There are no
+  totals, only "Show more". Without `team_scope`, everyone signed in searches everything, as on the pages.
+
+| Role (with `team_scope`) | Finds |
+|---|---|
+| Admin, Lead, Viewer | Everything, as on the pages: they see all products |
+| Engineer | Cases of their products, teams and inboxes, with their drafts and issues; cases without a product when *unassigned cases visible* is on; their products' knowledge. Not incidents, drafts without a case, other people's personal inboxes, or knowledge about a customer whose cases they can't open |
+
+- **Private.** The words travel in the request's body (`POST /api/search`) and are neither logged nor audited. Secrets are
+  redacted before matching, so a search can't confirm a guessed password.
+- **Fast.** The database keeps its own index (`search_docs`: FTS5 on SQLite, GIN on PostgreSQL), filled by triggers.
+
 ## Ways to work with Athena
 
 **Web console** (`athena serve`, HTTP Basic auth per reviewer)
 
 - *Inbox:* 7-day stats, open incidents, and cases. A dot marks cases Athena will work next.
 - *Case page:* summary, root cause, drafts with edit/approve/reject, engineering issues, full conversation, activity log, and "Ask Athena to look again".
-- *Approvals:* every pending draft with its reviewer summary and evidence.
+- *Approvals:* every pending draft with its confidence, reviewer summary, text and evidence (the first five, then the rest folded).
 - *Knowledge:* search, plus verify or reject proposals.
 - *Chat:* talk to Athena in the browser at `/chat` (see below).
 - Light and dark themes. Works on phones.
@@ -530,18 +557,21 @@ At a terminal, `init` and `serve` open with a banner: Athena's picture and name.
 
 **Mattermost bot** (`type: mattermost`, behind `features.mattermost_bot`; see [CONNECTORS.md](CONNECTORS.md#mattermost-bot)): the same, on a Mattermost bot account.
 
+**Discord bot** (`type: discord`, behind `features.discord_bot`; see [CONNECTORS.md](CONNECTORS.md#discord-bot)): customers' questions in the channels you choose become cases, your team approves on cards with buttons, and the approved answer goes in a thread on the question. Athena never answers there by itself.
+
 ## Connectors
 
 | Connector | In | Out | Tools |
 |---|---|---|---|
 | FreeScout | polling + webhooks | thread replies | read conversation |
-| FreeScout via freescout-mcp | polling | reply drafts for an agent to send | read conversation |
+| FreeScout via freescout-mcp | polling | reply drafts for an agent to send, or thread replies with `send_replies` | read conversation; with `ticket_actions`: tag, status, close (L3) |
 | Crisp | webhooks (signed), plus a catch-up poll (`crisp_history`) | operator chat messages | read conversation, add private note (`crisp_history`) |
 | Chatwoot | webhooks (signed) | agent messages on any Chatwoot channel | read conversation |
 | Email | IMAP | SMTP, threaded | |
 | Telegram | approval buttons, optional customer chat | team alerts, chat replies | |
 | Slack bot (`slack_bot`) | approval buttons, @Athena, DMs, `/athena` (signed) | case threads, approval cards, answers | |
 | Mattermost bot (`mattermost_bot`) | WebSocket mentions and DMs, buttons, dialogs, `/athena` (tokens) | case threads, approval cards, answers | |
+| Discord bot (`discord_bot`) | polling of chosen channels, forums and threads; approval buttons | replies in threads, approval cards, notices | |
 | GitHub | releases, issue and PR webhooks (signed) | issues | search issues, read issue, list releases |
 | Monitoring | Uptime Kuma, Alertmanager, JSON (token) | | |
 | Web watch | page diffs | | |

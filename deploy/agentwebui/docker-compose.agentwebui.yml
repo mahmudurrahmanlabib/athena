@@ -41,6 +41,7 @@ services:
       # `athena acp` runs here: the same data folder (people's own AI sign-ins) and console changes as the athena service.
       ATHENA_DATA_DIR: /athena-data
       ATHENA_OVERRIDE: /athena-data/athena.override.yaml
+    networks: [default, browser]   # `athena acp` calls the browser service from here too (the browser profile)
     ports:
       - "127.0.0.1:3000:3000"   # on the server only: ssh -L 3000:127.0.0.1:3000 <server>
     volumes:

@@ -13,6 +13,7 @@ Behind `features: {hybrid_search: true}`.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import os
@@ -54,6 +55,14 @@ class Embedder(Protocol):
     async def embed(self, texts: list[str]) -> list[list[float]]: ...
 
 
+class EmbeddingsError(RuntimeError):
+    """The embeddings endpoint refused. Its answer can repeat the text it was sent, so search logs only the status."""
+
+    def __init__(self, status: int, answer: str):
+        super().__init__(f"embeddings endpoint answered HTTP {status}: {answer}")
+        self.status = status
+
+
 class OpenAICompatibleEmbedder:
     """POST {base_url}/embeddings with {model, input}. Works with OpenAI, Ollama's /v1, vLLM, LiteLLM and Voyage."""
 
@@ -73,7 +82,7 @@ class OpenAICompatibleEmbedder:
         async with httpx.AsyncClient(timeout=self.cfg.timeout_seconds, transport=self.transport) as http:
             r = await http.post(f"{self.cfg.base_url.rstrip('/')}/embeddings", json=body, headers=headers)
         if r.status_code >= 400:
-            raise RuntimeError(f"embeddings endpoint answered HTTP {r.status_code}: {r.text[:200]}")
+            raise EmbeddingsError(r.status_code, r.text[:200])
         data = sorted(r.json()["data"], key=lambda d: d.get("index", 0))
         return [[float(x) for x in d["embedding"]] for d in data]
 
@@ -85,7 +94,9 @@ class VectorIndex(Protocol):
 
     def store(self, entry_id: str, vector: list[float], model: str) -> None: ...
 
-    def nearest(self, org_id: str, vector: list[float], model: str, n: int) -> list[str]: ...
+    def nearest(self, org_id: str, vector: list[float], model: str, n: int, among: Collection[str] | None = None) -> list[str]:
+        """`among`: only these ids are compared (None: every entry)."""
+        ...
 
 
 def ensure_pgvector(engine: Engine) -> bool:
@@ -128,12 +139,14 @@ class PgVectorIndex:
             conn.execute(text("UPDATE knowledge SET embedding = CAST(:v AS vector), embedding_model = :m, embedded_at = :t "
                               "WHERE id = :id"), {"v": _literal(vector), "m": model, "t": now(), "id": entry_id})
 
-    def nearest(self, org_id: str, vector: list[float], model: str, n: int) -> list[str]:
+    def nearest(self, org_id: str, vector: list[float], model: str, n: int, among: Collection[str] | None = None) -> list[str]:
         with self.engine.begin() as conn:
             rows = conn.execute(text(
                 "SELECT id FROM knowledge WHERE org_id = :org AND embedding IS NOT NULL AND embedding_model = :model "
-                "AND vector_dims(embedding) = :dims ORDER BY embedding <=> CAST(:v AS vector) LIMIT :n"),
-                {"org": org_id, "model": model, "dims": len(vector), "v": _literal(vector), "n": n}).all()
+                "AND vector_dims(embedding) = :dims AND (CAST(:among AS text[]) IS NULL OR id = ANY(CAST(:among AS text[]))) "
+                "ORDER BY embedding <=> CAST(:v AS vector) LIMIT :n"),
+                {"org": org_id, "model": model, "dims": len(vector), "v": _literal(vector), "n": n,
+                 "among": None if among is None else list(among)}).all()
         return [r[0] for r in rows]
 
     def lexical(self, org_id: str, query: str, n: int) -> list[str]:
@@ -169,8 +182,9 @@ class MemoryVectorIndex:
     def store(self, entry_id: str, vector: list[float], model: str) -> None:
         self.vectors[entry_id] = (vector, model, getattr(self, "_stamps", {}).get(entry_id))
 
-    def nearest(self, org_id: str, vector: list[float], model: str, n: int) -> list[str]:
-        scored = [(kid, _cosine(vector, v)) for kid, (v, m, _) in self.vectors.items() if m == model and len(v) == len(vector)]
+    def nearest(self, org_id: str, vector: list[float], model: str, n: int, among: Collection[str] | None = None) -> list[str]:
+        scored = [(kid, _cosine(vector, v)) for kid, (v, m, _) in self.vectors.items()
+                  if m == model and len(v) == len(vector) and (among is None or kid in among)]
         return [kid for kid, _ in sorted(scored, key=lambda x: -x[1])[:n]]
 
 
@@ -228,34 +242,49 @@ class HybridSearch:
                                                  include_proposed=include_proposed, limit=limit * 4)]
         if isinstance(self.index, PgVectorIndex):  # PostgreSQL full-text instead of the ILIKE fallback
             lexical = self._allowed(self.index.lexical(self.org_id, query, limit * 4), where, customer_id, include_proposed) or lexical
-        try:
-            assert self.index is not None and self.embedder is not None
-            [vector] = await self.embedder.embed([query])
-            nearest = self.index.nearest(self.org_id, vector, self.embedder.model, limit * 4)
-        except Exception as e:  # the embeddings endpoint is down: still answer, from full-text
-            log.warning("vector search failed, using full-text only: %s", e)
-            nearest = []
-        semantic = self._allowed(nearest, where, customer_id, include_proposed)
+        semantic = self._allowed(await self._nearest(query, limit * 4), where, customer_id, include_proposed)
         merged = rrf([lexical, semantic])[:limit]
         with self.athena.db.session() as s:
             rows = {k.id: k for k in s.scalars(select(Knowledge).where(Knowledge.id.in_(merged)))}
             names = product_names(s, list(rows.values()))
         return [{**_as_citation(rows[i], names), "matched_by": _how(i, lexical, semantic)} for i in merged if i in rows]
 
+    async def by_meaning(self, query: str, *, products: Collection[str] | None, limit: int) -> list[str]:
+        """The ids of the entries closest in meaning, for global search: full-text also matches what search hides. Only the
+        entries of `products` are compared, so the others can't take up the places."""
+        def mine() -> set[str]:
+            with self.athena.db.session() as s:
+                return set(s.scalars(self._entries(product_clause(products=products), None, True)))
+
+        among = await asyncio.to_thread(mine)
+        return await self._nearest(query, limit, among) if among else []
+
+    async def _nearest(self, query: str, n: int, among: Collection[str] | None = None) -> list[str]:
+        try:
+            assert self.index is not None and self.embedder is not None
+            [vector] = await self.embedder.embed([query])
+            return self.index.nearest(self.org_id, vector, self.embedder.model, n, among)
+        except Exception as e:  # the embeddings endpoint is down: still answer, from full-text
+            # Never the error's own text: a database error lists the query's values, and people search for names.
+            why = f"HTTP {e.status}" if isinstance(e, EmbeddingsError) else type(e).__name__
+            log.warning("vector search failed, using full-text only: %s", why)
+            return []
+
     def _allowed(self, ids: list[str], where: Any, customer_id: str | None, include_proposed: bool) -> list[str]:
         """The same filters full-text search applies (`where`: product_clause), in the same order as `ids`. Tenancy and
         products are enforced here."""
         if not ids:
             return []
-        statuses = ["verified", "proposed"] if include_proposed else ["verified"]
-        stmt = select(Knowledge.id).where(Knowledge.id.in_(ids), Knowledge.org_id == self.org_id, Knowledge.status.in_(statuses), where)
-        if customer_id:
-            stmt = stmt.where(or_(Knowledge.customer_id.is_(None), Knowledge.customer_id == customer_id))
-        else:
-            stmt = stmt.where(Knowledge.customer_id.is_(None))
         with self.athena.db.session() as s:
-            ok = set(s.scalars(stmt))
+            ok = set(s.scalars(self._entries(where, customer_id, include_proposed).where(Knowledge.id.in_(ids))))
         return [i for i in ids if i in ok]
+
+    def _entries(self, where: Any, customer_id: str | None, include_proposed: bool) -> Any:
+        statuses = ["verified", "proposed"] if include_proposed else ["verified"]
+        stmt = select(Knowledge.id).where(Knowledge.org_id == self.org_id, Knowledge.status.in_(statuses), where)
+        if customer_id:
+            return stmt.where(or_(Knowledge.customer_id.is_(None), Knowledge.customer_id == customer_id))
+        return stmt.where(Knowledge.customer_id.is_(None))
 
 
 def _how(entry_id: str, lexical: list[str], semantic: list[str]) -> str:

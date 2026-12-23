@@ -44,6 +44,7 @@ from sqlalchemy import false, func, or_, select
 
 from .. import model_health, no_reply, permissions, verification
 from ..db import AgentRun, AuditEvent, Case, Customer, DevIssue, Draft, Incident, Knowledge, Product, now
+from ..evidence import as_list
 from ..identity import Principal, sees_all
 from ..inbox_stats import BY_SLUG, KINDS, LABEL, _row, ago_words, classify, connector_types, inbox_stats, open_cases, sla_words, via_name
 from ..investigations import evidence_text, evidence_view
@@ -292,7 +293,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
             cids = {c.customer_id for c in cases.values() if c.customer_id}
             customers = {c.id: c for c in s.scalars(select(Customer).where(Customer.id.in_(cids)))} if cids else {}
             cited = {m for d in drafts for m in KB_ID.findall(" ".join([d.body or "", d.internal_summary or "",
-                                                                         *[evidence_text(e) for e in (d.evidence or [])]]))}
+                                                                         *[evidence_text(e) for e in as_list(d.evidence)]]))}
             entries = {k.id: k for k in s.scalars(select(Knowledge).where(Knowledge.id.in_(cited)))} if cited else {}
         names = {x.id: x.name or x.slug for x in projects(p)}
         if sees_all(p) or scope_for(p).everything:
@@ -341,7 +342,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
             title = word
         level = int(d.required_level or 0)
         waited = at - d.created_at if d.created_at else timedelta(0)
-        text = " ".join([d.body or "", d.internal_summary or "", *[evidence_text(e) for e in (d.evidence or [])]])
+        text = " ".join([d.body or "", d.internal_summary or "", *[evidence_text(e) for e in as_list(d.evidence)]])
         knowledge = []
         for kid in dict.fromkeys(KB_ID.findall(text)):
             k = entries.get(kid)
@@ -349,8 +350,11 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
                               "status_words": STATUS_WORDS.get(k.status, k.status.replace("_", " ").capitalize()) if k else "Not found",
                               "internal": bool(k and k.visibility == "internal")})
         # Plain lines keep their {text, url}; an external agent's items add where each came from and whether it was checked.
-        evidence = [{k: v for k, v in evidence_view(e).items() if k in ("text", "url") or v is not None} for e in (d.evidence or [])]
-        checked = verification.view_for(athena.config, athena.db, d)  # features.draft_verification
+        evidence = [{k: v for k, v in evidence_view(e).items() if k in ("text", "url") or v is not None} for e in as_list(d.evidence)]
+        for e in evidence:  # a screenshot opens in the console, which the chat app may reach at another address
+            if (e["url"] or "").startswith("/"):
+                e["url"] = athena.config.web.public_url.rstrip("/") + e["url"]
+        checked = verification.view_for(athena.config, athena.db, d)  # features.draft_verification, held against the rules now
         return {
             "id": d.id, "revision": d.revision, "content_hash": d.content_hash, "kind": d.kind, "kind_words": word,
             "title": title, "status": d.status, "level": level, "level_words": LEVEL_WORDS.get(level, f"Level {level}"),

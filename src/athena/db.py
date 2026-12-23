@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
@@ -61,7 +62,7 @@ class Case(Base):
     # products.id when `product` names a known product. Not a database foreign key, so older databases gain it by ALTER TABLE.
     product_id: Mapped[str | None] = mapped_column(String(40), index=True)
     category: Mapped[str | None] = mapped_column(String(100))
-    customer_id: Mapped[str | None] = mapped_column(ForeignKey("customers.id"))
+    customer_id: Mapped[str | None] = mapped_column(ForeignKey("customers.id"), index=True)
     assignee: Mapped[str | None] = mapped_column(String(64))
     source: Mapped[str] = mapped_column(String(64), default="manual")
     connector: Mapped[str | None] = mapped_column(String(64))
@@ -315,7 +316,7 @@ class Product(Base):
     brief: Mapped[str | None] = mapped_column(Text, default="")  # the onboarding brief; every claim cites a knowledge id
     brief_meta: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=dict)
     onboarded_at: Mapped[datetime | None] = mapped_column(DateTime)
-    # Added by migrations/1416 (issue #177): the team's standing rules for replies, edited directly by a Lead or Admin
+    # Added by migrations/1702 (issue #177): the team's standing rules for replies, edited directly by a Lead or Admin
     # (product_voice.save_rules), never by an onboarding proposal. The meta keeps who saved them and the texts replaced.
     reply_rules: Mapped[str | None] = mapped_column(Text, default="")
     reply_rules_meta: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=dict)
@@ -371,6 +372,9 @@ class SchemaMigration(Base):
     applied_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
+_TRANSACTION: ContextVar[tuple[Database, Session] | None] = ContextVar("athena_transaction", default=None)
+
+
 class Database:
     def __init__(self, url: str):
         self.url = url
@@ -395,7 +399,23 @@ class Database:
                 conn.execute(text("CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(kid UNINDEXED, title, body, tokenize='porter unicode61')"))
 
     @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Everything written inside, by whichever helper, is saved together or not at all: session() joins it. For a
+        few quick writes; nothing slow or awaited belongs inside."""
+        with self.session() as s:
+            token = _TRANSACTION.set((self, s))
+            try:
+                yield
+            finally:
+                _TRANSACTION.reset(token)
+
+    @contextmanager
     def session(self) -> Iterator[Session]:
+        joined = _TRANSACTION.get()
+        if joined is not None and joined[0] is self:
+            yield joined[1]
+            joined[1].flush()
+            return
         s = self._sessions()
         try:
             yield s
@@ -433,4 +453,4 @@ def _sqlite_pragmas(dbapi_conn: Any, _record: Any) -> None:
 
 # Tables kept in their own modules (one per area, so phases built in parallel don't collide).
 # Tables kept in their own modules (one per area, so phases built in parallel don't collide).
-from . import db_access, db_accounts, db_automation, db_connectors, db_evals, db_feedback, db_flags, db_github, db_inbound, db_learning, db_ledger, db_mcp, db_pager, db_posting, db_queue, db_releases, db_sources, db_techwatch, db_watch  # noqa: E402,F401,I001
+from . import db_access, db_accounts, db_attachments, db_automation, db_backups, db_connectors, db_evals, db_feedback, db_flags, db_github, db_inbound, db_learning, db_ledger, db_mcp, db_pager, db_posting, db_queue, db_releases, db_sources, db_storage, db_techwatch, db_watch  # noqa: E402,F401,I001

@@ -5,7 +5,7 @@ import { Icon } from './icons.js';
 
 const FILES = {
   'claude-code': 'claude-code.svg', claude: 'claude.png', codex: 'codex.svg', hermes: 'hermes.svg', opencode: 'opencode.svg',
-  'gemini-cli': 'gemini-cli.svg', gemini: 'gemini.png', openai: 'openai.svg', mistral: 'mistral.png', kimi: 'kimi.png',
+  antigravity: 'antigravity.svg', 'gemini-cli': 'gemini-cli.svg', gemini: 'gemini.png', openai: 'openai.svg', mistral: 'mistral.png', kimi: 'kimi.png',
   moonshot: 'moonshot.svg', minimax: 'minimax.svg', qwen: 'qwen.svg', deepseek: 'deepseek.svg', xai: 'xai.svg',
   meta: 'meta.svg', zai: 'zai.svg', ollama: 'ollama.svg', openrouter: 'openrouter.svg', grok: 'grok.svg', nvidia: 'nvidia.svg',
   google: 'google.svg', azure: 'azure.svg', aws: 'aws.svg',
@@ -17,7 +17,7 @@ const ACCENTS = { aws: 'aws-smile.svg' };
 
 // Matched against an agent's id, name and command.
 const AGENTS = [[/claude/, 'claude-code'], [/codex/, 'codex'], [/hermes/, 'hermes'], [/opencode/, 'opencode'],
-  [/gemini/, 'gemini-cli'], [/qwen/, 'qwen'], [/kimi/, 'kimi'], [/athena/, 'athena']];
+  [/antigravity|\bagy\b/, 'antigravity'], [/gemini/, 'gemini-cli'], [/qwen/, 'qwen'], [/kimi/, 'kimi'], [/athena/, 'athena']];
 // Matched against a model's name: who made it, whoever serves it.
 const MAKERS = [[/claude|anthropic|opus|sonnet|haiku|fable/, 'claude'], [/gpt|openai|chatgpt|codex|\bo[1-4]\b/, 'openai'],
   [/gemini|gemma/, 'gemini'], [/mistral|mixtral|codestral|devstral|magistral|ministral|pixtral/, 'mistral'], [/kimi/, 'kimi'],

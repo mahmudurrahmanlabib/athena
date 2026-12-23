@@ -9,6 +9,7 @@
 import { html, useState, useEffect, useRef, store, useStore, cx } from './lib.js';
 import { Icon } from './icons.js';
 import { ath, label } from './athena-kit.js';
+import { needsAi } from './athena-pick.js';
 import { useSetup, counts, stepHref } from './athena-setup.js';
 import { pageHref } from './athena-embed.js';
 import { isAdmin, athenaAgent, startAthenaChat, itemLink, Meetings, AutoSend, takeLoaded, rememberMorning,
@@ -134,7 +135,7 @@ export function AthenaHomeSections({ project, temporary, starters }) {
   // composer reads it too (store.athenaAi): which of them a new chat starts on, and whether each is connected.
   const ai = useLive(temporary ? null : 'me/ai', EVERY * 5).data;
   useEffect(() => { if (ai && Array.isArray(ai.connected)) store.set({ athenaAi: ai }); }, [ai]);
-  const noAi = !!ai && Array.isArray(ai.allowed) && ai.allowed.length > 0 && Array.isArray(ai.connected) && ai.connected.length === 0;
+  const noAi = needsAi(ai);
   const aiInMySetup = !admin && (m?.my_setup?.steps || []).some((st) => st.key === 'claude' && !st.state);
   // Round 5: their own FreeScout (the morning's `my_freescout`, null when the team hasn't set it up): missing, or needing
   // attention, and not already an open step of "Finish your setup".

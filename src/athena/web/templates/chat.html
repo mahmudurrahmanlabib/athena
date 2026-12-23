@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {#- Chat: Athena's own chat app (webui/) inside the console, signed in with the same account. `chat_frame` is its URL
-    (web.chat_url or $ATHENA_CHAT_URL), with `#/?ask=` when the top bar's Ask Athena sent a question. -#}
+    (web.chat_url or $ATHENA_CHAT_URL), with `#/?ask=` when a link brought a question. The search box's Ask Athena sends its question as
+    /chat#ask=…, which athena.js hands to the frame. -#}
 {% import "_ui.html" as ui %}
 {% block title %}Chat{% endblock %}
 {% block body_class %}console chat-page{% endblock %}
@@ -14,9 +15,9 @@
 {%- else %}
 {{ ui.page_head('Chat', 'Talk to Athena about cases, customers and your knowledge. Replies to customers still wait for approval.') }}
 <div class="card">
-  {%- if ask %}
-  {% call ui.callout(tone='info', title='Your question is waiting') %}<span>“{{ ask }}” goes to Athena as soon as the chat app is connected.</span>{% endcall %}
-  {%- endif %}
+  <div data-ask-waiting{% if not ask %} hidden{% endif %}>
+  {%- call ui.callout(tone='info', title='Your question is waiting') %}<span>“<span data-ask-text>{{ ask }}</span>” goes to Athena as soon as the chat app is connected.</span>{% endcall %}
+  </div>
   {{ ui.empty('The chat app isn’t connected yet', 'Athena’s chat runs as its own small app next to the console. Once an admin tells the console where it is, it opens right here.', icon='message-circle') }}
   {%- if can(me, 'settings') %}
   <ol class="steps-list">

@@ -63,6 +63,7 @@ def inbound(athena: Athena) -> list[Message]:
 
 
 async def test_a_failed_event_is_not_a_duplicate_next_time(athena, channel):
+    athena.config.policy.auto_acknowledge = True
     athena.intake.interceptors.append(failing(1))
     first = await athena.ingest(message_event(key="m1"))
     assert first.failed and not first.deduped and first.case_id is None
@@ -118,6 +119,7 @@ async def test_handling_the_same_event_twice_adds_one_message(athena, channel, m
 
 
 async def test_a_transient_failure_is_retried_and_lands(athena, channel):
+    athena.config.policy.auto_acknowledge = True
     athena.intake.interceptors.append(failing(1))
     assert (await athena.ingest(message_event(key="m1"))).failed
 

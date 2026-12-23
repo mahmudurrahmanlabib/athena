@@ -20,6 +20,7 @@ from sqlalchemy import select
 from athena.config import ConnectorConfig
 from athena.connectors import email as email_connector
 from athena.db import Case, Message, Product
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.web import brands, connections
 from athena.web.app import create_app
@@ -44,7 +45,7 @@ def build(tmp_path, monkeypatch, *, connectors: list[ConnectorConfig] | None = N
 
 
 def person(athena: Athena, email: str, role: str = "admin", name: str = "Ada Admin") -> Any:
-    user, temp = athena.accounts.create(email=email, role=role, name=name, by="test")
+    user, temp = athena.accounts.create(email=email, role=role, name=name, by=CLI)
     athena.accounts.change_password(user.id, temp, GOOD)
     return user
 

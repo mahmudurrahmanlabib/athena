@@ -5,7 +5,7 @@
 ### Reply rules per product, and a quote guard that knows lists and earlier replies (issues #177, #179)
 
 - **Two new flags, both off by default.** `product_reply_rules` covers the rules page and its links, the rules and voice API, `athena product rules`, the rules in prompts and in the claim check, and approved wording. `internal_quote_lists` covers the list exception below. With both off, Athena behaves as before: those routes answer 404, there is no link, saved rules are never read, and the guard and the draft prompt are unchanged. The earlier-reply exception has no flag, because those words are already the customer's (see FEATURES.md).
-- **Reply rules.** Each product has the team's own instructions for every reply on it (`products.reply_rules`, migration `1416_product_reply_rules`), up to 8,000 characters. A Lead or Admin who can see the product writes them directly on its page, with `PUT /api/products/{id}/rules`, or with `athena product rules <slug> --file F` (`--show`, `--previous`, `--restore N --hash H`, `--as PERSON`, an id or sign-in email of a Lead or Admin who can see the product). Every save is audited (`product.rules_changed`) and the last 10 versions are kept. Putting one back names it by its place and its hash, on the page and on the command line, and is refused when the list has moved on. A rules file that isn't UTF-8 is refused in words. An onboarding proposal never changes them. The product's page opens with `product_onboarding` off too (without the learning parts), and a product with no rules is worked as before.
+- **Reply rules.** Each product has the team's own instructions for every reply on it (`products.reply_rules`, migration `1702_product_reply_rules`), up to 8,000 characters. A Lead or Admin who can see the product writes them directly on its page, with `PUT /api/products/{id}/rules`, or with `athena product rules <slug> --file F` (`--show`, `--previous`, `--restore N --hash H`, `--as PERSON`, an id or sign-in email of a Lead or Admin who can see the product). Every save is audited (`product.rules_changed`) and the last 10 versions are kept. Putting one back names it by its place and its hash, on the page and on the command line, and is refused when the list has moved on. A rules file that isn't UTF-8 is refused in words. An onboarding proposal never changes them. The product's page opens with `product_onboarding` off too (without the learning parts), and a product with no rules is worked as before.
 - **Athena follows them.** They go into the `<product_voice>` block and `get_case`'s `product_voice.rules`, as the team's instructions that come before the learned style.
 - **The claim check reads them.** With `draft_verification` on, broken rules come back as `rule_violations`, apart from the claims, and every approval card shows them (console, chat app, Slack, Mattermost, Telegram). A broken rule never blocks a person's approval; it keeps the draft from auto-send, and so does a check that didn't read the rules or read rules that have changed since (cleared included). Such a card says "Rules changed since this check" instead of "Reply rules kept".
 - **Tone and sign-off saved directly.** A Lead or Admin changes them on the product's page or with `PUT /api/products/{id}/voice`: audited (`product.voice_changed`), no approval draft, no "I now own support" notice, nothing else changed. A proposal's tone may now be 1,000 characters, as long as a saved one.
@@ -17,6 +17,75 @@
 - **A person's edit is checked again** (with `internal_quote_lists` on): the list line follows the new words, and an edit that repeats a note word for word is kept but waits for a person whatever the policy, with "Repeats an internal note word for word: <entry title>" on every card. The terminal's `/approve` and `/reject` suggestions mark both kinds.
 - **Reply rules holding a `<pre>` or `<code>` tag** approve no wording, as with `<!--` and `~~~`; a placeholder such as `<preferred date>` or `<codename>` is not such a tag. With `product_reply_rules` off, rule findings from earlier checks are no longer shown on cards, pages or in the API.
 - **Sixth review.** Labels a later reading finds for a list are added to the line, and all of them count against the 20-label limit. A numeric entity with more digits than any character has (`&#99999999999;`, thousands of digits) is left as written instead of failing the check of a draft, a note or an edit. A Slack, Mattermost or Telegram card that can't show the whole line and the whole reply has no Approve button and says to approve in the console. An edited follow-up, holding reply or review invite is checked again like a reply. The word-for-word line names every note an edit repeats. Reply rules holding `~~~` anywhere, or anything that opens an HTML block in Markdown (`<details>`, `<div>`, `<?`, `<!DOCTYPE`…), approve no wording, and the save notice stays short. An item at either end of a note's list that runs longer than three label words is prose, no longer cut down to a label. The console and the chat app tell the approver to take a quote out, or to check a list's labels, whichever applies. With `product_reply_rules` on, the `get_case`, `draft_reply` and `draft_resolution` descriptions (in Athena and over MCP) name the reply rules; with it off they read as before. An auto-send hold names the note a reply quotes rather than a list it also repeats, and a FreeScout save skipped for a quote is audited with reason `internal_quote`. SECURITY.md and PRODUCTS.md now list what the HTML and plain-text readings don't cover yet.
+
+### Athena can look at web pages (#49, phase 1)
+
+- **A browser next to Athena.** The compose profile `browser` runs Chromium in its own container, set up and tested in Settings → Services → Browser. Off until `features: {browser_tools: true}`. Athena's own install needs no browser.
+- **She reads on her own (L1):** `browser_navigate`, `browser_snapshot`, `browser_screenshot`, `browser_wait_for`, `browser_console`, `browser_network`, `browser_close`. **Clicking, typing and choosing wait for approval (L4)**, on the page the reviewer saw or not at all. The card's text can't be edited, because the change wouldn't reach the page.
+- **Safe addresses only.** Only http and https; private addresses are refused unless `diagnostics_allow_private_targets` is on; an optional list of allowed sites, for the install and for each product. **Changed:** only Admins can turn `diagnostics_allow_private_targets` on in Settings; Leads could before. The same goes for `browser_tools`.
+- **Screenshots stay with the case:** on the case page and the approval card, citable as evidence (`att_…`), only for people who may see the case, never sent to a customer. New table `attachments` (migration `1701_attachments`).
+- Not yet: signing in to a site (phase 2).
+
+### Discord: customers' questions become cases, answers go in their thread (#63)
+
+- **A Discord bot connector** (`type: discord`, behind `features: {discord_bot: true}`, off by default) reads only the channels, forums and threads you choose. It asks for new messages and remembers where it got to, so a restart or an edited message never makes a second case. Bots, webhooks and your own team are skipped.
+- **Approval cards** with Approve, Reject (with a reason) and Edit in console, in a team channel of their own. Clicks arrive on a connection the bot opens, so no public address is needed. Everyone's role, level and products apply as in the console.
+- **Answers go once, in the conversation's own thread**, only after a person approved. There is no automatic acknowledgment. When Discord doesn't confirm a message, a person decides whether to send again.
+- **People have a Discord user id** (migration `1302_discord_people`, `discord_user_id` in athena.yaml). Admins set anyone's; a Lead can't set an Admin's. Unmapped people are refused.
+- **Settings → Connections → Discord** has the steps, the exact permissions, a channel picker and a test that says what to fix. Notice-only webhooks work as before.
+- Text fields on the Connections pages no longer shrink to nothing on phones.
+
+### Global search (#45)
+
+- **One search box on every console page** (⌘K, Ctrl+K or `/`), and in the chat app's ⌘K palette: cases, drafts waiting for approval, knowledge, incidents and engineering issues, grouped, with the matching words highlighted and "Show more" per type. It replaces the top bar's Ask Athena box; asking Athena is its last option.
+- **Only what you may open.** Your scope is applied before ranking, paging and snippets. Engineers don't find incidents or drafts without a case. See [Global search](docs/FEATURES.md#global-search).
+- **Words stay private:** `POST /api/search`, never logged or audited. The chat app's own chat search now also asks with POST, and a failing embeddings endpoint no longer writes its error text (which can repeat the words) to the log.
+- **New index** `search_docs` (migration 1601), filled by database triggers. The first start after the update builds it.
+- **New pages:** `/incidents/{id}` and `/knowledge?entry=<id>`.
+
+### Approval cards show confidence and evidence
+
+- **Slack, Mattermost and Telegram cards** now show the draft's confidence and up to five evidence items, checked ones first, then how many more are in the console. Long evidence is cut so the card always arrives with its buttons.
+- **Untrusted text:** every evidence field has contact details and keys hidden and markup escaped, can't mention anyone, and a link shows the site it opens. One helper, `src/athena/evidence.py`, does this for every card.
+- **Both forms everywhere:** plain lines and `{claim, source, link, checked}` items are read the same way on the cards, in knowledge notes and when a case is resolved.
+- **Telegram's Edit in console button** appears only when `web.public_url` is a public web address.
+
+### Automatic acknowledgments are off by default (issue #51)
+
+- **`policy.auto_acknowledge` now defaults to `false`.** A fresh install sends no customer anything a person hasn't read. **If you never set it and relied on the acknowledgment, add `auto_acknowledge: true` under `policy:`** (or tick *Acknowledge new cases* in setup). A value already in `athena.yaml`, or saved in the wizard or in Settings, is kept.
+- **What else follows it:** with `owner_sla`, the late acknowledgment and the "still working on it" reply go out only with it on; the warnings to the team are unchanged. With `off_hours`, the acknowledgment at intake needs it; the checked holding reply has its own switch (`off_hours.holding_reply`) and is unchanged.
+
+### FreeScout through freescout-mcp: every page is read (issue #52)
+
+- A folder with more than 50 conversations no longer hides the rest: the poll follows the pages, up to `max_pages` per folder (default 10, at least 4), stops early at a page with nothing new, and goes on from where it stopped when it runs out of pages. The first poll after the upgrade opens every active conversation once.
+- One conversation that can't be opened no longer fails the whole poll; it is tried again on the next one.
+
+### FreeScout: work only some people's tickets (issue #57)
+
+- **`assignees: [-1, 12]`** on a `freescout` or `freescout_mcp` connector (also on its page in Settings → Connections) brings in only conversations assigned to these FreeScout user ids, `-1` for unassigned. Without it nothing changes. A ticket that goes to someone else keeps its case, shows the new assignee and is then left alone until it returns.
+
+### FreeScout through freescout-mcp: approved replies can be sent (issue #55)
+
+- **`send_replies: true`** on a `freescout_mcp` connector (a switch in Settings → Connections, off by default) emails an approved reply with freescout-mcp's `send_reply` instead of saving a draft. The server must offer that tool: `FREESCOUT_REPLY_ENABLED=1`, and `FREESCOUT_REPLY_MAILBOXES` for the mailboxes it may reply in. Approvals are unchanged. Messages your levels already let out on their own (follow-ups without approval, holding replies) then reach the customer too; automatic acknowledgments only with `policy.auto_acknowledge: true`.
+- **Never twice.** A send freescout-mcp can't confirm (`POSSIBLY SENT:`, a lost connection) ends as `unknown`, the team is told, and that draft is never sent again. A refused send goes back to review.
+- **Athena's assessment as a note.** After a sent reply, its summary, confidence and evidence are added as an internal note. A failed note is audited and doesn't fail the reply.
+- **`ticket_actions: true`** (off by default) lets Athena propose tags, active or pending, and closing. Each waits for a person's approval (L3).
+
+### What a Lead may change, decided in one place
+
+A Lead never gains an Admin's reach, and never makes a stored secret go to an address an Admin didn't save it at.
+
+- **One rule for every way of saving** (`config_layer.py` `lead_refusal`): section, raw override, secret, reset, item, chat and Team AI are compared as a whole, before and after. The Configuration page's own copies are gone, and a refused raw save keeps what was typed.
+- **Now an Admin's to change:** the web address, host and port, the chat app's address, CORS origins and trusted proxies; `features.accounts` and `features.team_scope`; reviewers, by any route; Jev's endpoint and key variable; the provider, endpoint, key and CLI path of every model choice, read as Athena resolves them; a new model choice, unless another choice already has its provider, endpoint, key and CLI path; `diagnostics_allow_private_targets`; the key kept for a model provider that isn't in use; the address of the team's freescout-mcp, where its token and people's own FreeScout sign-ins go (#173), and removing it where `FREESCOUT_MCP_URL` names another address.
+- **A Lead's harmless changes go through again:** removing a model, connector or MCP server; saving Team AI on an install whose model came from the setup wizard (the wizard's model and key stay until an Admin saves); moving an item with a new key in the same save; repeating athena.yaml's own values. Secrets that only check what comes in (webhook secrets, Mattermost's command token) no longer hold a connector in place.
+- **Who acts is checked when the change is written**, so someone made a Lead, switched off or deleted since a card or page was opened can't finish it as an Admin. That holds for Roles & permissions, sign-in rules, stored connectors, teams and a source's public repository too, and an account that is gone changes none of them. Any change is refused, form or JSON, when its sender was signed out or lost a role, permission or product while it was being sent.
+- **Each secret has a variable of its own in `.env`**, its name ending in a hash; two items whose names read the same in capitals no longer share one. Every variable a value names is checked, not only the first.
+- **`athena.override.yaml.trusted.json`** records which secret an Admin sends to which address, and which ones a Lead pasted (hashes, no secrets).
+- A person's products form is saved whole or not at all.
+- **Only Admins and Leads lower the approval level of a destructive tool.** An Engineer or a Viewer with the `settings` permission could take one from L5 to no approval. Now that is refused on Setup → Tools & MCP, in Configuration, from chat and for one product, also when a server's default, its address, `acp_client_mcp_level`, switching per-product levels off or the approval line in `policy` would do it, for every product or for one with a level of its own. A tool that is off keeps its level for this. Raising a level, turning a tool off and tools that aren't destructive stay as they were. The Tools page says so, and Roles & permissions lists it.
+- **Only Admins and Leads reduce how many people approve an L5 action.** Someone else with `settings` can't lower or unset `policy.restricted_reviewers`, or turn the pager on, when fewer people would approve than before. Raising the number stays open to them.
+
+**Upgrading:** nothing to do by hand for the settings. Secrets under the old `.env` names keep working and move to their new name when someone next replaces them. The old `trusted.json` isn't read; the next save writes a new one, and until then a Lead may be asked to paste a key again before moving a server. Back up and restore `athena.override.yaml` and its `trusted.json` together: `athena backup` copies both, and if you use the nightly script, install the new one over `/usr/local/sbin/athena-backup`.
 
 ### SLA v2: everyone sees the queue, Athena nudges one person at a time (round 10, WP3b)
 

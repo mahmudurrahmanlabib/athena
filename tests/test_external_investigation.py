@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from athena.db import AuditEvent, Case, Draft
+from athena.identity import CLI
 from athena.investigations import clean_evidence, evidence_text, evidence_view
 from athena.remote_mcp import call_tool, tools_for
 from athena.runtime import Athena
@@ -33,7 +34,7 @@ def build(tmp_path, monkeypatch, *, on: bool = True):
     athena.accounts.hasher = FAST
     for email, role in (("ada@example.com", "admin"), ("kim@example.com", "engineer"), ("vic@example.com", "viewer"),
                         ("sam@example.com", "engineer")):
-        user, temp = athena.accounts.create(email=email, role=role, by="test")
+        user, temp = athena.accounts.create(email=email, role=role, by=CLI)
         athena.accounts.change_password(user.id, temp, PW)
     products = {p.slug: p.id for p in athena.products.all()}
     k, d = athena.access.create_team("Klasio", by="ada"), athena.access.create_team("Dokan", by="ada")

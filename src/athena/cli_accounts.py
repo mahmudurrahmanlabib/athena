@@ -7,7 +7,7 @@ import sys
 from typing import Any
 
 from .accounts import ROLE_LABELS, AccountError, Accounts, user_row
-from .identity import ROLE_ALIASES, ROLES
+from .identity import CLI, ROLE_ALIASES, ROLES
 from .secretbox import ENV_KEY, SecretBox, new_key
 
 
@@ -42,11 +42,22 @@ def register(sub: Any) -> None:
     p.set_defaults(fn=cmd_secret_key)
 
 
+def _hold(cfg: Any) -> None:
+    """Keep a restore from starting while this command uses the database, or this command from starting in a restore."""
+    from .running import RunningError, announce
+
+    try:
+        announce(cfg.data_dir)
+    except RunningError as e:
+        sys.exit(f"athena can't do that now: {e}.")
+
+
 def _accounts(args: argparse.Namespace) -> Accounts:
     from .config import load_config
     from .db import Database
 
     cfg = load_config(args.config)
+    _hold(cfg)
     db = Database(cfg.db_url)
     db.create_all()
     accounts = Accounts(db, cfg.organization_id, SecretBox.from_env(cfg.data_dir), timezone=cfg.timezone)
@@ -66,7 +77,7 @@ def _find(accounts: Accounts, who: str) -> str:
 def cmd_users_add(args: argparse.Namespace) -> None:
     accounts = _accounts(args)
     try:
-        user, temp = accounts.create(email=args.email, role=args.role, name=args.name, max_level=args.level, by="cli", source="cli")
+        user, temp = accounts.create(email=args.email, role=args.role, name=args.name, max_level=args.level, by=CLI, source="cli")
     except AccountError as e:
         raise SystemExit(f"Couldn't create the account: {e}") from None
     print(f"Created {user.id} <{user.email}>, {ROLE_LABELS[user.role]}.")
@@ -92,7 +103,7 @@ def cmd_users_reset(args: argparse.Namespace) -> None:
     accounts = _accounts(args)
     user_id = _find(accounts, args.who)
     try:
-        temp = accounts.reset_password(user_id, by="cli")
+        temp = accounts.reset_password(user_id, by=CLI)
     except AccountError as e:
         raise SystemExit(str(e)) from None
     print(f"Temporary password for {user_id}: {temp}")
@@ -102,7 +113,7 @@ def cmd_users_reset(args: argparse.Namespace) -> None:
 def cmd_users_enable(args: argparse.Namespace) -> None:
     accounts = _accounts(args)
     user_id = _find(accounts, args.who)
-    accounts.update(user_id, by="cli", disabled=False)
+    accounts.update(user_id, by=CLI, disabled=False)
     print(f"Enabled {user_id}.")
 
 
@@ -114,6 +125,7 @@ def cmd_secret_key(args: argparse.Namespace) -> None:
         from .inbound import rotate_key as rotate_endpoint_secrets
 
         cfg = load_config(args.config)
+        _hold(cfg)
         db = Database(cfg.db_url)
         db.create_all()
         box = SecretBox.from_env(cfg.data_dir)
@@ -123,6 +135,9 @@ def cmd_secret_key(args: argparse.Namespace) -> None:
 
         others = Setup(db, cfg, box).rotate_key()  # the setup wizard's model key and MCP server headers
         endpoints = rotate_endpoint_secrets(db, box)
+        from .storage import StorageService
+
+        others += StorageService(db, cfg, lambda: box).rotate_key()  # the bucket's access keys (Settings → Storage)
         print(f"Re-encrypted {connectors} connectors, {endpoints} webhook endpoints, {seeds} 2FA seeds and {others} setup secrets with the first key. "
               "You can drop the old key now.")
         return
@@ -137,6 +152,7 @@ def cmd_setup_token(args: argparse.Namespace) -> None:
     from .setup import Setup
 
     cfg = load_config(args.config)
+    _hold(cfg)
     db = Database(cfg.db_url)
     db.create_all()
     box = SecretBox.from_env(cfg.data_dir)

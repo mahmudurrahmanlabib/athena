@@ -2,6 +2,7 @@
 import { api, readEvents, store, local, navigate, toast, ApiError, readBase64, saveFile, initialState } from './lib.js';
 import { logoUrl } from './brand.js';
 import { loadChatPrefs } from './prefs.js';
+import { leavesPicker } from './hidden.js';
 import { forget as forgetPeople } from './athena-share.js';
 import { forgetLoaded } from './athena-home.js';
 
@@ -63,6 +64,14 @@ export function resetSession() {
   });
 }
 
+// Someone signed in on the sign-in page. When the last person's session ran out here and this is someone else, start
+// from a blank page first: once `athenaUser` is the new person, nothing later can tell that they changed.
+export function signedInAs(session) {
+  const before = store.get().athenaUser?.id ?? null;
+  if (before !== null && before !== (session?.user?.id ?? null)) resetSession();
+  store.set({ signedIn: true, mustChange: !!session?.must_change_password, athenaUser: session?.user || null });
+}
+
 export function setChats(chats, etag = '') {
   const chat = store.get().chat;
   const fresh = chat && chats.find((c) => c.id === chat.id);
@@ -94,11 +103,12 @@ export async function loadProjects() {
 
 export function targets(config = store.get().config) {
   if (!config) return [];
-  const hidden = store.get().chatPrefs?.hiddenModels || {};
+  const { hiddenModels: hidden = {}, hiddenProviders } = store.get().chatPrefs || {};
+  const saved = local.get('defaultTarget', null); // a default that is hidden stays the default until another is picked
   return [
     ...config.agents.map((a) => ({ value: `agent:${a.id}`, kind: 'agent', name: a.name, agent: a })),
     ...config.models.filter((m) => !hidden[`model:${m.id}`]).map((m) => ({ value: `model:${m.id}`, kind: 'model', name: m.model, model: m })),
-  ];
+  ].filter((t) => !leavesPicker(hiddenProviders, t.value, t.model?.provider, saved));
 }
 
 export function describeTarget(value, config = store.get().config) {

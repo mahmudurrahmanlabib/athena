@@ -18,6 +18,7 @@ from markupsafe import escape
 from sqlalchemy import select
 
 from athena.db import AuditEvent
+from athena.identity import CLI
 from athena.remote_mcp import call_tool, tools_for
 from athena.runtime import Athena
 from athena.web.app import create_app
@@ -41,7 +42,7 @@ def world(tmp_path, monkeypatch):
     athena.accounts.hasher = FAST
     for email, role in (("ada@example.com", "admin"), ("kim@example.com", "engineer"), ("vic@example.com", "viewer"),
                         ("sam@example.com", "engineer"), ("eli@example.com", "engineer"), ("olga@example.com", "operator")):
-        user, temp = athena.accounts.create(email=email, role=role, by="test")
+        user, temp = athena.accounts.create(email=email, role=role, by=CLI)
         athena.accounts.change_password(user.id, temp, PW)
     products = {p.slug: p.id for p in athena.products.all()}
     k, d = athena.access.create_team("Klasio", by="ada"), athena.access.create_team("Dokan", by="ada")
@@ -469,7 +470,7 @@ def test_without_the_flag_there_is_no_connected_apps_page(tmp_path, monkeypatch)
     monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
     athena = Athena(make_config(tmp_path, features={"accounts": True}), client=FakeClient([]))
     athena.accounts.hasher = FAST
-    user, temp = athena.accounts.create(email="kim@example.com", role="engineer", by="test")
+    user, temp = athena.accounts.create(email="kim@example.com", role="engineer", by=CLI)
     athena.accounts.change_password(user.id, temp, PW)
     with TestClient(create_app(athena, run_loop=False)) as c:
         sign_in(c, "kim")

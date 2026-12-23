@@ -13,6 +13,7 @@ import { OwlMark, consoleHref } from './athena-kit.js';
 import { ProductPicker, ProductLogo, pickProduct, chatProjectFor, linkedTo } from './athena-product.js';
 import { canShare, leaveChat, personName, loadPeople } from './athena-share.js';
 import { productOfChat } from './athena-pick.js';
+import { split } from './hidden.js';
 
 // Of the replies under way, only what the list shows: whether each is running or waiting for you, as a short string per
 // chat id. A streaming reply changes the store every frame, and this stays equal, so the sidebar doesn't re-render.
@@ -29,6 +30,7 @@ export function Sidebar({ drawer = false }) {
     config: s.config, projects: s.projects, athenaProjects: s.config?.athena?.enabled ? s.athenaProjects : null,
     athenaProject: s.athenaProject, needs: s.athenaNeeds ?? s.athenaPending }));
   const live = useStore(liveFlags);
+  const gone = useStore((s) => s.chatPrefs?.hiddenProviders);
   const folders = useStore((s) => s.productFolders?.products);
   const [showArchived, setShowArchived] = useState(false);
   const [open, setOpen] = useState(() => local.get('openProjects', {}));
@@ -57,7 +59,7 @@ export function Sidebar({ drawer = false }) {
     group.chats.push(chat);
   }
   const current = route.name === 'chat' ? route.id : null;
-  const agents = config?.agents || [];
+  const [agents] = split(config?.agents || [], gone, 'agent'); // without the ones this person hid
   const brand = config?.brand || {};
   const toggleProject = (id, was = !!open[id]) => { const next = { ...open, [id]: !was }; setOpen(next); local.set('openProjects', next); };
   // A chat outside its product's list (Pinned, Shared with you, Archived) shows its product's logo, so it's clear

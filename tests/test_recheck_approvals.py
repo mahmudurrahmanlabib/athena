@@ -348,6 +348,7 @@ def test_a_live_read_that_fails_or_times_out_keeps_the_draft_and_is_counted(tmp_
 
 def test_our_own_post_in_the_helpdesk_is_not_a_teammate_reply(tmp_path, no_sends):
     athena = build(tmp_path)
+    athena.config.policy.auto_acknowledge = True
     case_id = asyncio.run(new_case(athena))
     d = draft(athena, case_id)
     from athena.db import Outbound

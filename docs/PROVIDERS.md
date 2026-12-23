@@ -28,7 +28,13 @@ The team's model (`model` in athena.yaml, or Settings → Background → Team AI
 
 Each person connects their own Claude Code (with their Claude Pro or Max plan) or Codex (with their ChatGPT plan, or an OpenAI API key) in **Connect your AI**: the console page `/account/ai`, shown inside the chat app at `#/athena/settings?p=/account/ai`, in the chat app's account menu, and as a support agent's onboarding step (`/welcome/claude`). The Admin doesn't provide one login for everyone.
 
-**Which ones people may connect** is an Admin's choice (Settings → Background → Team AI, under "Which AI people may connect themselves"; `ai_connections.set_allowed`). Both are allowed by default. Turning one off stops every connection to it from being used at once (chats fall back to the team's AI); people can still disconnect what they had.
+**Which ones people may connect** is an Admin's choice (Settings → Background → Team AI, under "Which AI people see and may connect"; `ai_connections.set_allowed`). Both are allowed by default. Turning one off stops every connection to it from being used at once (chats fall back to the team's AI); people can still disconnect what they had.
+
+**Hiding one nobody uses.** Hiding only takes a provider out of lists (*Your AI*, the chat app's model menu) and out of "not set up" reminders. Nothing is disconnected, no key is deleted, and chats that use it keep working.
+
+- **For everyone**: an Admin picks **Hidden** in the same place. **Off** is the stronger choice: it also stops the connections people have.
+- **For yourself**: **Hide** on the card in *Your AI*. It moves to **Hidden** at the bottom of the same page, with **Show again**. What an Admin hid, only an Admin can show again.
+- **The chat app's own model providers and agents** (from `.env`): **Hide** in Settings → Providers and agents, for you, in this browser. To take one away for everyone, comment out its lines in `.env`.
 
 **Connecting:**
 
@@ -65,7 +71,7 @@ Tokens are never shown back, not even in part, on any page or in any API answer.
 
 Antigravity (Google's `agy` CLI) is a third AI a person can connect, with their own Google account. It is only ever a person's own AI: `model.provider` can't name it, so it never runs the team's work.
 
-- **Off until an Admin turns it on** (Settings → Background → Team AI, "Which AI people may connect themselves"). Check that Google's terms for Antigravity fit how your team uses Athena first.
+- **Off until an Admin turns it on** (Settings → Background → Team AI, "Which AI people see and may connect"). Check that Google's terms for Antigravity fit how your team uses Athena first.
 - **Sign in with Google.** Athena runs `agy acp --login` on the server, in that person's own folder, and shows them the Google sign-in link. They sign in on their own computer; Antigravity's page then shows a code, which they paste back on Connect your AI (or paste that page's whole address). Athena passes the code to agy once and doesn't keep it. agy keeps the sign-in in `<data_dir>/ai/<user id>/antigravity/antigravity-acp/acp_token.json` (mode 600) and refreshes it; Athena only checks that the file is there. The sign-in counts as done once agy has written that file after this sign-in started, whatever agy's exit code; a file left from an earlier sign-in doesn't count. The sign-in expires after 15 minutes if no code comes back.
 - **Each run** is one `agy acp` process speaking the Agent Client Protocol, with `GEMINI_HOME` set to the person's folder (and `AGY_ACP_FORCE_FILE_STORAGE=1`, so the sign-in stays in that folder and not in one keyring entry shared by everyone), an empty working folder and the run's time limit. The server's own Google keys and projects (`GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `GOOGLE_CLOUD_PROJECT` and the like) are removed, so only the person's own sign-in can run.
 - **Only Athena's tools.** For the run, the person's `config/mcp_config.json` lists Athena's MCP server and nothing else, and it is emptied again when the run ends; a `hooks.json` is deleted. agy runs in its `default` mode, where it asks before every action; a session in another mode is set back to `default`, and one that can't be is not run ("Antigravity started in a mode where it acts without asking first…"). Athena allows a call to one of Athena's own tools once (never "always allow"; if agy offers no once-only choice, the call is refused; the autonomy gate still decides, so L3+ actions become drafts) and refuses anything else: a command, a file, the web or another MCP server. agy reads and writes files in its own working folder without asking, so any other tool call it reports, asked or not, stops the run too; only agy thinking is let through. A refused request stops the run, and the person sees "Antigravity tried to use one of its own tools … so I stopped it", as with a Codex run that tries a command.
@@ -78,8 +84,8 @@ Antigravity (Google's `agy` CLI) is a third AI a person can connect, with their 
 
 <details><summary>For developers: the API</summary>
 
-- `GET /api/me/ai`: allowed, each connection's state in words, `connected`, `use`, the team's AI. Never a secret. (The chat app's bridge allows this one GET.)
-- `POST /api/me/ai/claude {token}`, `POST /api/me/ai/codex/key {key}`, `POST|GET /api/me/ai/codex/device`, `POST /api/me/ai/codex/cancel`, `POST|GET /api/me/ai/antigravity/login`, `POST /api/me/ai/antigravity/code {code}`, `POST /api/me/ai/antigravity/cancel`, `POST /api/me/ai/{claude-code|codex|antigravity}/test`, `POST /api/me/ai/{claude-code|codex}/disconnect`, `POST /api/me/ai/use {use}`: JSON bodies only (a cross-site form can't send one), the signed-in person's own connections only.
+- `GET /api/me/ai`: allowed, `listed` (allowed and not hidden), each connection's state in words, `connected`, `use`, the team's AI. Never a secret. (The chat app's bridge allows this one GET.)
+- `POST /api/me/ai/claude {token}`, `POST /api/me/ai/codex/key {key}`, `POST|GET /api/me/ai/codex/device`, `POST /api/me/ai/codex/cancel`, `POST|GET /api/me/ai/antigravity/login`, `POST /api/me/ai/antigravity/code {code}`, `POST /api/me/ai/antigravity/cancel`, `POST /api/me/ai/{claude-code|codex|antigravity}/test`, `POST /api/me/ai/{claude-code|codex}/disconnect`, `POST /api/me/ai/{claude-code|codex|antigravity}/hide` and `/show`, `POST /api/me/ai/use {use}`: JSON bodies only (a cross-site form can't send one), the signed-in person's own connections only.
 - The console page posts forms with the CSRF token to the same actions under `/account/ai/…`.
 - Code: `src/athena/ai_connections.py` (connect, test, disconnect, `status_for`, `preferred`, `run_env`, `for_chat`), `src/athena/web/personal_ai.py`, `templates/_ai_cards.html`.
 

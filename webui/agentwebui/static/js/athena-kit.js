@@ -177,8 +177,8 @@ export const Attention = () => html`<span class="pill warn" title="Needs attenti
 export const Level = ({ level }) => html`<span class=${cx('pill', level >= 5 ? 'bad' : level >= 4 ? 'warn' : 'ac')}
   title=${`Needs a reviewer cleared for L${level}`}>L${level}</span>`;
 export function Confidence({ value }) {
-  if (value == null) return null;
-  const pct = Math.round(Number(value) * 100);
+  if (typeof value !== 'number' || !(value >= 0 && value <= 1)) return null; // no usable number: a model may send 82 or "high"
+  const pct = Math.round(value * 100);
   return html`<span class=${cx('pill', pct >= 80 ? 'ok' : pct >= 50 ? 'warn' : 'bad')} title="Athena’s confidence in this draft">${pct}% confident</span>`;
 }
 
@@ -302,8 +302,18 @@ export const LevelWords = ({ level, words }) => html`<span class="ath-level"><sp
 
 // One evidence item: a plain line (a web address is its own link), or an external agent's {claim, source, link, checked}.
 const evidenceItem = (e) => (e && typeof e === 'object' && !Array.isArray(e) && 'claim' in e
-  ? { text: show(e.claim), url: webUrl(e.link), source: e.source || null, checked: typeof e.checked === 'boolean' ? e.checked : null }
+  ? { text: show(e.claim), url: webUrl(e.link), source: e.source ? show(e.source) : null, checked: typeof e.checked === 'boolean' ? e.checked : null }
   : { text: show(e), url: webUrl(e), source: null, checked: null });
+
+// A link's words are its own host and path: the claim beside it is a model's and could name another site. An address
+// that hides where it leads (https://bank.example@evil.example) is not a link.
+const site = (url) => {
+  try {
+    const at = new URL(webUrl(url));
+    const words = `${at.host}${at.pathname}`.replace(/\/$/, '');
+    return at.username || at.password ? null : words.length > 60 ? `${words.slice(0, 59)}…` : words;
+  } catch { return null; }
+};
 
 function Sources({ draft, id }) {
   const cited = draft.sources?.knowledge || [];
@@ -323,9 +333,9 @@ function Sources({ draft, id }) {
         ${k.internal && html`<span class="pill warn" title="Internal knowledge is never quoted to customers">Internal</span>`}
         <${Pill} value=${k.status} title=${k.status_words} /><span class="tn">${k.id}</span></li>`)}
       ${rest.map((e, i) => html`<li key=${`e${i}`} class="ath-source">
-        <${Icon} name=${webUrl(e.url) ? 'link' : 'file-text'} size=${14} />
-        ${webUrl(e.url) ? html`<a href=${webUrl(e.url)} target="_blank" rel="noopener noreferrer" class="ath-grow ath-wrapline">${e.text}</a>`
-          : html`<span class="ath-grow ath-wrapline">${e.text}</span>`}
+        <${Icon} name=${site(e.url) ? 'link' : 'file-text'} size=${14} />
+        <span class="ath-grow ath-wrapline">${e.text !== e.url && e.text}${e.text !== e.url && site(e.url) && ' '}
+          ${site(e.url) ? html`<a href=${e.url} target="_blank" rel="noopener noreferrer">${site(e.url)}</a>` : e.text === e.url && e.text}</span>
         ${e.source && html`<span class="meta ath-wrapline">${e.source}</span>`}
         ${e.checked === true ? html`<span class="pill ok" title="The agent says it verified this itself">Checked</span>`
           : e.checked === false ? html`<span class="pill warn" title="The agent could not verify this">Not checked</span>` : null}</li>`)}

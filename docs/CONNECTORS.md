@@ -28,8 +28,8 @@ raw list.
 
 | type | In | Out | Settings |
 |---|---|---|---|
-| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`), `mailbox_products` (`{mailbox id: product}`), `adds_signature` (default `true`: FreeScout signs every reply, so drafts end with the closing line and no name; see [PRODUCTS.md](PRODUCTS.md)), `send_mailboxes`, `sending`, `unmapped_sender`, `allow_http` (see "Sending through FreeScout") |
-| `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders`, `adds_signature` (default `true`, as above) |
+| `freescout` | poll + webhook (API & Webhooks module) | thread replies | `url`, `api_key`, `user_id`, `mailbox_id`, `webhook_secret` (header `X-Athena-Secret`), `mailbox_products` (`{mailbox id: product}`), `adds_signature` (default `true`: FreeScout signs every reply, so drafts end with the closing line and no name; see [PRODUCTS.md](PRODUCTS.md)), `send_mailboxes`, `sending`, `unmapped_sender`, `allow_http` (see "Sending through FreeScout"), `assignees` (see "Only some people's tickets") |
+| `freescout_mcp` | poll via [freescout-mcp](https://github.com/ma-04/freescout-mcp) | reply drafts, or thread replies with `send_replies` | `command`/`args`/`env` or `url`/`headers`, `mailbox_id`, `folders`, `max_pages`, `send_replies`, `ticket_actions` (both off by default; see "FreeScout without the API module"), `assignees` (see "Only some people's tickets"), `adds_signature` (default `true`, as above) |
 
 Each person's own FreeScout (through one shared freescout-mcp) is separate from these: see "Each person's own FreeScout" below.
 
@@ -42,6 +42,7 @@ Each person's own FreeScout (through one shared freescout-mcp) is separate from 
 | `telegram` | callback buttons (approvals), optional customer chat | team alerts, chat replies | `bot_token`, `team_chat_ids`, `customer_intake` |
 | `mattermost` | WebSocket (mentions, DMs), buttons and dialogs, `/athena` (tokens) | case threads, approval cards, answers | `url`, `bot_token`, `channel`, `alert_channel`, `action_token`, `command_token`; needs `features: {mattermost_bot: true}` |
 | `slack` | Events API, buttons, `/athena` (signed) | case threads, approval cards, answers | `bot_token`, `signing_secret`, `channel`, `alert_channel`, `ask_limit_per_hour`, `ask_cost_per_day_usd`, `shared_counts`; needs `features: {slack_bot: true}` |
+| `discord` | asks for new messages in the chosen channels, forums and threads; buttons over the bot's own connection | replies in a thread, approval cards, notices | `bot_token`, `channels: [{id, name, product}]`, `channel`, `alert_channel`, `poll_seconds` (30); needs `features: {discord_bot: true}` (see [Discord bot](#discord-bot)) |
 | `github` | release polling, webhooks (`release`, `issues`, `pull_request` merges with "fixes #n") | issues, issue comments | `token` or `app_id` + `installation_id` + `private_key`, `repo`, `release_repos`, `webhook_secret`, `labels`, `oauth_client_id` |
 | `monitoring` | webhook: Uptime Kuma, Alertmanager, generic JSON | — | `token` (Bearer) |
 | `webwatch` | page fetch → normalized text → diff | — | `pages: [{url, label, region_regex, ignore_regex, min_changed_chars}]` |
@@ -113,6 +114,23 @@ Until this connector shipped, the n8n workflow "Klasio AppSumo - Q&A alerts (Sla
 3. In n8n, open the workflow and toggle it **inactive**, or unpublish it. Keep it rather than deleting it, so you can switch back.
 4. If anything still posts AppSumo items to `POST /api/events` with `source: appsumo`, remove that too, or it will duplicate cases.
 
+### Only some people's tickets
+
+`assignees: [-1, 12]` on a `freescout` or `freescout_mcp` connector brings in only the conversations assigned to these
+FreeScout user ids, with `-1` for the unassigned ones. A user's id is the number at the end of their profile's address in
+FreeScout. Without the setting, or with an empty list, everyone's conversations come in, as before.
+
+- A conversation assigned to someone else makes no case.
+- When a ticket Athena already works goes to someone outside the list, its case stays, gets the new assignee, and its new
+  messages are no longer read by the poll or the webhook. `athena sync` and the daily pass still update it.
+- When it returns to someone on the list, what was written meanwhile comes in.
+- After the list is changed, open conversations of the people added come in too.
+- `freescout_mcp` finds the ids with `list_assignees`, read once an hour. Two people with the same name, and the
+  `mine` folder (which shows no owner), cost one page load per changed conversation. So does everyone else's conversation
+  when someone on your list is missing from `list_assignees` (it leaves out Admins, for one). `folders` must
+  include the folders these tickets are in: `unassigned` for `-1`, `assigned` for other people, `mine` for the agent
+  freescout-mcp is signed in as.
+
 ### Sending through FreeScout
 
 The API key can post as any user in any mailbox, so the `freescout` connector has its own guardrails. A refused
@@ -144,9 +162,40 @@ With `features: {helpdesk_send_guard: true}`:
 
 `freescout_mcp` reaches FreeScout through [freescout-mcp](https://github.com/ma-04/freescout-mcp), which works the inbox as a support agent, using a browser session cookie or that agent's username and password. Use it when the agent's account can't use the API & Webhooks module. See `example_config.yaml` for both the stdio and the HTTP setup.
 
-- **Intake** polls `list_conversations` for each folder in `folders` (default `unassigned`, `mine`, `assigned`) and opens only the active conversations whose thread count changed since the last poll. Each one opened is a page load on FreeScout, so keep `poll_seconds` at 120 or more on busy inboxes. There is no webhook.
-- **Delivery** never reaches the customer directly. freescout-mcp has no send tool, so every approved reply, follow-up, and auto-acknowledgment is saved with `save_draft`, and that agent sends it from FreeScout. Athena counts a reply as sent once the draft is saved. Set `policy.auto_acknowledge: false` if ack drafts are noise.
-- **Tools** match the `freescout` connector: `<name>_get_conversation`. To give Athena freescout-mcp's other tools (search, notes, tags, close), also list the server under `mcp_servers` with a level per tool group.
+- **Intake** polls `list_conversations` for each folder in `folders` (default `unassigned`, `mine`, `assigned`) and opens only the active conversations whose thread count changed, or that moved to another folder, since the last poll. Each one opened is a page load on FreeScout, so keep `poll_seconds` at 120 or more on busy inboxes. There is no webhook.
+- **Long folders.** freescout-mcp lists 50 conversations per page, the newest first. A poll reads on until a page has nothing new, and at most `max_pages` pages per folder (default `10`, at least `4`). When it stops there it logs a warning, and the next poll reads what is new at the top and goes on from that page, so a long folder is read over several polls. Once an hour every page is read, which finds an old conversation that was moved into the folder.
+- **Delivery, by default:** an approved reply is saved with `save_draft`, and that agent sends it from FreeScout. Athena counts a reply as sent once the draft is saved.
+- **Delivery with `send_replies: true`:** an approved reply is emailed to the customer with freescout-mcp's `send_reply`. See "Sending through freescout-mcp" below.
+- **Tools** match the `freescout` connector: `<name>_get_conversation`. With `ticket_actions: true` Athena can also propose `<name>_add_tag`, `<name>_set_status` (active or pending) and `<name>_close_conversation`. Each is L3: it waits as an action draft until a person approves it. `set_status` needs a freescout-mcp newer than the commit in `docker-compose.yml`; a tool the server doesn't have says so. To give Athena freescout-mcp's other tools (search, notes), also list the server under `mcp_servers` with a level per tool group.
+
+#### Sending through freescout-mcp
+
+Two switches must both be on, one on each side. Settings → Connections → FreeScout and *Test connection* say which mode is active.
+
+1. On freescout-mcp: `FREESCOUT_REPLY_ENABLED=1`, which is what makes it offer `send_reply`. Set
+   `FREESCOUT_REPLY_MAILBOXES=15,18` as well, so it can only reply in those mailboxes; empty means every mailbox the
+   agent sees. Restart it afterwards. If people connect their own FreeScout through the same server, run a second one
+   for this connector: Athena never offers them `send_reply`, but the shared server shouldn't have it.
+2. On the connector: `send_replies: true`. If the server doesn't offer `send_reply`, replies are saved as drafts, as before.
+
+What then holds:
+
+- **Approvals don't change.** Replies wait for a person exactly as before. What your levels already let Athena send on
+  its own (`auto_allowed_up_to`: the follow-ups with `followups_require_approval: false`, the off-hours holding reply)
+  now reaches the customer instead of becoming a draft, so check those settings first. Automatic acknowledgments are
+  only sent with `policy.auto_acknowledge: true`, except the fixed text `off_hours` sends when no holding reply passes
+  its check: that follows `off_hours.holding_reply`, as on every connector.
+- **A newer answer wins.** The conversation is read right before sending. If a teammate has answered, nothing is sent. If
+  FreeScout can't be read, nothing is sent either, and the draft waits for review again.
+- **A refusal is not a failure.** When freescout-mcp says it didn't send (signed out, mailbox not allowed, the same text
+  as the last reply), the draft goes back to review with the reason on the case.
+- **A send that can't be confirmed is never repeated.** On `POSSIBLY SENT:`, a lost connection or no answer within two
+  minutes, the Outbound becomes `unknown` and the team gets a `delivery_unknown` notice. Athena refuses to send that draft
+  again, and until a later message on the case is confirmed it sends nothing there without a person's approval; auto-send doesn't count as one. Look in
+  FreeScout: if the reply isn't there, answer from FreeScout or have Athena write a new draft.
+- **The assessment goes along.** After a sent reply, Athena adds an internal note with its summary, confidence and
+  evidence. If that fails, it is audited (`helpdesk.note_failed`) and the reply still counts as sent.
+- An `info_request` sets the conversation to pending. Other replies leave its status as it is.
 
 ### Each person's own FreeScout (people's FreeScout access)
 
@@ -156,7 +205,8 @@ approved replies. On top of it, each support agent, Lead and Admin can connect *
 
 - **Team side, once.** Settings → Connections → FreeScout → *People's own FreeScout access*: the freescout-mcp address
   (its `/mcp` endpoint) and its `MCP_TOKEN`, encrypted with the server key (kv `freescout_people`/`server`). Without them
-  Athena reads `FREESCOUT_MCP_URL` and `FREESCOUT_MCP_TOKEN` from its environment. *Test* is `GET /healthz`, then an MCP
+  Athena reads `FREESCOUT_MCP_URL` and `FREESCOUT_MCP_TOKEN` from its environment. Only an Admin sets or changes the
+  address, or removes it where `FREESCOUT_MCP_URL` names another one; a Lead may save a new token for the same address. *Test* is `GET /healthz`, then an MCP
   `initialize` with the token and nobody's FreeScout sign-in (freescout-mcp answers "Missing FreeScout identity" once
   the token is right). docker-compose.yml's `freescout-mcp` profile runs it next to Athena (docs/DEPLOYMENT.md).
 - **Each person.** Your accounts (`/account/ai`, beside Connect your AI) and the first-day step `/welcome/freescout`
@@ -271,7 +321,9 @@ The connector's name is the URL path: a connector named `slack` listens at `/web
 **What it does**
 
 - **A thread per case.** The first notice about a case posts a parent message (case id, severity, product, title, console link) in the channel. Approval requests, SLA and stall alerts, delivery failures and Athena's own notes for that case then go in its thread. The thread is stored in `case.meta["slack"]`.
-- **Approval cards** show the headline, case, reviewer note and the draft (truncated), with **Approve**, **Reject** and **Edit in console**.
+- **Approval cards** show the headline, case, confidence, reviewer note, the draft (truncated) and its evidence, with **Approve**, **Reject** and **Edit in console**.
+  - **Confidence** is the writer's own estimate; the card says so when the claim check lowered it.
+  - **Evidence** lists up to five items, checked ones first, then "and N more in the console". Email addresses, phone numbers and keys are hidden, mentions can't ping anyone, and a link always shows the site it opens. Mattermost and Telegram cards show the same. Telegram's **Edit in console** button needs a public `web.public_url`.
   - A button is only a request. The dispatcher checks the reviewer, their level, the revision and the content hash, as it does for the console.
   - **Reject** asks for a reason, and Athena reworks the draft from it.
   - After a decision, the card shows who decided and what happened. Errors such as a stale revision, a level that's too low, or a second click come back as a message only the clicker sees.
@@ -336,9 +388,84 @@ The same as the Slack bot (threads, approval cards, @Athena and DMs, `/athena`, 
 - Buttons are interactive message actions, and the console link is in the card text, because Mattermost buttons can't open links.
 - Customer text can't `@mention` anyone or inject Markdown links.
 
+### Discord bot
+
+Customers' questions in the Discord channels you choose become cases, your team approves on cards with buttons, and the
+approved answer goes in a thread on the customer's message. It needs `features: {discord_bot: true}`. An incoming
+webhook (`type: chat_webhook`, `style: discord`) stays available for one-way notices.
+
+**Setup** (Settings → Connections → Discord walks through it)
+
+1. In the [Discord developer portal](https://discord.com/developers/applications), choose **New Application**. Under
+   **Bot**, turn on **Message Content Intent** and save, then press **Reset Token** and paste the token in Athena. The
+   Presence and Server Members intents stay off.
+2. Press **Add it to your server**. You need Manage Server there. The link asks for exactly these permissions:
+
+   | Permission | Why |
+   |---|---|
+   | View Channels | see the channels you choose |
+   | Read Message History | read the questions |
+   | Send Messages | post cards in the team channel |
+   | Embed Links | show the draft on a card |
+   | Create Public Threads | open the thread an answer goes in (not needed in a forum or a thread) |
+   | Send Messages in Threads | write the answer there |
+
+   For a private channel, also add the bot's role to that channel.
+3. Tick the channels and forums Athena reads, with a product each. A single thread is added by its link.
+4. Choose the team channel for approval cards and alerts. Cards show what customers wrote, so use a private channel only
+   your team reads. Athena refuses to post them in a channel it reads, or one with a thread it reads. Leave it empty to approve in the console or
+   another chat.
+5. Say who is who: each person's Discord user id (User Settings → Advanced → Developer Mode, then right-click the person
+   → **Copy User ID**), on the same page, on People, or as `discord_user_id` in athena.yaml. Discord doesn't give bots
+   an email address, so nobody is matched by email.
+6. **Test** checks the token, the intent and the permissions in every channel, and says what to change.
+
+```yaml
+features: {discord_bot: true}
+connectors:
+  - type: discord
+    name: discord-bot
+    settings:
+      bot_token: ${DISCORD_BOT_TOKEN}
+      channel: "112233445566778899"            # the team channel; keep ids in quotes
+      channels:
+        - {id: "223344556677889900", name: "#help", product: klasio}
+```
+
+**What it reads**
+
+- Athena asks Discord for new messages every `poll_seconds`, and saves where it got to. Nothing is missed or read twice
+  across a restart, and an edited message is never a second case. Changes to a message Athena has read are not picked up.
+- A channel is read from the moment it is chosen. Older messages are left alone.
+- **One conversation** is a thread, a forum post, or a message in a channel with what its author adds in the next ten
+  minutes and every Discord reply to those. Someone who replies in another person's conversation and then asks their own
+  question gets a case of their own.
+- Messages from bots (Athena too), webhooks and people mapped to an Athena account are skipped. Attachments are named in
+  the case, not downloaded.
+- Private threads are read only when you add one by its link and invite the bot to it.
+- When Discord says to slow down (429), Athena waits as long as it asks.
+
+**What it sends**
+
+- **Nothing without a person's approval**, not even an acknowledgment. The answer goes once, in the thread on the
+  customer's message or in the thread or forum post they wrote in. A long answer takes up to five messages.
+- When Discord doesn't confirm a message, the draft waits for a person instead of being sent again. A person's retry
+  first looks for the message in the thread.
+- **Approval cards** have **Approve**, **Reject** (asks for a reason) and **Edit in console**. A button is only a
+  request: the person's role, level, products, the revision and the exact text are checked as in the console. An unmapped
+  person is refused, audited (`approval.unmapped_user`) and privately shown their own id to send to an Admin.
+- Messages ping nobody, and customers' text on cards can't mention, hide a link or change the layout.
+
+**How it connects.** Messages are read over Discord's web API. Clicks arrive on a connection the bot opens itself, which
+receives no messages. So Athena needs no public address, and there is no Discord public key to set up. Run one Athena
+per bot.
+
+**Not there yet:** questions to @Athena, DMs, slash commands, "Hello Athena", a team channel per product
+(use `routes:`), and recording answers your team writes in Discord by hand.
+
 ### Routing team notices
 
-With `features: {chat_routing: true}`, the `slack`, `mattermost`, `telegram` and `chat_webhook` connectors take `routes:`, which send a product, severity, case kind or notice kind to its own place:
+With `features: {chat_routing: true}`, the `slack`, `mattermost`, `discord`, `telegram` and `chat_webhook` connectors take `routes:`, which send a product, severity, case kind or notice kind to its own place:
 
 ```yaml
   - type: slack
@@ -465,7 +592,8 @@ Pages start three ways: the `page_person(case_id, reason)` tool (for a risk of d
 security problem), code that needs a person urgently, and every L5 action that starts waiting for approval
 (`page_l5: alone` while nobody is on shift, `always`, or `never`). The paged person approves the L5 action; it never
 runs without them (`policy.restricted_reviewers`: unset, 1 with the pager on and 2 without it; set 2 to keep a second
-reviewer with the pager).
+reviewer with the pager). Only Admins and Leads may reduce how many people approve an L5 action. So someone else with the
+`settings` permission turns the pager on only where the number stays the same, for example with `restricted_reviewers: 2`.
 
 ```yaml
 features: {pager: true}
@@ -618,6 +746,42 @@ Either way the endpoint keeps Crisp's own conversation id, so replies to that ca
 3. **Chatwoot 4.13 or later signs webhooks**, with a secret Chatwoot makes and shows on the webhook: choose "signed requests: chatwoot" in Athena, leave the URL plain and paste that secret as the signing secret. Athena checks `X-Chatwoot-Signature` (`sha256=` over `timestamp.body`) and `X-Chatwoot-Timestamp`.
 4. **Older Chatwoot sends no signature.** Keep the default (the secret in the URL) and paste the URL Athena showed once, ending in `?key=<secret>`.
 
+## Browser
+
+Athena can open a web page in a real browser: to see the error a customer sees, check that a fix is live, or show a
+colleague what a page looks like. It is off until an Admin turns on `features: {browser_tools: true}` and sets it up in
+Settings → Services → Browser. Installing it: [DEPLOYMENT.md](DEPLOYMENT.md#the-browser-the-browser-profile).
+
+| Tool | Level | What it does |
+|---|---|---|
+| `browser_navigate` | L1 | opens an address |
+| `browser_snapshot` | L1 | reads the page: its text, and its buttons, links and fields |
+| `browser_screenshot` | L1 | keeps a picture with the case |
+| `browser_wait_for` | L1 | waits until a text shows or is gone, or for up to 10 seconds |
+| `browser_console` | L1 | the page's own messages and errors |
+| `browser_network` | L1 | the requests the page made, without cookies and sign-in headers |
+| `browser_close` | L1 | closes the page |
+| `browser_click`, `browser_type`, `browser_select` | L4 | click, type or choose, **after a person approves** |
+
+**What she may open.** Only `http` and `https`, and never an address inside your network unless
+`diagnostics_allow_private_targets` is on. An Admin can list the allowed sites (`example.com`, `*.example.com`), and a
+shorter list for one product: a case of that product needs a site to be on both. When a run touches cases of two products,
+a site must be on both products' lists. The lists also cover what a page loads,
+so add the sites its styles, scripts and pictures come from, or the page may look broken.
+
+**Approving a click.** The card shows a picture of the page, the element in the page's own words and where it leads. The
+page stays open for up to 30 minutes and the approval works on that page only. If it changed, closed or timed out, nothing
+is clicked and Athena has to ask again. The card's text can't be edited: approve it, or reject it and say what to do instead.
+
+**Screenshots** appear on the case page under *Screenshots* and open at full size. Athena can cite one as evidence
+(`att_…`) in `draft_resolution` and `resolve_case`. Only people who may see the case can open it. It is never sent to a
+customer or a tracker, and the AI doesn't get the picture unless an Admin chooses "The team's AI sees them too" (Claude
+through the API only). They are deleted with the case's other data by your retention settings.
+
+**Limits.** Each run has its own empty browser, closed when the run ends. At most 4 are open at once, 3 of them waiting
+for an approval; one page may load 25 MB. She can't sign in to a site, and she refuses to type a secret she knows. Each
+click or text is its own approval, on a page as it was then, so a form with several steps isn't practical yet.
+
 ## MCP servers
 
 ```yaml
@@ -637,6 +801,14 @@ mcp_servers:
 Tools appear to Athena as `mcp__<server>__<tool>`. Use the `level` field to say what a server's tools are allowed to do. Split read-only and mutating tools into two entries with different levels.
 
 `levels: {tool_name: n}` sets one tool's level over the server's `level`. With `setup_ui` on, Admins can also add a remote server (a URL) in the console under Setup → Tools & MCP: Athena lists its tools first, each starting at a level from its own hints (read-only L1, destructive L5), and nothing is added until the Admin has chosen. Those servers live in the database with their headers encrypted by the server key. A server that runs as a command stays in athena.yaml; the page writes the lines to paste.
+
+**Tools** on a connected server opens its tool list. There an Admin can set many tools at once (by name, `list_*`, or all
+of them) and change the server's default level. **Preview** shows how many tools change and which ones would need fewer
+people to approve; nothing is saved until **Save tools**. Levels set by hand are kept unless the Admin ticks the box to
+change them too. A new default level still follows each tool's hints: destructive tools stay at L5 and read-only ones at
+L1 or lower.
+
+Only Admins and Leads lower the approval level of a destructive tool (`tool_levels.py`). An Engineer or a Viewer who was given the `settings` permission can raise it or turn the tool off, and changes tools that aren't destructive as before. This holds on the Tools & MCP page, in Settings → Configuration and in chat, and covers whatever would lower one: its own level, the server's default, the server's address, `acp_client_mcp_level`, and the approval line in `policy`, which also holds up a product's own lower level. A tool is destructive when its server's hints say so. While Athena isn't connected to a server it can't tell, so each of its tools counts. `athena.yaml` and the command line are the operator's and aren't limited.
 
 `origins` limits which runs are offered a server's tools. Leave it out and every run gets them. The values are
 `proactive` (Athena's own background work), `draft` (a draft someone asked for, or a background draft on an owner's own

@@ -1,0 +1,159 @@
+{% extends "connections_base.html" %}
+{% import "_ui.html" as ui %}
+{% import "connections_parts.html" as cx %}
+{% set crumb_title = 'Discord' %}
+{% block title %}Discord · Connections{% endblock %}
+{% block page %}
+{%- set s = (conn or {}).get('settings') or {} %}
+{%- set sec = (conn or {}).get('secrets') or {} %}
+{% call cx.head(['discord'], 'Connect your Discord bot' if mode == 'bot' else 'Discord notices by webhook',
+  "Customers' questions in the channels you choose become cases. Your team approves, and the answer goes in the thread. About five minutes." if mode == 'bot'
+  else "One-way notices through an incoming webhook, with links back to the console. Approvals happen in the console.") %}
+<nav class="seg" aria-label="Discord mode"><a href="?mode=bot"{% if mode == 'bot' %} aria-current="page"{% endif %}>Bot · cases and approvals</a><a href="?mode=webhook"{% if mode == 'webhook' %} aria-current="page"{% endif %}>Webhook · notices only</a></nav>
+{% endcall %}
+{% if read_only %}{% call ui.callout(tone='info', title="This connection is set in athena.yaml") %}<span>Change it in <a href="/settings/config?s=connectors">Settings → Configuration → Connectors</a>, which saves over athena.yaml.</span>{% endcall %}{% endif %}
+
+<div class="cx-layout">
+<div class="cx-main">
+{% if mode == 'bot' %}
+  {% if not feature_on %}{% call ui.callout(tone='warn', title='The Discord bot is switched off.') %}<span>You can save the token now. The bot starts, and lists your channels here, once <code>discord_bot</code> is turned on under <code>features:</code> in athena.yaml. Ask whoever runs Athena.</span>{% endcall %}{% endif %}
+  <ol class="cx-steps">
+    <li class="cx-step{% if conn %} done{% else %} now{% endif %}">
+      <span class="cx-step-num">{% if conn %}{{ ui.icon('check', 14, stroke=3) }}{% else %}1{% endif %}</span>
+      <div class="cx-step-body">
+        <b>Make the bot and paste its token</b>
+        <p>In the Discord developer portal choose New Application and give it your team's name. Then open <b>Bot</b>:</p>
+        <ul class="cx-checks">
+          <li class="wait">{{ ui.icon('circle', 16) }}<span>Turn on <b>Message Content Intent</b> and save. Without it Discord hides what people write. The other intents stay off.</span></li>
+          <li class="wait">{{ ui.icon('circle', 16) }}<span>Press <b>Reset Token</b>, copy the token and paste it here.{% if conn %} Leave the field empty to keep what's saved.{% endif %}</span></li>
+        </ul>
+        <div class="cluster"><a class="btn sm" href="https://discord.com/developers/applications" target="_blank" rel="noopener noreferrer">Open the developer portal{{ ui.icon('external-link', 14) }}</a></div>
+        <form method="post" action="/settings/connections/discord" id="discord-form">
+          <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="mode" value="bot">
+          <div class="form-rows">
+            <label class="frow" for="f-bot_token"><span class="frow-label">Bot token</span><input type="password" id="f-bot_token" name="bot_token" autocomplete="off" spellcheck="false" placeholder="{{ sec.get('bot_token') or 'Paste it here' }}"{% if read_only %} disabled{% endif %}></label>
+          </div>
+        </form>
+        {% if not conn and not read_only %}<div class="cluster"><button class="primary" form="discord-form">Save the token</button></div>{% endif %}
+      </div>
+    </li>
+    <li class="cx-step{% if servers %} done{% elif conn %} now{% endif %}" id="server">
+      <span class="cx-step-num">{% if servers %}{{ ui.icon('check', 14, stroke=3) }}{% else %}2{% endif %}</span>
+      <div class="cx-step-body">
+        <b>Add the bot to your server</b>
+        {% if servers %}<p>The bot is in {{ servers|join(', ') }}.</p>
+        {% else %}<p>You need Manage Server there. The link asks for exactly these permissions, and nothing else:</p>{% endif %}
+        <div class="cluster">{% for name in permissions %}{{ ui.tag(name) }}{% endfor %}</div>
+        {% if invite %}<div class="cluster"><a class="btn sm" href="{{ invite }}" target="_blank" rel="noopener noreferrer">{{ 'Add it to another server' if servers else 'Add the bot to a server' }}{{ ui.icon('external-link', 14) }}</a></div>
+        {% elif not servers %}<p class="cx-note">The link appears here once the token is saved and works.</p>{% endif %}
+        {% if invite and not servers %}<p class="cx-note">Added it? Reload this page to choose channels.</p>{% endif %}
+      </div>
+    </li>
+    <li class="cx-step{% if servers and not s.get('channels') %} now{% elif s.get('channels') %} done{% endif %}" id="channels">
+      <span class="cx-step-num">{% if s.get('channels') %}{{ ui.icon('check', 14, stroke=3) }}{% else %}3{% endif %}</span>
+      <div class="cx-step-body">
+        <b>Choose what Athena reads</b>
+        <p>Each new question in a ticked channel, forum or thread becomes a case. Athena reads from the moment you save; older messages are left alone. It answers only after a person approves.</p>
+        {% if channel_error %}{{ ui.callout("Discord didn't list your channels: " ~ channel_error ~ ".", 'warn') }}{% endif %}
+        {% if conn %}
+        <input type="hidden" name="channels_shown" value="1" form="discord-form">
+        {% if channels %}
+        <div class="list cx-scroll cx-short" role="group" aria-label="Channels Athena reads" tabindex="0">
+          {%- for c in channels %}
+          <div class="row wrap">
+            <label class="row-main cx-pick"><input type="checkbox" name="watch" value="{{ c.id }}" form="discord-form"{% if c.on %} checked{% endif %}{% if read_only %} disabled{% endif %}>
+              <span><span class="row-title">{{ '# ' ~ c.name if c.listed else c.name }}</span><span class="row-meta">{{ (['Chosen by its id or link'] if not c.listed else [c.kind if c.kind != 'channel' else '', c.server if servers|length > 1 else '', "the bot can't see it yet" if not c.visible else ('still needs: ' ~ c.needs|join(', ') if c.needs else '')])|select|join(' · ') }}</span></span></label>
+            <input type="hidden" name="name_{{ c.id }}" value="{{ ('#' ~ c.name) if c.listed else c.name }}" form="discord-form">
+            {% if products %}<span class="cx-row-form"><select name="product_{{ c.id }}" form="discord-form" aria-label="Product for {{ c.name }}"{% if read_only %} disabled{% endif %}>
+              <option value="">Athena works out the product</option>
+              {% for p in products %}<option value="{{ p.slug }}"{% if c.product == p.slug %} selected{% endif %}>{{ p.name or p.slug }}</option>{% endfor %}
+            </select></span>{% endif %}
+          </div>
+          {%- endfor %}
+        </div>
+        {% endif %}
+        <div class="form-rows">
+          <label class="frow" for="f-more_channels"><span class="frow-label">Add by link <span class="meta">optional</span></span><input type="text" id="f-more_channels" name="more_channels" form="discord-form" autocomplete="off" placeholder="A thread's or channel's link, or its id"{% if read_only %} disabled{% endif %}></label>
+        </div>
+        <p class="cx-note">In Discord, right-click a channel or thread and choose Copy Link.</p>
+        {% else %}<p class="cx-note">Your channels appear here once the token is saved.</p>{% endif %}
+      </div>
+    </li>
+    <li class="cx-step{% if s.get('channel') %} done{% endif %}" id="team">
+      <span class="cx-step-num">{% if s.get('channel') %}{{ ui.icon('check', 14, stroke=3) }}{% else %}4{% endif %}</span>
+      <div class="cx-step-body">
+        <b>Choose your team's own channel</b>
+        <p>Approval cards and alerts go here, with what customers wrote. Use a private channel only your team reads, and add the bot to it. Leave it empty to approve in the console or another chat.</p>
+        {% if conn %}
+        <div class="form-rows">
+          {% for key, label, empty in [('channel', 'Team channel', 'None: approve elsewhere'), ('alert_channel', 'Alerts channel', 'Same as team channel')] %}
+          {%- set value = s.get(key)|string if s.get(key) else '' %}
+          <label class="frow" for="f-{{ key }}"><span class="frow-label">{{ label }}</span>
+          {%- if team_channels %}
+            <select id="f-{{ key }}" name="{{ key }}" form="discord-form"{% if read_only %} disabled{% endif %}>
+              <option value="">{{ empty }}</option>
+              {% if value and value not in team_channels|map(attribute='id')|list %}<option value="{{ value }}" selected>{{ value }} (saved)</option>{% endif %}
+              {% for c in team_channels %}<option value="{{ c.id }}"{% if value == c.id %} selected{% endif %}># {{ c.name }}{% if servers|length > 1 %} · {{ c.server }}{% endif %}{% if not c.visible %} · the bot can't see it yet{% elif c.public %} · everyone can read it{% endif %}</option>{% endfor %}
+            </select>
+          {%- else %}
+            <input type="text" id="f-{{ key }}" name="{{ key }}" form="discord-form" value="{{ value }}" inputmode="numeric" placeholder="{{ 'Channel id' if key == 'channel' else empty }}"{% if read_only %} disabled{% endif %}>
+          {%- endif %}</label>
+          {% endfor %}
+        </div>
+        {% if not read_only %}<div class="cluster"><button class="primary" form="discord-form">Save and test</button></div>{% endif %}
+        {% else %}<p class="cx-note">You choose it once the token is saved.</p>{% endif %}
+      </div>
+    </li>
+    <li class="cx-step" id="people">
+      <span class="cx-step-num">5</span>
+      <div class="cx-step-body">
+        <b>Say who is who</b>
+        <p>Only people listed here can press Approve or Reject, with the same role and products as in the console. Messages they write in customer channels don't become cases.</p>
+        <p class="cx-note">To find an id: in Discord turn on User Settings → Advanced → Developer Mode, then right-click the person and choose Copy User ID. Someone who presses a button before they are listed is shown their own id to send you.</p>
+        <form method="post" action="/settings/connections/discord/people" class="form">
+          <input type="hidden" name="token" value="{{ csrf }}">
+          <div class="list cx-short">
+            {%- for u in users %}
+            {%- set locked = u.role == 'admin' and me.role != 'admin' %}
+            <div class="row wrap">
+              <span class="row-main"><label class="row-title" for="dp-{{ loop.index }}">{{ u.name or u.email or u.id }}</label><span class="row-meta">{{ 'An Admin sets this one' if locked else (u.email if u.name and u.email else '') }}</span></span>
+              <span class="cx-row-form"><input type="text" id="dp-{{ loop.index }}" name="discord_{{ u.id }}" value="{{ u.discord_user_id or '' }}" inputmode="numeric" autocomplete="off" placeholder="Discord user id"{% if locked %} disabled{% endif %}></span>
+            </div>
+            {%- endfor %}
+          </div>
+          <div class="cluster"><button>Save people</button></div>
+        </form>
+      </div>
+    </li>
+  </ol>
+{% else %}
+  <div class="card"><form method="post" action="/settings/connections/discord" class="form">
+    <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="mode" value="webhook">
+    <div class="cx-section"><h2>Incoming webhook</h2>
+      <p>In Discord open the channel's settings, then Integrations, Webhooks, New Webhook, and copy its URL. It's a credential, so Athena keeps it encrypted.</p>
+      <div class="form-rows"><label class="frow" for="f-url"><span class="frow-label">Webhook URL</span><input type="password" id="f-url" name="set_url" autocomplete="off" spellcheck="false" placeholder="{{ sec.get('url') or 'https://discord.com/api/webhooks/…' }}"{% if read_only %} disabled{% endif %}></label></div>
+      {{ ui.callout('Webhooks carry notices only: Athena reads nothing, and there are no Approve buttons. For those, use the bot.', 'info') }}
+      {% if not read_only %}<div class="cluster"><button class="primary">{{ 'Save and test' if conn else 'Connect the webhook' }}</button></div>{% endif %}
+    </div>
+  </form></div>
+{% endif %}
+</div>
+
+<aside class="cx-aside" aria-label="About Discord">
+  {{ cx.test_card([conn] if conn else [], '/settings/connections/discord?mode=' ~ mode, csrf, send=(mode == 'webhook' or s.get('channel'))) }}
+  {% if mode == 'bot' %}
+  {{ cx.does('What it does in Discord', [
+    ('Reads the channels you ticked', none, 'Nothing else in the server. Messages from bots and from your own team are skipped.'),
+    ('Asks your team to approve', 'L3', 'A button is only a request: the same checks as the console decide, for that exact text.'),
+    ('Replies in a thread, once', none, 'On the customer’s own message, or in their forum post. Never without approval, not even an acknowledgment.'),
+  ]) }}
+  {% endif %}
+  {% call ui.dev_details() %}
+  {% if mode == 'bot' %}<span>Athena asks Discord for new messages every 30 seconds (<code>poll_seconds</code>) and opens one connection out for button clicks, so it needs no public address. Leave Interactions Endpoint URL empty in the developer portal.</span>{% endif %}
+  <span>Connector <code>{{ cname }}</code>, type <code>{{ 'discord' if mode == 'bot' else 'chat_webhook' }}</code>.{% if mode == 'bot' %} Settings: <code>channels</code>, <code>channel</code>, <code>alert_channel</code>.{% endif %}</span>
+  {% endcall %}
+</aside>
+</div>
+
+{{ cx.foot(hub) }}
+{% endblock %}

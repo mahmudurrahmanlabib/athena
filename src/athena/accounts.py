@@ -26,7 +26,18 @@ from . import permissions, totp
 from .db import Database, now
 from .db_accounts import LoginEvent, User, UserSession
 from .db_mcp import OAuthToken as McpToken
-from .identity import CHAT_SURFACES, ROLE_ALIASES, ROLES, Principal, normalize_role, read_only, read_only_words
+from .identity import (
+    ATHENA_YAML,
+    CHAT_SURFACES,
+    GONE_WORDS,
+    ROLE_ALIASES,
+    ROLES,
+    Operator,
+    Principal,
+    normalize_role,
+    read_only,
+    read_only_words,
+)
 from .secretbox import SecretBox
 
 # The most a role may approve (PRD R15, four roles since round 8), as configured in Settings → Roles & permissions
@@ -135,7 +146,8 @@ def principal_of(u: User) -> Principal:
     tg = int(u.telegram_id) if u.telegram_id and u.telegram_id.lstrip("-").isdigit() else None
     role = normalize_role(u.role)
     return Principal(id=u.id, name=u.name, email=u.email, role=role, max_level=effective_level(role, u.max_level),
-                     slack_user_id=u.slack_user_id or None, mattermost_user_id=u.mattermost_user_id or None, telegram_id=tg)
+                     slack_user_id=u.slack_user_id or None, mattermost_user_id=u.mattermost_user_id or None, telegram_id=tg,
+                     discord_user_id=u.discord_user_id or None)
 
 
 def effective_level(role: str, max_level: int) -> int:
@@ -148,6 +160,7 @@ def user_row(u: User) -> dict[str, Any]:
             "max_level": effective_level(u.role, u.max_level), "must_change_password": u.must_change_password,
             "has_password": bool(u.password_hash), "totp_enabled": u.totp_enabled, "disabled": u.disabled,
             "slack_user_id": u.slack_user_id, "mattermost_user_id": u.mattermost_user_id, "telegram_id": u.telegram_id,
+            "discord_user_id": u.discord_user_id,
             "github_login": u.github_login, "source": u.source, "created_by": u.created_by,
             "created_at": _iso(u.created_at), "last_login_at": _iso(u.last_login_at),
             "temp_password_at": _iso(u.temp_password_at) if u.must_change_password else None}
@@ -184,6 +197,8 @@ class Accounts:
         return AccessSettings.model_validate(self.db.kv_get("access", "settings", {}) or {})
 
     def update_settings(self, changes: dict[str, Any], *, by: str) -> AccessSettings:
+        if not isinstance(by, Operator):
+            self.live(by)
         current = self.settings().model_dump()
         unknown = set(changes) - set(current)
         if unknown:
@@ -237,7 +252,8 @@ class Accounts:
             raise ValueError(f"unknown chat surface '{surface}'. Known: {', '.join(CHAT_SURFACES)}")
         if chat_user_id in (None, ""):
             return None
-        column = {"slack": User.slack_user_id, "mattermost": User.mattermost_user_id, "telegram": User.telegram_id}[surface]
+        column = {"slack": User.slack_user_id, "mattermost": User.mattermost_user_id, "telegram": User.telegram_id,
+                  "discord": User.discord_user_id}[surface]
         with self.db.session() as s:
             return s.scalars(select(User).where(column == str(chat_user_id), User.disabled.is_(False))).first()
 
@@ -291,7 +307,7 @@ class Accounts:
         return user, temp
 
     def update(self, user_id: str, *, by: str, **changes: Any) -> User:
-        allowed = {"name", "email", "role", "max_level", "disabled", "github_login", *(f"{c}_user_id" for c in ("slack", "mattermost")),
+        allowed = {"name", "email", "role", "max_level", "disabled", "github_login", *(f"{c}_user_id" for c in ("slack", "mattermost", "discord")),
                    "telegram_id"}
         unknown = set(changes) - allowed
         if unknown:
@@ -308,7 +324,7 @@ class Accounts:
                 raise AccountError("no such account")
             role = changes.get("role", u.role)
             from_role, from_level = u.role, effective_level(u.role, u.max_level)
-            if by != "athena.yaml" and self.yaml_locked(u) and (
+            if by is not ATHENA_YAML and self.yaml_locked(u) and (
                     role != u.role or ("max_level" in changes and changes["max_level"] is not None
                                        and int(changes["max_level"]) != from_level)):
                 raise AccountError(yaml_locked_words(u.id))
@@ -358,10 +374,11 @@ class Accounts:
         Otherwise it takes "Manages People" (Settings → Roles & permissions; Leads by default), and whatever that says,
         nobody but an Admin changes an Admin's account, makes anyone an Admin, changes someone above their own role or
         gives a role above their own. Anyone may change their own account, never their role upward (someone who
-        manages People may step down). Athena's own actors (athena.yaml, setup, the CLI) aren't accounts and may."""
-        actor = self.get(by) if by else None
-        if actor is None:
+        manages People may step down). The operator (identity.Operator: athena.yaml, setup, the CLI) may; an account that
+        was deleted or disabled since the request started may not."""
+        if isinstance(by, Operator):
             return
+        actor = self.live(by)
         mine = normalize_role(actor.role)
         if mine == "admin":
             return
@@ -384,6 +401,13 @@ class Accounts:
             raise NotAllowed(f"{label}s can't change the account of someone above their own role: ask an Admin")
         if new is not None and rank.get(new, 0) > rank[mine]:
             raise NotAllowed(f"{label}s can't give a role above their own: ask an Admin")
+
+    def live(self, by: str | None) -> User:
+        """The account `by`, else NotAllowed: one that was deleted or disabled changes nothing any more."""
+        actor = self.get(by) if by else None
+        if actor is None or actor.disabled:
+            raise NotAllowed(GONE_WORDS)
+        return actor
 
     def may_change(self, by: str | None, target: User | None) -> bool:
         """check_actor as a yes or no, for pages that show or hide a control."""
@@ -533,14 +557,15 @@ class Accounts:
                            telegram_id=str(r.telegram_id) if getattr(r, "telegram_id", None) else None,
                            slack_user_id=getattr(r, "slack_user_id", None) or None,
                            mattermost_user_id=getattr(r, "mattermost_user_id", None) or None,
+                           discord_user_id=getattr(r, "discord_user_id", None) or None,
                            profile={"timezone": self.timezone}))
                 if email:
                     emails.add(email)
                 added.append(r.id)
         for rid in added:
-            self.db.audit(self.org_id, "athena.yaml", "user.seeded", user_id=rid)
+            self.db.audit(self.org_id, ATHENA_YAML, "user.seeded", user_id=rid)
         for uid, detail in synced:
-            self.db.audit(self.org_id, "athena.yaml", "user.updated", user_id=uid, **detail)
+            self.db.audit(self.org_id, ATHENA_YAML, "user.updated", user_id=uid, **detail)
         self.yaml_ids = frozenset(r.id for r in reviewers)
         return added
 
@@ -753,7 +778,8 @@ class Accounts:
     @staticmethod
     def _chat_fields(s: Any, chat: dict[str, Any], *, skip: str | None = None) -> dict[str, Any]:
         out: dict[str, Any] = {}
-        columns = {"slack_user_id": User.slack_user_id, "mattermost_user_id": User.mattermost_user_id, "telegram_id": User.telegram_id}
+        columns = {"slack_user_id": User.slack_user_id, "mattermost_user_id": User.mattermost_user_id, "telegram_id": User.telegram_id,
+                   "discord_user_id": User.discord_user_id}
         for key, value in chat.items():
             if key == "github_login":
                 out[key] = str(value or "").strip()[:100] or None
@@ -763,6 +789,8 @@ class Accounts:
             text = str(value).strip() if value not in (None, "") else None
             if text and key == "telegram_id" and not text.lstrip("-").isdigit():
                 raise AccountError("a Telegram id is a number")
+            if text and key == "discord_user_id" and not re.fullmatch(r"[0-9]{17,20}", text):
+                raise AccountError("a Discord user id is a number of 17 to 20 digits (in Discord: right-click the person, Copy User ID)")
             if text:
                 taken = s.scalars(select(User.id).where(columns[key] == text, User.id != (skip or ""))).first()
                 if taken:

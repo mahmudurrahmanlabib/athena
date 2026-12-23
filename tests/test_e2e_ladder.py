@@ -42,6 +42,7 @@ def athena(tmp_path):
 
 
 async def test_one_ticket_walks_the_ladder_from_l1_to_l5(athena, channel):
+    athena.config.policy.auto_acknowledge = True
     done: list[tuple[str, dict[str, Any]]] = []
 
     async def refund(i: dict[str, Any], ctx: ToolContext) -> Any:

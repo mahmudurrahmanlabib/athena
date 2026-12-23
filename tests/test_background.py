@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from athena.background import BackgroundError
 from athena.config import ModelChoice
 from athena.db import AgentRun, Case, TeamMember, now
+from athena.identity import CLI
 from athena.remote_mcp import call_tool
 from athena.runtime import Athena
 from athena.web.app import create_app
@@ -29,7 +30,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
     a = Athena(cfg, client=FakeClient([]))
     a.accounts.hasher = FAST
     for email, role in (("ada@example.com", "admin"), ("kim@example.com", "lead"), ("eve@example.com", "engineer")):
-        user, temp = a.accounts.create(email=email, role=role, by="test")
+        user, temp = a.accounts.create(email=email, role=role, by=CLI)
         a.accounts.change_password(user.id, temp, PW)
     return a
 
