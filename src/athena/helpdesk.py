@@ -102,6 +102,32 @@ def brought_in_wait(case: Any) -> bool:
     return at is None or waiting is None or waiting <= at
 
 
+WROTE_AFTER = "wrote_after"  # in the brought-in mark: when the customer first wrote after the bring-in (events.py)
+
+
+def brought_in_quiet(case: Any) -> bool:
+    """Whether the team hears nothing for each case about this ticket (issue #180): no first-response or stall alert,
+    owner nudge, SLA digest line or approval card for a draft a background run wrote. Only while the customer still
+    waits from before the bring-in and hasn't written since: once they write again, or the team has answered, the case
+    alerts as any other. brought_in_wait above decides what goes to the customer, and stays as it is."""
+    mark = (getattr(case, "meta", None) or {}).get(BROUGHT_IN)
+    waiting = getattr(case, "waiting_since", None)
+    if not isinstance(mark, dict) or mark.get(WROTE_AFTER) or waiting is None:
+        return False
+    at = parse_time(mark.get("at"))
+    return at is None or waiting <= at
+
+
+def note_wrote_after(case: Any, written: datetime) -> None:
+    """The customer wrote on a brought-in case after the bring-in: from now on it alerts the team as any other case."""
+    mark = (case.meta or {}).get(BROUGHT_IN)
+    if not isinstance(mark, dict) or mark.get(WROTE_AFTER):
+        return
+    at = parse_time(mark.get("at"))
+    if at is not None and written > at:
+        case.meta = {**(case.meta or {}), BROUGHT_IN: {**mark, WROTE_AFTER: written.isoformat()}}
+
+
 def brought_in_at(case: Any) -> datetime | None:
     """When Athena brought this case's ticket in from the helpdesk (issue #180), or None for any other case."""
     mark = (getattr(case, "meta", None) or {}).get(BROUGHT_IN)

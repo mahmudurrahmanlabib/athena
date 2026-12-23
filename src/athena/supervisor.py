@@ -18,7 +18,7 @@ from . import jev_supervisor as judged
 from .autosend import AutoSender
 from .db import Case, Customer, Database, DevIssue, Draft, Message, Outbound, ScheduledJob, now
 from .events import OPEN_STATUSES
-from .helpdesk import brought_in_wait
+from .helpdesk import brought_in_quiet
 from .policy import Level
 
 if TYPE_CHECKING:
@@ -266,8 +266,8 @@ class Supervisor:
                                                 Case.status.in_(OPEN_STATUSES))).all()
         off = routines.all_switched_off(self.db)
         # A ticket brought in from the helpdesk while already waiting (issue #180) is on the queue for a person; a
-        # first bring-in would otherwise send one alert for each of them at once.
-        late = [c for c in late if "sla_nudges" not in off.get(c.product_id or "", ()) and not brought_in_wait(c)]
+        # first bring-in would otherwise send one alert for each of them at once. Until the customer writes again.
+        late = [c for c in late if "sla_nudges" not in off.get(c.product_id or "", ()) and not brought_in_quiet(c)]
         n = 0
         for c in late:
             if self._once("sla_alert", c.id, "first_response"):
@@ -289,7 +289,7 @@ class Supervisor:
         for c in stalled:
             if "stalled" in off.get(c.product_id or "", ()):
                 continue  # still flagged for attention; only the alert is switched off for this project
-            if brought_in_wait(c):
+            if brought_in_quiet(c):
                 continue  # brought in already waiting (issue #180): flagged too, but no alert for each one
             if self._once("stall_alert", c.id, at.date().isoformat()):
                 hold, chasing = await self._stall_judged(c, cutoff)

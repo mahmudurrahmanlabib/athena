@@ -48,7 +48,7 @@ from .connectors.mcp import McpHub
 from .connectors.pager import Pager
 from .coverage import AloneMode
 from .db import Case, Database, DevIssue, Draft, Incident, Message, Outbound, now
-from .dispatch import Dispatcher
+from .dispatch import BACKGROUND_RUN, Dispatcher
 from .docsgap import DocsGaps
 from .evals import EvalCapture
 from .events import InboundEvent, IngestResult, Intake
@@ -467,6 +467,11 @@ class Athena:
         except Exception:
             log.exception("helpdesk sync failed")
         stats["started"] = await self._dispatch_work()
+        try:  # issue #180: one notice a day for drafts on brought-in tickets that got no card of their own
+            if (held := await self.dispatcher.notify_brought_in_drafts()) is not None:
+                stats["brought_in_drafts"] = held
+        except Exception:
+            log.exception("brought-in drafts notice failed")
         try:  # Settings → Data & retention: keep periods, applied once a day
             # The day's run goes off the event loop: the first one over a large backlog can take a while.
             if (retention := Retention(self)).due() and (kept := await asyncio.to_thread(retention.tick)) is not None:
@@ -528,7 +533,7 @@ class Athena:
         work: list[tuple[str, Callable[[], Any]]] = [
             (f"incident:{inc.id}", lambda i=inc.id: self.work_incident(i))
             for inc in (incidents if self.config.proactive.investigate_incidents else [])]
-        work += [(f"case:{c.id}", lambda i=c.id: self.work_case(i)) for c in cases]
+        work += [(f"case:{c.id}", lambda i=c.id: self.work_case(i, background=True)) for c in cases]
         started = 0
         for key, run in work:
             if started >= room:
@@ -764,8 +769,17 @@ class Athena:
 
     # ----- working a case or incident ---------------------------------------------
 
-    async def work_case(self, case_id: str, *, listener: Listener | None = None, ctx: ToolContext | None = None) -> RunResult | None:
-        """Athena's own work on a case; with `ctx`, a person's (/work), whose tools see only what they may."""
+    async def work_case(self, case_id: str, *, listener: Listener | None = None, ctx: ToolContext | None = None,
+                        background: bool = False) -> RunResult | None:
+        """Athena's own work on a case; with `ctx`, a person's (/work), whose tools see only what they may.
+        `background`: nobody asked for this run (the attention loop), which dispatch.BACKGROUND_RUN tells the dispatcher."""
+        token = BACKGROUND_RUN.set(background)
+        try:
+            return await self._work_case(case_id, listener=listener, ctx=ctx)
+        finally:
+            BACKGROUND_RUN.reset(token)
+
+    async def _work_case(self, case_id: str, *, listener: Listener | None, ctx: ToolContext | None) -> RunResult | None:
         if not await self._model_ready(listener):
             return None  # the case stays flagged: it is worked once the model is back
         with self.db.session() as s:
@@ -837,6 +851,13 @@ class Athena:
 
         Start it through queue_case (or _spawn with the key "case:<id>"), so one run per case and the hourly budget hold.
         The run sees what the person may see (their products), and its draft waits for approval like any other."""
+        token = BACKGROUND_RUN.set(background)
+        try:
+            return await self._draft_for(case_id, person, listener=listener, background=background)
+        finally:
+            BACKGROUND_RUN.reset(token)
+
+    async def _draft_for(self, case_id: str, person: str, *, listener: Listener | None, background: bool) -> RunResult | None:
         provider: str | None = None
         try:
             if background:

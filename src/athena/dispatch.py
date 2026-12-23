@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import inspect
 import json
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -18,7 +20,7 @@ from .connectors.base import ConnectorSet, Delivery, DeliveryUnknown, SendRefuse
 from .db import Approval, Case, Customer, Database, Draft, Message, Outbound, Product, now
 from .db_inbound import has_reply_channel
 from .db_notices import Notice
-from .helpdesk import ATHENA, brought_in_wait, freescout_user_id, team_answered
+from .helpdesk import ATHENA, brought_in_quiet, brought_in_wait, freescout_user_id, team_answered
 from .identity import ConfigIdentityProvider, IdentityProvider
 from .policy import Level, Policy
 from .redact import forget_known
@@ -28,6 +30,14 @@ if TYPE_CHECKING:
     from .config import Config
 
 log = logging.getLogger("athena.dispatch")
+
+# Set while a run nobody asked for works a case: the attention loop (runtime.work_case) or a background draft on its
+# owner's AI (runtime.draft_for). A draft such a run writes on a brought-in ticket gets no card of its own (issue #180).
+BACKGROUND_RUN: contextvars.ContextVar[bool] = contextvars.ContextVar("athena_background_run", default=False)
+BROUGHT_IN_NS = "bring_in_drafts"  # the drafts held from the team channel, for the day's one notice about them
+BROUGHT_IN_SETTLE = 600  # seconds with no new held draft before that notice goes...
+BROUGHT_IN_WAIT_MAX = 3600  # ... or this long after the first one, so a steady trickle doesn't hold it back all day
+BROUGHT_IN_KEEP = 5000
 
 CUSTOMER_KINDS = ("reply", "info_request", "followup", "resolution", "ack", "holding", "community_reply", "survey")
 # Customer messages that answer what the customer is waiting on (round 10, helpdesk.py): sending one ends the wait, and
@@ -214,7 +224,8 @@ class Dispatcher:
                 if draft.status != "pending":  # decided, edited or replaced while the check ran: nothing to review
                     log.info("draft %s is %s after its check; reviewers are not told", draft.id, draft.status)
                     return draft
-            await self.notify_team(self._headline(draft), draft=self.describe(draft), kind="approval")
+            if not self._held_for_bring_in(draft):
+                await self.notify_team(self._headline(draft), draft=self.describe(draft), kind="approval")
             scheduled = False
             for hook in self.on_review:  # auto-send may schedule it for the assignee (features.auto_send)
                 try:
@@ -224,6 +235,52 @@ class Dispatcher:
             if not scheduled:  # a reply Athena is about to send itself must not also wait in the helpdesk
                 await self.save_in_helpdesk(draft)
         return self.get(draft.id) or draft
+
+    def _held_for_bring_in(self, draft: Draft) -> bool:
+        """Issue #180: a draft a background run wrote for a ticket brought in while its customer was already waiting
+        gets no approval card on the team channel; a first bring-in would post one for each of dozens of tickets. It
+        waits on the Approvals page, the case page and MCP like any draft, and one notice a day counts them
+        (notify_brought_in_drafts). A draft a person asked for, or one on a case whose customer wrote again since the
+        bring-in, gets its card as usual. What reaches the customer doesn't change: it still waits for a person."""
+        if not BACKGROUND_RUN.get() or not draft.case_id or (draft.meta or {}).get("requested_by"):
+            return False
+        with self.db.session() as s:
+            case = s.get(Case, draft.case_id)
+            if case is None or not brought_in_quiet(case):
+                return False
+        self.db.audit(self.org_id, "athena", "draft.notice_held", draft.case_id, draft_id=draft.id, revision=draft.revision,
+                      why="brought_in")
+        held = dict(self.db.kv_get(BROUGHT_IN_NS, "held") or {})
+        ids = [i for i in (held.get("drafts") or []) if i != draft.id][-(BROUGHT_IN_KEEP - 1):] + [draft.id]
+        self.db.kv_set(BROUGHT_IN_NS, "held", {"drafts": ids, "first": held.get("first") or time.time(), "last": time.time()})
+        return True
+
+    async def notify_brought_in_drafts(self) -> int | None:
+        """The day's one notice for the drafts held from the team channel (_held_for_bring_in): "N brought-in tickets
+        have drafts waiting for approval", with the Approvals page's link. Sent once the held drafts settle, at most once
+        a day, and only when some still wait; held drafts left after it wait for the next day's. Returns N, or None
+        when it wasn't time."""
+        held = self.db.kv_get(BROUGHT_IN_NS, "held") or {}
+        ids = list(held.get("drafts") or [])
+        if not ids:
+            return None
+        at = time.time()
+        if at - float(held.get("last") or 0) < BROUGHT_IN_SETTLE and at - float(held.get("first") or 0) < BROUGHT_IN_WAIT_MAX:
+            return None
+        today = now().date().isoformat()
+        if self.db.kv_get(BROUGHT_IN_NS, "sent") == today:
+            return None
+        with self.db.session() as s:
+            n = int(s.scalar(select(func.count(func.distinct(Draft.case_id))).where(Draft.id.in_(ids), Draft.status == "pending")) or 0)
+        self.db.kv_set(BROUGHT_IN_NS, "held", {})
+        if not n:
+            return 0
+        self.db.kv_set(BROUGHT_IN_NS, "sent", today)
+        tickets = "1 brought-in ticket has a draft" if n == 1 else f"{n} brought-in tickets have drafts"
+        await self.notify_team(f"{tickets} waiting for approval: {self.config.web.public_url.rstrip('/')}/approvals",
+                               kind="notice")
+        self.db.audit(self.org_id, "athena", "draft.brought_in_notice", None, tickets=n)
+        return n
 
     async def save_in_helpdesk(self, draft: Draft) -> str | None:
         """features.helpdesk_drafts (plan 025, a prototype; docs/build/HELPDESK-DRAFTS.md): a reply waiting for review

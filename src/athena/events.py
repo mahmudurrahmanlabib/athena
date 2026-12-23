@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from . import closing, jev_supervisor
 from .db import Case, Customer, Database, DevIssue, Draft, Event, Incident, IncidentResource, Message, Product, ScheduledJob, new_id, now
 from .followups import note_inbound
-from .helpdesk import BROUGHT_IN, display_name, parse_time, person_for, status_after
+from .helpdesk import BROUGHT_IN, display_name, note_wrote_after, parse_time, person_for, status_after
 from .products import ProductStore, product_for_repo
 from .redact import forget_known, redact
 
@@ -311,6 +311,8 @@ class Intake:
                 s.add(Message(case_id=case.id, direction="internal", author="athena",
                               body=f"The customer wrote from a different address: {held[0]}. Replies still go to {held[1]}. "
                                    "Change it on the case if this is really them."))
+            if not created and not p.get("bring_in"):  # the bring-in's own reading of old messages is no new word (issue #180)
+                note_wrote_after(case, written)
             case.last_inbound_at = case.last_activity_at = now()
             case.needs_attention = True
             for kind in closing.MARKS:  # the customer wrote again: nothing marked before this still stands

@@ -24,11 +24,15 @@ from sqlalchemy import func, select
 
 from athena import cli, health, helpdesk_sync
 from athena.db import KV, AuditEvent, Case, Draft, Event, Message, now
-from athena.helpdesk import BROUGHT_IN, brought_in_wait, parse_time
+from athena.dispatch import BROUGHT_IN_NS
+from athena.helpdesk import BROUGHT_IN, brought_in_quiet, brought_in_wait, parse_time
 from athena.helpdesk_sync import bring_in, sync
+from athena.tooling import ToolContext
 from test_freescout_scope_r6 import FakeFreeScout, cases_by_ref, fake, poll  # noqa: F401  (fake is a fixture)
 from test_helpdesk_truth_r10 import at, conversation, set_status, thread
 from test_helpdesk_truth_r10 import build as build_r10
+
+from conftest import FakeChannel, FakeClient, response, text_block, tool_block
 
 ON = {"helpdesk_open_tickets": True}
 
@@ -1285,3 +1289,297 @@ def test_with_the_flag_off_the_cap_checks_the_most_active_cases_as_before(tmp_pa
         asyncio.run(sync(athena, pace=0, limit=200))
         assert not set(stale) & set(fake.reads())
     assert athena.db.kv_get(helpdesk_sync.NS, "checked:freescout") is None
+
+
+# ----- third review ---------------------------------------------------------------------------------------------------
+
+NOT_FOUND = (404, JSON, b'{"message": "not found"}')
+
+
+def test_a_listed_ticket_whose_read_says_not_found_is_read_again_later(tmp_path, monkeypatch, fake):
+    conversation(fake, 11, minutes_ago=300)
+    athena = build(tmp_path, monkeypatch)
+    real = FakeFreeScout.__call__
+    answering(monkeypatch, {"11": NOT_FOUND})  # listed as open, then "not found" for a while
+    first = bring(athena)
+    assert (first.brought, first.errors, first.skipped) == ([], 1, 0)
+    kept = passed_kept(athena)["seen"]["11"]
+    assert kept["fails"] == 1 and kept["next"] > time.time()  # waits like a failed read, not until FreeScout changes it
+    monkeypatch.setattr(FakeFreeScout, "__call__", real)
+    waited_out(athena)
+    assert bring(athena).brought == ["11"]
+
+
+def test_when_every_read_says_not_found_the_backlog_is_not_remembered_as_passed(tmp_path, monkeypatch, fake):
+    for cid in (11, 12, 13, 14, 15):
+        conversation(fake, cid, minutes_ago=300)
+    athena = build(tmp_path, monkeypatch)
+    real = FakeFreeScout.__call__
+    answering(monkeypatch, {str(cid): NOT_FOUND for cid in (11, 12, 13, 14, 15)})
+    first = bring(athena)
+    assert (first.brought, first.errors, first.skipped) == ([], 5, 0)
+    assert all(e.get("next") for e in passed_kept(athena)["seen"].values())
+    monkeypatch.setattr(FakeFreeScout, "__call__", real)  # the helpdesk answers as itself again
+    waited_out(athena)
+    assert len(bring(athena).brought) == 5  # nothing was taken for "not one to bring in"
+
+
+def half_built(tmp_path, monkeypatch, fake):
+    """Ticket 11, with two customer messages: the bring-in's first message fails, and intake's retry opens its case."""
+    conversation(fake, 11, minutes_ago=300)
+    thread(fake, 11, "customer", minutes_ago=250)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    failing = [True]
+
+    async def once(ev):
+        if ev.event_type == "case.message.received" and failing[0]:
+            failing[0] = False
+            raise RuntimeError("the database is locked")
+        return None
+
+    athena.intake.interceptors.append(once)
+    assert bring(athena).errors == 1
+    with athena.db.session() as s:
+        for e in s.scalars(select(Event).where(Event.processed_at.is_(None))):
+            e.created_at = now() - timedelta(minutes=2)
+    asyncio.run(athena.retry_unprocessed())
+    case = cases_by_ref(athena)["11"]
+    assert case.meta[BROUGHT_IN]["at"] == passed_kept(athena)["unfinished"]["11"]["mark"]
+    return athena, case.id
+
+
+def inbound(athena, case_id: str) -> int:
+    with athena.db.session() as s:
+        return len(s.scalars(select(Message).where(Message.case_id == case_id, Message.direction == "inbound")).all())
+
+
+def test_a_half_built_case_whose_finishing_read_fails_is_still_finished_later(tmp_path, monkeypatch, fake):
+    athena, case_id = half_built(tmp_path, monkeypatch, fake)
+    mark = passed_kept(athena)["unfinished"]["11"]["mark"]
+    assert inbound(athena, case_id) == 1
+    real = FakeFreeScout.__call__
+    answering(monkeypatch, {"11": (500, JSON, b"{}")})
+    waited_out(athena)
+    failed = bring(athena)
+    assert (failed.brought, failed.errors) == ([], 1)
+    kept = passed_kept(athena)["unfinished"]["11"]
+    assert kept["mark"] == mark and kept["fails"] == 2 and kept["next"] > time.time()  # the mark and its wait are kept
+
+    monkeypatch.setattr(FakeFreeScout, "__call__", real)
+    waited_out(athena)
+    assert bring(athena).brought == ["11"] and passed_kept(athena)["unfinished"] == {}
+    assert inbound(athena, case_id) == 2
+    [done] = audits(athena, "case.brought_in")
+    assert done.case_id == case_id and done.detail["finished"] is True
+
+
+def test_a_half_built_case_a_person_closed_is_never_reopened_by_the_bring_in(tmp_path, monkeypatch, fake):
+    athena, case_id = half_built(tmp_path, monkeypatch, fake)
+    from athena import closing
+
+    with athena.db.session() as s:  # a person closes it before the bring-in comes back to finish it
+        closing.close(s.get(Case, case_id), actor="helpdesk:test", identity=None)
+    waited_out(athena)
+    again = bring(athena)
+    assert again.brought == [] and passed_kept(athena)["unfinished"] == {}
+    case = cases_by_ref(athena)["11"]
+    assert case.status == "closed" and inbound(athena, case_id) == 1  # its later message wasn't taken in to reopen it
+    [dropped] = audits(athena, "case.bring_in_dropped")
+    assert dropped.case_id == case_id and dropped.detail["status"] == "closed"
+    assert audits(athena, "case.brought_in") == []
+    fake.calls.clear()
+    assert bring(athena).brought == [] and fake.reads() == []  # and it isn't one to bring in again
+
+
+def team_channel(athena) -> FakeChannel:
+    """A chat channel for team notices, recording what it is given: the real notice path, stubbed where it would post."""
+    ch = FakeChannel("team", {}, athena.connectors.get("freescout").ctx)
+    athena.connectors.add(ch)
+    return ch
+
+
+def drafting(athena, case_ids: list[str]) -> None:
+    """The model answers each case's run with one draft reply."""
+    script: list[Any] = []
+    for n, case_id in enumerate(case_ids):
+        script += [response(tool_block("draft_reply", {"case_id": case_id, "body": "Thanks for waiting, here is the fix."}, f"t{n}")),
+                   response(text_block("Drafted a reply."))]
+    athena.brain.provider._client = FakeClient(script)
+
+
+def cards(ch: FakeChannel) -> list[str]:
+    return [text for text, draft in ch.notices if draft is not None]
+
+
+def settled(athena) -> None:
+    held = athena.db.kv_get(BROUGHT_IN_NS, "held")
+    athena.db.kv_set(BROUGHT_IN_NS, "held", {**held, "first": 0, "last": 0})
+
+
+def test_thirty_brought_in_drafts_post_no_card_each_and_one_notice_a_day(tmp_path, monkeypatch, fake):
+    for cid in range(101, 131):
+        conversation(fake, cid, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    assert len(bring(athena).brought) == 30
+    conversation(fake, 200, minutes_ago=20)  # a new ticket the poll takes in
+    poll(athena)
+    ch = team_channel(athena)
+    got = cases_by_ref(athena)
+    brought = [got[str(cid)].id for cid in range(101, 131)]
+    drafting(athena, [*brought, got["200"].id])
+
+    async def background() -> None:
+        for case_id in [*brought, got["200"].id]:
+            await athena.work_case(case_id, background=True)  # what the attention loop runs
+
+    asyncio.run(background())
+    with athena.db.session() as s:
+        pending = s.scalars(select(Draft).where(Draft.status == "pending", Draft.kind == "reply")).all()
+    assert len(pending) == 31  # every draft waits for approval, as before
+    assert [got["200"].id in text for text in cards(ch)] == [True]  # only the polled ticket's draft got its card
+    held = audits(athena, "draft.notice_held")
+    assert len(held) == 30 and len({a.detail["draft_id"] for a in held}) == 30
+    assert ch.sent == [] and posted(fake) == []  # nothing reached a customer
+
+    assert asyncio.run(athena.dispatcher.notify_brought_in_drafts()) is None  # still drafting: it waits to settle
+    settled(athena)
+    assert asyncio.run(athena.dispatcher.notify_brought_in_drafts()) == 30
+    summary = [text for text, draft in ch.notices if draft is None]
+    assert summary == [f"30 brought-in tickets have drafts waiting for approval: {athena.config.web.public_url.rstrip('/')}/approvals"]
+
+    conversation(fake, 131, minutes_ago=600)  # more come in the same day: held, and told about tomorrow
+    bring(athena)
+    late = cases_by_ref(athena)["131"].id
+    drafting(athena, [late])
+    asyncio.run(athena.work_case(late, background=True))
+    settled(athena)
+    assert asyncio.run(athena.dispatcher.notify_brought_in_drafts()) is None
+    assert len(ch.notices) == 2
+
+
+def test_a_draft_a_person_asks_for_on_a_brought_in_ticket_gets_its_card(tmp_path, monkeypatch, fake):
+    conversation(fake, 11, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    bring(athena)
+    ch = team_channel(athena)
+    case_id = cases_by_ref(athena)["11"].id
+    drafting(athena, [case_id])
+    ctx = ToolContext(origin="web", operator="alex", actor="alex", case_id=case_id)
+    asyncio.run(athena.work_case(case_id, ctx=ctx))  # someone pressed Work on it
+    assert len(cards(ch)) == 1 and audits(athena, "draft.notice_held") == []
+
+
+def test_a_customer_who_writes_after_the_bring_in_gets_the_team_alerts_and_cards_back(tmp_path, monkeypatch, fake):
+    from athena import owner_sla
+
+    conversation(fake, 11, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    bring(athena)
+    assert brought_in_quiet(cases_by_ref(athena)["11"])
+    thread(fake, 11, "customer", minutes_ago=-1)  # still waiting, they write again
+    poll(athena)
+    case = cases_by_ref(athena)["11"]
+    assert brought_in_wait(case) and not brought_in_quiet(case)  # nothing automatic to the customer, but the team hears
+
+    ch = team_channel(athena)
+    later = now() + timedelta(hours=athena.config.policy.stall_hours + 3)
+    asyncio.run(athena.supervisor.tick(later))
+    assert {kind for kind in ("SLA risk", "Stalled") if any(kind in text and case.id in text for text, _ in ch.notices)} \
+        == {"SLA risk", "Stalled"}
+
+    athena.config.features["owner_sla"] = True
+    clocked: list[str] = []
+    real_clock = owner_sla.clock
+
+    def clock(athena_, c, *a: Any, **kw: Any):
+        clocked.append(c.id)
+        return real_clock(athena_, c, *a, **kw)
+
+    monkeypatch.setattr(owner_sla, "clock", clock)
+    asyncio.run(owner_sla.tick(athena, later))
+    assert clocked == [case.id]  # its nudges and digest line are back
+
+    drafting(athena, [case.id])
+    before = len(cards(ch))
+    asyncio.run(athena.work_case(case.id, background=True))
+    assert len(cards(ch)) == before + 1 and audits(athena, "draft.notice_held") == []
+    assert ch.sent == [] and posted(fake) == []
+
+
+def test_after_the_team_answers_a_brought_in_ticket_a_quiet_case_can_stall(tmp_path, monkeypatch, fake):
+    conversation(fake, 11, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    bring(athena)
+    thread(fake, 11, "message", minutes_ago=30)  # a teammate answers in FreeScout; the customer goes quiet
+    poll(athena)
+    case = cases_by_ref(athena)["11"]
+    assert case.waiting_since is None and case.status in ("new", "investigating") and not brought_in_quiet(case)
+    ch = team_channel(athena)
+    asyncio.run(athena.supervisor.tick(now() + timedelta(hours=athena.config.policy.stall_hours + 3)))
+    assert any("Stalled" in text and case.id in text for text, _ in ch.notices)
+
+
+def test_the_close_share_counts_each_connections_own_cases(tmp_path, monkeypatch, fake):
+    for cid in [*range(101, 121), 11, 12, 13, 14, 15]:
+        conversation(fake, cid, minutes_ago=90)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    poll(athena)
+    conn = athena.connectors.get("freescout")
+    other = type(conn)("other", dict(conn.settings), conn.ctx)  # a second FreeScout connection, after the first
+    athena.connectors.add(other)
+    got = cases_by_ref(athena)
+    with athena.db.session() as s:
+        for cid in (11, 12, 13, 14, 15):
+            moved = s.get(Case, got[str(cid)].id)
+            moved.source = moved.connector = "other"
+    for cid in (11, 12, 13, 14, 15):
+        fake.convs[cid]["state"] = "deleted"  # all five of the second connection's tickets in the trash at once
+    result = asyncio.run(sync(athena, pace=0))
+    assert result.checked == 25 and (result.closed, result.held) == (2, 3)  # a quarter of its own five, plus two
+    [held] = audits(athena, "helpdesk.closes_held")
+    assert held.detail["connector"] == "other" and held.detail["checked"] == 3
+
+
+def test_a_bring_in_that_lost_its_lease_leaves_the_new_holders_memory_alone(tmp_path, monkeypatch, fake):
+    conversation(fake, 11, minutes_ago=300)
+    athena = build(tmp_path, monkeypatch)
+    theirs = {"seen": {"99": {"box": "1", "u": "x", "at": time.time()}}, "unfinished": {}}
+
+    def taken_over():
+        athena.db.kv_set(helpdesk_sync.NS, "bring_in_lease", {"by": "other-host:2", "at": time.time(), "since": time.time()})
+        athena.db.kv_set(helpdesk_sync.NS, "passed:freescout", theirs)  # the new holder's own pass, remembered
+        return NOT_FOUND
+
+    answering(monkeypatch, {"11": taken_over})
+    found = bring(athena)
+    assert passed_kept(athena) == theirs
+    assert found.errors == 2  # the read, then the lease
+
+
+def test_two_bring_ins_taking_the_lease_at_the_same_moment_dont_both_get_it(tmp_path, monkeypatch, fake):
+    desk(fake)
+    athena = build(tmp_path, monkeypatch)
+    real = helpdesk_sync._lease_row
+    raced = [False]
+
+    def read_then_lose_the_race(athena_):
+        got = real(athena_)
+        if not raced[0]:  # the other process writes the lease between this one's read and its write
+            raced[0] = True
+            athena.db.kv_set(helpdesk_sync.NS, "bring_in_lease", {"by": "other-host:2", "at": time.time(), "since": time.time()})
+        return got
+
+    monkeypatch.setattr(helpdesk_sync, "_lease_row", read_then_lose_the_race)
+    fake.calls.clear()
+    lost = bring(athena)
+    assert lost.busy and lost.busy.startswith("other-host:2") and lost.brought == [] and fake.reads() == []
+    assert athena.db.kv_get(helpdesk_sync.NS, "bring_in_lease")["by"] == "other-host:2"
+
+
+def test_with_the_flag_off_the_daily_summary_reads_as_before(tmp_path, monkeypatch, fake):
+    athena = taken_in(tmp_path, monkeypatch, fake, on=False)
+    last = asyncio.run(helpdesk_sync.daily(athena))
+    assert set(last) == {"at", "ok", "checked", "changed", "gone", "errors"}
+    athena.config.features.update(ON)
+    athena.db.kv_set(helpdesk_sync.NS, "daily", None)
+    assert {"closed", "held", "not_found"} <= set(asyncio.run(helpdesk_sync.daily(athena)))
