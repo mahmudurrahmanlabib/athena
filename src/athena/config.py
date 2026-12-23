@@ -163,6 +163,9 @@ class ProactiveConfig(BaseModel):
     max_concurrent_runs: int = 3
     daily_briefing_hour: int | None = 8  # local hour; None disables
     investigate_incidents: bool = True
+    # Tell the team the moment a customer opens a ticket or chat, comes back to a closed one, or writes again after our
+    # reply (notice kind `new_message`), instead of only when it runs late.
+    new_message_alerts: bool = False
     # How many runs the loop starts, so a backlog (the model back after an outage) is worked a few cases at a time,
     # newest wait first, instead of all at once. Cases a person starts by hand don't count.
     max_starts_per_tick: int = 5
@@ -221,6 +224,7 @@ FEATURES: dict[str, str] = {
     "webwatch_js": "webwatch pages with render_js: fetched with a headless browser (needs Playwright installed)",
     "owner_sla": "Round 10 SLA (owner_sla.py): a real-time clock with targets by severity; everyone sees the queue, one person at a time is nudged (Take it / I'm on it / Not me), backlog alerts, late acknowledgments; policy.sla_warnings_live off = audit only",
     "auto_send": "Athena sends a safe L3 reply as its assignee after a 60-second cancellable delay, when the product and the person allow it (autosend.py)",
+    "first_reply": "A new ticket or chat nobody owns goes to one person and gets a first reply in their name: the full answer when auto-send clears it, else a short \"I'm on it\"; everything after it waits for approval (first_reply.py)",
     "weekly_digest": "A short weekly message to each Admin: drafts written and approved, reply times with and without a draft, against the baseline (adoption.py)",
     "helpdesk_drafts": "Athena's customer-facing drafts are also saved as a draft reply in the helpdesk ticket (FreeScout), for the ticket's owner",
     "slack_people": "Each person connects their own Slack: their chat can search, read and post as them (each post confirmed)",
@@ -289,6 +293,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "webwatch_js": (),
     "owner_sla": (),
     "auto_send": ("feature:accounts", "product_setting:auto_send"),
+    "first_reply": ("feature:accounts", "feature:team_scope"),
     "weekly_digest": (),
     "helpdesk_drafts": ("connector:freescout",),
     "slack_people": ("connector:slack",),
@@ -402,6 +407,24 @@ class AutoSendConfig(BaseModel):
 
     min_confidence: float = Field(0.8, ge=0, le=1)  # a draft Athena is less sure of than this waits for a person
     team_daily_cap: int = Field(100, ge=0)  # auto-sends for the whole team per day (config.timezone), scheduled ones included
+    first_reply_only: bool = False  # only the first message to a customer may go out on its own; later ones wait for a person
+
+
+class FirstReplyConfig(BaseModel):
+    """Who takes new tickets and chats and how soon they get a first reply (`features: {first_reply: true}`,
+    first_reply.py). The person must have auto-send on in their own profile."""
+
+    person: str = ""  # an account id; empty: nothing happens
+    products: list[str] = Field(default_factory=list)  # product slugs; empty: nothing happens
+    # How long Athena may work on a full answer before the short reply goes out instead.
+    ticket_wait_minutes: float = Field(10, ge=0)
+    chat_wait_minutes: float = Field(2, ge=0)
+    max_age_hours: float = Field(6, gt=0)  # an older one (Athena was down, a backlog) is left to a person
+    ticket_text: str = (
+        "Hi {customer_name},\n\nThanks for getting in touch. I have your message and I'm looking into it now. "
+        "I'll write back here with an answer, or a question if I need something from you."
+    )
+    chat_text: str = "Hi {customer_name}, thanks for reaching out! I'm looking into this now and will write back here."
 
 
 class JevConfig(BaseModel):
@@ -719,6 +742,7 @@ class Config(BaseModel):
     feedback: FeedbackConfig = Field(default_factory=FeedbackConfig)
     risk_flags: RiskFlagsConfig = Field(default_factory=RiskFlagsConfig)
     auto_send: AutoSendConfig = Field(default_factory=AutoSendConfig)
+    first_reply: FirstReplyConfig = Field(default_factory=FirstReplyConfig)
     embeddings: EmbeddingsConfig = Field(default_factory=EmbeddingsConfig)
     baseline: BaselineConfig = Field(default_factory=BaselineConfig)  # before-Athena numbers (adoption.py)
     verification: VerificationConfig = Field(default_factory=VerificationConfig)  # features.draft_verification

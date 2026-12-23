@@ -34,6 +34,8 @@ def visitor(fp: int, text: str, *, ago_s: int = 60, session: str = "session_1") 
 class FakeCrisp:
     def __init__(self) -> None:
         self.requests: list[httpx.Request] = []
+        self.recent: list[dict[str, Any]] = []  # every chat, newest change first
+        self.details: dict[str, dict[str, Any]] = {}
         self.conversations = [{"session_id": "session_1", "unread": {"operator": 2, "visitor": 0}},
                               {"session_id": "session_read", "unread": {"operator": 0}}]
         self.messages = {"session_1": [
@@ -50,8 +52,11 @@ class FakeCrisp:
         assert r.headers["authorization"].startswith("Basic ") and r.headers["x-crisp-tier"] == "plugin"
         path = r.url.path.removeprefix("/v1/website/web_1")
         if r.method == "GET" and path == "/conversations/1":
-            assert r.url.params["filter_unread"] == "1"
-            return httpx.Response(200, json={"error": False, "reason": "resolved", "data": self.conversations})
+            assert r.url.params["order_date_updated"] == "1"
+            rows = self.conversations if r.url.params.get("filter_unread") == "1" else self.recent
+            return httpx.Response(200, json={"error": False, "reason": "resolved", "data": rows})
+        if r.method == "GET" and path in {f"/conversation/{sid}" for sid in self.details}:
+            return httpx.Response(200, json={"error": False, "data": self.details[path.split("/")[2]]})
         if r.method == "GET" and path.endswith("/messages"):
             return httpx.Response(200, json={"error": False, "data": self.messages.get(path.split("/")[2], [])})
         if r.method == "POST" and path == "/conversation/gone/message":
@@ -184,3 +189,96 @@ async def test_a_run_on_a_case_reads_and_notes_only_that_customers_conversations
         assert json.loads((await athena.toolbox.call("chat_get_conversation", {"session_id": "session_1"}, ctx)).content)["messages"]
     finally:
         await athena.stop()
+
+
+def operator(fp: int, text: str, *, ago_s: int, session: str = "session_1", **extra: Any) -> dict[str, Any]:
+    return {"session_id": session, "type": "text", "from": "operator", "content": text, "fingerprint": fp,
+            "timestamp": NOW_MS - ago_s * 1000, "user": {"nickname": "Tyler", "user_id": "op_1"}, **extra}
+
+
+def only_case(athena) -> Case:
+    with athena.db.session() as s:
+        return s.scalars(select(Case)).one()
+
+
+async def test_a_reply_written_in_crisp_ends_the_wait_and_a_later_message_starts_it_again(tmp_path):
+    athena, crisp, fake = build(tmp_path)
+    fake.messages["session_1"] = [visitor(1, "My course page is blank", ago_s=600)]
+    await athena.poll_connectors(force=True)
+    assert only_case(athena).waiting_since is not None
+
+    fake.conversations = []  # read by the operator, so it is no longer unread
+    fake.messages["session_1"].append(operator(60, "Fixed, please reload", ago_s=300))
+    fake.recent = [{"session_id": "session_1", "updated_at": 1, "state": "unresolved"}]
+    await athena.poll_connectors(force=True)
+    case = only_case(athena)
+    assert case.waiting_since is None and case.first_response_at is not None and case.last_reply_by == "Tyler"
+    with athena.db.session() as s:
+        assert [m.body for m in s.scalars(select(Message).where(Message.direction == "outbound"))] == [""]  # who and when only
+
+    asked = len(fake.requests)
+    await athena.poll_connectors(force=True)
+    assert not [r for r in fake.requests[asked:] if r.url.path.endswith("/messages")]  # unchanged: not read again
+
+    fake.messages["session_1"].append(visitor(5, "Still broken", ago_s=30))  # opened by someone, never answered
+    fake.recent = [{"session_id": "session_1", "updated_at": 2, "state": "unresolved"}]
+    await athena.poll_connectors(force=True)
+    assert only_case(athena).waiting_since is not None and inbound(athena)[-1] == "Still broken"
+
+
+async def test_a_chat_resolved_in_crisp_closes_here_and_an_old_backlog_is_worked_off(tmp_path):
+    athena, crisp, fake = build(tmp_path)
+    fake.conversations = []
+    for i in range(12):
+        hold_case(athena, "chat", f"old_{i}")
+        fake.messages[f"old_{i}"] = [visitor(100 + i, "Hi", ago_s=9 * 24 * 3600, session=f"old_{i}")]
+        fake.details[f"old_{i}"] = {"session_id": f"old_{i}", "updated_at": 5, "state": "resolved"}
+    del fake.details["old_0"]  # deleted in Crisp
+    for expected in (9, 11, 11):
+        await athena.poll_connectors(force=True)
+        with athena.db.session() as s:
+            assert len(s.scalars(select(Case).where(Case.status == "closed")).all()) == expected
+    assert inbound(athena) == []  # last week's messages aren't taken as new
+
+
+async def test_a_chat_opened_but_not_answered_is_taken_and_an_answered_one_is_not(tmp_path):
+    athena, crisp, fake = build(tmp_path)
+    fake.conversations = []
+    fake.messages = {"read": [visitor(7, "Anyone there?", session="read")],
+                     "done": [visitor(8, "Hello", ago_s=500, session="done"), operator(9, "Hi!", ago_s=400, session="done")]}
+    fake.recent = [{"session_id": s, "updated_at": NOW_MS, "state": "unresolved"} for s in ("read", "done")]
+    await athena.poll_connectors(force=True)
+    assert only_case(athena).thread_ref == "read" and inbound(athena) == ["Anyone there?"]
+
+
+async def test_an_automated_message_is_no_reply(tmp_path):
+    athena, crisp, fake = build(tmp_path)
+    fake.messages["session_1"] = [visitor(1, "Help", ago_s=600), operator(61, "We usually answer in 5 min", ago_s=590, automated=True),
+                                   {**operator(62, "", ago_s=580), "type": "event", "content": {"namespace": "state:resolved"}},
+                                   {**operator(63, "", ago_s=570), "type": "picker", "content": {"id": "topic"}}]
+    fake.recent = [{"session_id": "session_1", "updated_at": 1, "state": "unresolved"}]
+    await athena.poll_connectors(force=True)
+    case = only_case(athena)
+    assert case.waiting_since is not None and case.first_response_at is None
+
+
+async def test_the_visitor_sees_the_person_and_an_acknowledgment_keeps_them_waiting(tmp_path):
+    from athena.agent_setup import save_link
+    from athena.db import Draft, Outbound, now
+
+    athena, crisp, fake = build(tmp_path)
+    save_link(athena.db, "agent", "chat", kind="crisp", by="agent", external_id="op_1", name="Tyler Sebastian", verified_at=now())
+    crisp._operators = [{"user_id": "op_1", "avatar": "https://x/tyler.png"}]
+    await crisp.deliver(Delivery(draft_id="d", kind="reply", body="Hi", idempotency_key="k", thread_ref="session_1", meta={"approved_by": "agent"}))
+    await crisp.deliver(Delivery(draft_id="d", kind="reply", body="Hi", idempotency_key="k", thread_ref="session_1", meta={"approved_by": "lead"}))
+    posted = [json.loads(r.content) for r in fake.requests if r.method == "POST"]
+    assert posted[0]["user"] == {"nickname": "Tyler", "avatar": "https://x/tyler.png"} and "user" not in posted[1]
+
+    fake.messages["session_1"] = [visitor(1, "Help", ago_s=600), operator(999, "I'm looking into it", ago_s=500)]
+    fake.recent = [{"session_id": "session_1", "updated_at": 1, "state": "unresolved"}]
+    with athena.db.session() as s:
+        s.add(Draft(id="drf_ack", thread_key="x", kind="ack", revision=1, connector="chat", body="", content_hash="", created_by="x"))
+        s.flush()
+        s.add(Outbound(draft_id="drf_ack", idempotency_key="a", connector="chat", status="sent", provider_ref="999"))
+    await athena.poll_connectors(force=True)
+    assert only_case(athena).waiting_since is not None
