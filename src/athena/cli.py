@@ -404,6 +404,8 @@ def cmd_product_rules(args: argparse.Namespace) -> None:
             print(f"{product.name} has no reply rules.", file=sys.stderr)
             return
         print(record["rules"])
+        if record["warning"]:
+            print(record["warning"], file=sys.stderr)
         return
     actor = "cli"
     if args.actor:
@@ -428,6 +430,8 @@ def cmd_product_rules(args: argparse.Namespace) -> None:
     saved = athena.products.get(product.id)
     print(f"Saved {product.name}'s reply rules ({len(saved.reply_rules or '') if saved else 0:,} characters). "
           f"The earlier text is kept: `athena product rules {product.slug} --previous`.")
+    if saved is not None and (warning := product_voice.code_block_problem(saved.reply_rules)):
+        print(warning, file=sys.stderr)
 
 
 def cmd_sync_helpdesk(args: argparse.Namespace) -> None:

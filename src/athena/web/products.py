@@ -764,7 +764,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         restore = str(form.get("restore") or "")
         if restore:
             earlier = product_voice.rules_record(p)["previous"]
-            if not (restore.isascii() and restore.isdigit()) or int(restore) >= len(earlier):
+            if not (restore.isascii() and restore.isdigit() and len(restore) <= 4) or int(restore) >= len(earlier):
                 return go(back, error="That earlier version isn't kept any more.")
             text, via, done = earlier[int(restore)]["text"], "console (put back)", "Put back the earlier reply rules."
         else:
@@ -773,7 +773,8 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
             changed = save_rules(p, text, r.id, via)
         except HTTPException as e:
             return go(back, error=str(e.detail))
-        return go(back, notice=done if changed else "The reply rules were already that text.")
+        warning = product_voice.code_block_problem(text) if changed else ""
+        return go(back, notice=f"{done} {warning}".strip() if changed else "The reply rules were already that text.")
 
     @app.post("/products/{product_id}/voice", include_in_schema=False)
     async def form_voice(product_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> RedirectResponse:

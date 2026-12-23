@@ -14,7 +14,8 @@ Reply rules (issue #177) are the team's standing instructions for replies on the
 request is worded, the closing policy. A Lead or Admin writes them directly (save_rules: the console's product page,
 `athena product rules`); an onboarding proposal never changes them. Every run that may draft reads them, apart from what
 search happens to find. Text inside ``` code blocks in them is wording the team approved for customers: the
-internal-quote guard lets a draft on that product repeat it (knowledge.KnowledgeStore.internal_match). Tone and sign-off
+internal-quote guard lets a draft on that product repeat it (knowledge.KnowledgeStore.internal_match), as long as every
+block in the rules reads one way only (approved_wording). Tone and sign-off
 can be saved the same direct way (save_voice), with no proposal and no notice to the team.
 
 The sign-off follows the channel. Where the helpdesk puts its own signature below every reply (FreeScout), a draft ends
@@ -73,14 +74,45 @@ def rules_of(product: Product | None) -> str:
     return _own(product.reply_rules, RULES_CHARS) if product is not None else ""
 
 
-# A fence opens and closes only on a line of its own, and its info string ("```text") holds no backtick: three
-# backticks inside a sentence ("never put ```code``` in a reply") start nothing. An unclosed fence approves nothing.
-_CODE_BLOCK = re.compile(r"^[ \t]*```[^`\n]*\n(.*?)^[ \t]*```[ \t]*$", re.DOTALL | re.MULTILINE)
+# Approved wording is read line by line and fails closed. A fence is a line of its own: up to three spaces, exactly three
+# backticks, then for an opener an info string with no backtick ("```text"), for a closer nothing but spaces. Openers
+# and closers take turns. Any other line with three backticks in a row (a fence in a list item, a four-backtick fence,
+# a closer with text after it, ```code``` in a sentence or inside a block) or a block left open makes the whole text
+# ambiguous: then nothing in it is approved until a person fixes it (CODE_BLOCK_PROBLEM). One or two backticks are
+# ordinary text.
+_FENCE_OPEN = re.compile(r" {0,3}```[^`]*")
+_FENCE_CLOSE = re.compile(r" {0,3}```[ \t]*")
+CODE_BLOCK_PROBLEM = ("A code block in these rules isn't written in a way Athena can read, so no wording in them counts as "
+                      "approved for customers. Put ``` alone on the lines before and after each block (a word such as "
+                      "text may follow the opening one), and use three backticks nowhere else.")
+
+
+def _code_blocks(rules: str | None) -> list[str] | None:
+    """The text of each ``` block in the rules, or None when the blocks can't be read for certain."""
+    blocks: list[str] = []
+    inside: list[str] | None = None
+    for line in (rules or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if inside is None and _FENCE_OPEN.fullmatch(line):
+            inside = []
+        elif inside is not None and _FENCE_CLOSE.fullmatch(line):
+            blocks.append("\n".join(inside))
+            inside = None
+        elif "```" in line:
+            return None
+        elif inside is not None:
+            inside.append(line)
+    return None if inside is not None else blocks
 
 
 def approved_wording(rules: str | None) -> list[str]:
-    """The text inside ``` code blocks in a product's rules: wording the team approved for customers."""
-    return [m.group(1) for m in _CODE_BLOCK.finditer(rules or "") if m.group(1).strip()]
+    """The text inside ``` code blocks in a product's rules: wording the team approved for customers. Nothing when
+    any block can't be read for certain (code_block_problem)."""
+    return [block for block in _code_blocks(rules) or [] if block.strip()]
+
+
+def code_block_problem(rules: str | None) -> str:
+    """Why no wording in these rules is approved, in words for the person who saved them; "" when the blocks read."""
+    return CODE_BLOCK_PROBLEM if _code_blocks(rules) is None else ""
 
 
 def rules_hash(rules: str) -> str:
@@ -95,7 +127,7 @@ class VoiceError(ValueError):
 def save_rules(db: Database, org_id: str, product_id: str, text: str, *, actor: str, via: str) -> bool:
     """Replace a product's reply rules. The text they replace is kept (RULES_KEPT versions) and the save is audited.
     False when nothing changed. Whoever calls this has checked the person may change this product."""
-    text = (text or "").replace("\x00", "").replace("\r\n", "\n").strip()
+    text = (text or "").replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if len(text) > RULES_CHARS:
         raise VoiceError(f"Reply rules are at most {RULES_CHARS:,} characters; these are {len(text):,}. "
                          "Move long background into the product's knowledge.")
@@ -116,7 +148,8 @@ def save_rules(db: Database, org_id: str, product_id: str, text: str, *, actor: 
 
 
 def rules_record(product: Product, name_of: Callable[[str], str] | None = None) -> dict[str, Any]:
-    """The rules as the console, the API and the command line show them: the text, who saved it, and earlier versions.
+    """The rules as the console, the API and the command line show them: the text, who saved it, earlier versions, and
+    a warning when their code blocks can't be read (so none of their wording is approved).
     `name_of` turns a saver's id into the name people know them by (saved_by_name); without it the id is shown."""
     meta = product.reply_rules_meta or {}
 
@@ -127,7 +160,7 @@ def rules_record(product: Product, name_of: Callable[[str], str] | None = None) 
                 for v in meta.get("previous") or [] if isinstance(v, dict)]
     saved_by = str(meta.get("saved_by") or "")
     return {"rules": product.reply_rules or "", "saved_by": saved_by, "saved_by_name": named(saved_by),
-            "saved_at": meta.get("saved_at") or "", "limit": RULES_CHARS,
+            "saved_at": meta.get("saved_at") or "", "limit": RULES_CHARS, "warning": code_block_problem(product.reply_rules),
             "previous": [{**v, "saved_by_name": named(v["saved_by"])} for v in previous]}
 
 

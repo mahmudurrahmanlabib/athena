@@ -119,6 +119,7 @@ REASONS = {
     "customer_risk": "The customer wrote about a refund, a cancellation or legal action.",
     "money_or_promise": "The reply mentions money (refund, credit, discount) or promises a date.",
     "internal_knowledge": "The reply repeats internal knowledge.",
+    "internal_list": "The reply repeats a list from internal knowledge. A list may be repeated only in a reply a person approves.",
     "reply_rules": "The claim check found that the reply breaks one of the product's reply rules, or didn't read them.",
     "no_citations": "Routine replies must cite verified knowledge, and this one cites none.",
     "unverified_citation": "Routine replies may cite only verified, public knowledge for this product.",
@@ -291,8 +292,13 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
     words = matches(_MONEY, draft.body) + matches(_PROMISE, draft.body)
     if words:
         return held("money_or_promise", "Words: " + ", ".join(words[:5]) + ".")
-    quoted = KnowledgeStore(db, config.organization_id).internal_quote(draft.body, case.id)
+    # Never the list exception on its own (knowledge.LIST_ITEM_WORDS): terse labels and terse notes look alike, so a
+    # reply that passes only because its repeated words read as a list waits for a person.
+    store = KnowledgeStore(db, config.organization_id)
+    quoted = store.internal_quote(draft.body, case.id, lists=False)
     if quoted is not None:
+        if store.internal_quote(draft.body, case.id) is None:
+            return held("internal_list", f"It repeats a list from {quoted.id}.")
         return held("internal_knowledge", f"It repeats {quoted.id}.")
     if mode == "routine":
         problem = _routine(db, draft, case, config)

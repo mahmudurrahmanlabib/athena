@@ -338,6 +338,28 @@ async def test_internal_knowledge_is_never_sent_on_its_own(tmp_path):
     assert verdict(athena, d).reason == "internal_knowledge"
 
 
+async def test_a_reply_that_repeats_an_internal_list_waits_for_a_person(tmp_path):
+    athena = build(tmp_path)
+    fields = "memory limit, upload size, max file uploads, max execution time, max input time"
+    entry = kb(athena, visibility="internal", body=f"PHP settings form, in panel order: {fields}. The legacy plan dispute stays with us.")
+    body = f"Hi! Please raise these under PHP settings: {fields}. Then try the upload again."
+    d = await reply(athena, await new_case(athena), body)  # submitted: reviewers are told, and the hold is audited
+    v = verdict(athena, d)
+    assert v.reason == "internal_list" and entry in v.detail and rows(athena) == []
+    held = audits(athena)[-1]
+    assert held.action == "autosend.held" and held.detail["reason"] == "internal_list"
+    assert athena.knowledge.internal_quote(body, d.case_id) is None  # a person may still approve it as it is
+
+
+async def test_terse_notes_written_as_a_list_are_never_sent_on_their_own(tmp_path):
+    athena = build(tmp_path)
+    terse = "legacy server broken, rack nine overheating, ops restarted daemon, billing queue stuck, vendor silent"
+    kb(athena, visibility="internal", body=f"Status: {terse}.")
+    d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=f"Hi! Here is where things stand: {terse}.", case_id=await new_case(athena))
+    assert verdict(athena, d).reason == "internal_list"
+    assert athena.knowledge.internal_quote(d.body, d.case_id, lists=False) is not None
+
+
 async def test_routine_rules(tmp_path):
     athena = build(tmp_path, project="routine")
     case_id = await new_case(athena)
@@ -674,6 +696,19 @@ def save_rules(athena: Athena, text: str) -> None:
     from athena import product_voice
 
     product_voice.save_rules(athena.db, "default", klasio(athena), text, actor="lead", via="test")
+
+
+async def test_a_reply_checked_before_the_check_kept_a_fingerprint_waits_for_a_person(tmp_path):
+    athena = build(tmp_path, checked=False)
+    save_rules(athena, "Never promise a date.")
+    d = await checked_draft(athena, "Never promise a date.")
+    with athena.db.session() as s:
+        row = s.get(Draft, d.id)
+        check = dict(row.meta["verification"])
+        del check["rules_hash"]  # what a check stored before it kept the fingerprint
+        row.meta = {**row.meta, "verification": check}
+    v = verdict(athena, d)
+    assert v.reason == "reply_rules" and "changed after the claim check" in v.detail
 
 
 async def test_a_reply_waits_when_the_rules_changed_after_its_check(tmp_path):
