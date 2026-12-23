@@ -371,6 +371,16 @@ async def test_with_the_list_exception_off_a_list_reply_is_held_as_internal_know
     assert verdict(athena, d).reason == "internal_knowledge"
 
 
+@pytest.mark.parametrize("record", ["internal_list", "internal_quote"])
+async def test_a_recorded_note_reply_waits_for_a_person_with_the_list_flag_off(tmp_path, record):
+    # The record alone holds the draft: with internal_quote_lists turned off, the reading as a customer sees it no
+    # longer finds the quote, and nothing else here holds it (pre-PR review, 2).
+    athena = build(tmp_path, internal_quote_lists=False)
+    meta = {record: [{"knowledge_id": "k1", "title": "Ticket note"}]}
+    d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=ANSWER, case_id=await new_case(athena), meta=meta)
+    assert verdict(athena, d).reason == ("internal_list" if record == "internal_list" else "internal_knowledge")
+
+
 async def test_routine_rules(tmp_path):
     athena = build(tmp_path, project="routine")
     case_id = await new_case(athena)

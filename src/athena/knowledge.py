@@ -165,7 +165,7 @@ _SECRET_NAME_PARTS = _SECRET_WORDS - {"pass", "pin", "pins", "key", "keys", "log
 # A name run together ends in one (PGPASSWORD, AWSSECRET, dbpasswords). Short words such as key or pass aren't checked
 # this way: too many ordinary words end in them (monkey, compass, bypass).
 _SECRET_ENDINGS = ("password", "passwords", "passwd", "passwds", "passphrase", "passphrases", "passcode", "passcodes",
-                   "secret", "secrets", "token", "tokens", "apikey", "apikeys")
+                   "secret", "secrets", "token", "tokens", "apikey", "apikeys", "credential", "credentials")
 # Where a camelCase setting name splits into words (dbPassword, OAuthToken).
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _IN_ITEM = re.compile(r"[ \t]+")
@@ -240,10 +240,16 @@ class _Words:
 
 def _secret(written: str) -> bool:
     """Whether an item's word, as the note writes it, is a credential word or holds a digit."""
-    word = written.lower()
-    return (word in _SECRET_WORDS or any(part in _SECRET_WORDS for part in word.split("_"))
-            or any(part.lower() in _SECRET_NAME_PARTS for part in _CAMEL.split(written))
-            or word.endswith(_SECRET_ENDINGS) or any(c.isdigit() for c in word))
+    if any(c.isdigit() for c in written):
+        return True
+    # Each underscored part is read the way a whole word is, so db_PasswordHash and pgpassword_host count as their
+    # parts PasswordHash and pgpassword do (pre-PR review).
+    for part in written.split("_"):
+        word = part.lower()
+        if (word in _SECRET_WORDS or word.endswith(_SECRET_ENDINGS)
+                or any(piece.lower() in _SECRET_NAME_PARTS for piece in _CAMEL.split(part))):
+            return True
+    return False
 
 
 def _usable(word: str) -> bool:

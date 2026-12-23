@@ -304,8 +304,12 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
         if prose is None:
             return held("internal_list", f"It repeats a list from {quoted.id}.")
         return held("internal_knowledge", f"It repeats {prose.id}.")  # the note it quotes, not a list it also repeats
+    # The draft's own record holds it too: with internal_quote_lists turned off, the reading above may no longer find
+    # what an edit was found to quote while it was on.
     if (draft.meta or {}).get("internal_list"):
         return held("internal_list", "It repeats a list from an internal note.")
+    if (draft.meta or {}).get("internal_quote"):
+        return held("internal_knowledge", "It repeats an internal note word for word.")
     if mode == "routine":
         problem = _routine(db, draft, case, config)
         if problem is not None:

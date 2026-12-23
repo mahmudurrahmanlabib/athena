@@ -937,6 +937,19 @@ SECRET_ITEMS = {
     "tokens": "deploy tokens",
     "secrets": "client secrets",
     "run-together passwords": "dbpasswords",
+    # Each underscored part is read on its own, camelCase and endings included (pre-PR review, 1).
+    "an underscored camelCase password": "db_PasswordHash",
+    "an underscored camelCase secret key": "app_SecretKey",
+    "an underscored camelCase secret id": "client_SecretId",
+    "an underscored camelCase token": "app_TokenExpiry",
+    "an underscored camelCase bearer": "http_BearerHeader",
+    "an underscored camelCase otp": "user_OtpCode",
+    "an underscored camelCase passphrase": "ssh_PassphraseFile",
+    "an underscored camelCase credential": "db_CredentialStore",
+    "a run-together password with a suffix": "pgpassword_host",
+    "a run-together api key with a suffix": "apikey_header",
+    "an environment credential": "DBCREDENTIAL",
+    "a run-together credential": "dbcredential",
 }
 
 
@@ -953,8 +966,11 @@ async def test_a_list_with_a_number_or_a_credential_word_stays_refused(tmp_path,
     assert out.is_error and "as a list whose items hold numbers or words such as password, key or token" in out.content
 
 
+# privateKey to basicAuth: camelCase parts such as Key, Pass, Login and Auth are too common in ordinary names to count on
+# their own. docs/SECURITY.md accepts that trade; these pin it (pre-PR review, 1).
 @pytest.mark.parametrize("word", ["PassThrough", "HotKeys", "monkey", "compass", "bypass", "tokenizer", "secretary",
-                                  "keyboardLayout", "maxUploadSize"])
+                                  "keyboardLayout", "maxUploadSize", "privateKey", "accessKey", "sshKey", "dbPass",
+                                  "adminLogin", "basicAuth", "app_PassThrough", "user_HotKeys"])
 async def test_a_word_that_only_contains_a_credential_word_is_still_a_label(tmp_path, word):
     athena = build(tmp_path)
     items = f"{FIELDS}, {word}"  # round 9: none of these names a credential
@@ -1638,14 +1654,14 @@ SURFACE_CASES = {"one note": (1, LIST_REPLY, True), "forty notes": (40, LIST_REP
 @pytest.mark.parametrize("case", list(SURFACE_CASES), ids=list(SURFACE_CASES))
 async def test_a_slack_card_that_cannot_show_everything_has_no_approve(tmp_path, case):
     from athena.connectors.chat_bot import CONSOLE_ONLY
-    from athena.connectors.slack import APPROVE, Slack
+    from athena.connectors.slack import APPROVE, REJECT, Slack
 
     n, body, approvable = SURFACE_CASES[case]
     athena = build(tmp_path)
     draft = await card_draft(athena, notes_meta(n), body)
     blocks = Slack("slack", {"bot_token": "xoxb-1", "signing_secret": "s"}, athena.ctx).blocks(draft)
     actions = [e["action_id"] for b in blocks if b["type"] == "actions" for e in b["elements"]]
-    assert (APPROVE in actions) == approvable and ("athena_reject" in " ".join(actions) or len(actions) >= 1)
+    assert (APPROVE in actions) == approvable and REJECT in actions
     assert (CONSOLE_ONLY in str(blocks)) == (not approvable)
 
 
@@ -1748,6 +1764,21 @@ def test_a_save_with_an_unreadable_code_block_gives_a_whole_notice(tmp_path, mon
         [notice] = parse_qs(urlparse(saved.headers["location"]).query)["notice"]
         assert notice == f"Saved the reply rules. {product_voice.CODE_BLOCK_SAVED}" and len(notice) < 300
         assert product_voice.CODE_BLOCK_PROBLEM in html_unescape(c.get(saved.headers["location"]).text)  # in full, below
+
+
+def test_a_save_says_what_is_wrong_with_the_saved_text_not_the_form(tmp_path, monkeypatch):
+    from urllib.parse import parse_qs, urlparse
+
+    athena = with_accounts(tmp_path, monkeypatch)
+    flywp = pid(athena, "FlyWP")
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        login(c, "nadia")
+        page = c.get(f"/products/{flywp}")
+        saved = c.post(f"/products/{flywp}/rules", data={"token": token(page.text), "rules": f"```\n{TEMPLATE}\n```\x00"},
+                       follow_redirects=False)
+    [notice] = parse_qs(urlparse(saved.headers["location"]).query)["notice"]
+    assert notice == "Saved the reply rules."  # the saved text has no stray \x00, so its code block reads (pre-PR review, 3)
+    assert product_voice.approved_wording(athena.products.resolve("FlyWP").reply_rules) == [TEMPLATE]
 
 
 def html_unescape(text: str) -> str:
@@ -1951,21 +1982,22 @@ def test_a_tag_name_inside_a_rule_still_approves_wording(line):
 
 # Link reference definitions whose titles span lines (CommonMark 4.7) around fence lines: a fence interrupts the first
 # definition, so Markdown pairs the fences exactly as Athena does. Whatever Athena approves is what Markdown shows as code.
+# Each case gives what Athena approves: what Markdown shows as code, or nothing when a block is empty (pre-PR review, 4).
 LINK_DEFINITIONS = {
-    "titles holding the fences": f'[a]: /x "\n```\n"\n{SECRET}.\n[b]: /y "\n```\n"\n```\n{TEMPLATE}\n```',
-    "a title around one fence": f'[a]: /x "\n```\n{SECRET}.\n"\n```\n{TEMPLATE}\n```',
-    "a definition inside a block": f'```\n[a]: /x "\n```\n{SECRET}.\n"\n```\n{TEMPLATE}\n```',
+    "titles holding the fences": (f'[a]: /x "\n```\n"\n{SECRET}.\n[b]: /y "\n```\n"\n```\n{TEMPLATE}\n```',
+                                  [f'"\n{SECRET}.\n[b]: /y "', TEMPLATE]),
+    "a title around one fence": (f'[a]: /x "\n```\n{SECRET}.\n"\n```\n{TEMPLATE}\n```', []),
+    "a definition inside a block": (f'```\n[a]: /x "\n```\n{SECRET}.\n"\n```\n{TEMPLATE}\n```', ['[a]: /x "', TEMPLATE]),
 }
 
 
-@pytest.mark.parametrize("rules", list(LINK_DEFINITIONS.values()), ids=list(LINK_DEFINITIONS))
-def test_approved_wording_is_only_what_markdown_shows_as_code(rules):
+@pytest.mark.parametrize("rules, approves", list(LINK_DEFINITIONS.values()), ids=list(LINK_DEFINITIONS))
+def test_approved_wording_is_only_what_markdown_shows_as_code(rules, approves):
     from markdown_it import MarkdownIt
 
     shown = [t.content.rstrip("\n") for t in MarkdownIt("commonmark").parse(rules) if t.type == "fence"]
     approved = product_voice.approved_wording(rules)
-    assert all(block in shown for block in approved), (approved, shown)
-    assert not any(f"{SECRET}." == block.strip() for block in approved if block not in shown)
+    assert approved == approves and all(block in shown for block in approved), (approved, shown)
 
 
 # ----- every card says what to check, and drops the warning once an edit takes the note out (round 7, G3) ------------------

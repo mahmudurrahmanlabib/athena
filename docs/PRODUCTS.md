@@ -88,8 +88,9 @@ Internal entries (`visibility: internal`) help the team and Athena understand a 
     clause there is prose, never cut down to a label), with no article, pronoun, auxiliary or
     negation ("the worker", "we restarted", "do not"), no digit, and none of password, passwd, pass, passphrase,
     passcode, pwd, pin, token, secret, key, login, credential, auth, bearer or otp (or their plurals), alone or inside an
-    underscored or camelCase name (`db_password`, `dbPassword`), nor a name run together that ends in password, secret or
-    token (`PGPASSWORD`, `apiKey`); `upload_max_filesize`, `maxUploadSize`, `PassThrough` and `HotKeys` are fine. A run that reaches one word past the list
+    underscored or camelCase name (`db_password`, `dbPassword`, `db_PasswordHash`), nor a name run together that ends in
+    password, secret, token or credential (`PGPASSWORD`, `apiKey`, `pgpassword_host`); `upload_max_filesize`,
+    `maxUploadSize`, `PassThrough` and `HotKeys` are fine, and so, as a known gap, are `privateKey`, `sshKey` and `basicAuth`. A run that reaches one word past the list
     into the entry's prose is refused. Such a reply **always waits for a person**, whatever the policy (audited as
     `draft.needs_person`, reason `internal_list`), auto-send never sends it, and every approval card shows "Repeats a
     list from an internal note: <entry title> (<every label>)" (the title on one line, at most 80 characters). The
