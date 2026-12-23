@@ -85,7 +85,7 @@ from .supervisor import Supervisor
 from .team import TeamDesk
 from .techwatch.runner import TechWatch
 from .tooling import MUTATING_KINDS, Tool, ToolContext
-from .tools import PermissionFn, Toolbox, case_snapshot, incident_snapshot
+from .tools import PermissionFn, Toolbox, case_read, case_snapshot, incident_snapshot
 from .upkeep import Upkeep
 from .verification import Verifier
 
@@ -776,8 +776,9 @@ class Athena:
             case.needs_attention = False  # claim it; new activity will raise the flag again
             learning = bool((case.meta or {}).get("learning_pending"))
         run_ctx = ctx or ToolContext(origin="proactive", case_id=case_id)
-        ticket_changes.read_case(run_ctx.extra, self.db, case_id)  # issue 178: what this run read, for a close on send
-        snapshot = case_snapshot(self, case_id)
+        snapshot, older, shown = case_read(self, case_id)
+        # Issue 178: the task holds this record whole, so the run was shown every thread in it, and those before it.
+        ticket_changes.ran_read(run_ctx.extra, case_id, [t for t in [*older, *shown] if t])
         if learning:
             reason = "This case is closed. Put on the knowledge hat: capture anything reusable it taught, then stop."
         elif (snapshot["case"]["meta"] or {}).get("awaiting_approval"):
@@ -875,8 +876,9 @@ class Athena:
         else:
             reason = f"{name} asked for a draft reply on this case. " + self.draft_steps(ctx)
             work = f"Draft requested by {name}"
-        ticket_changes.read_case(ctx.extra, self.db, case_id)  # issue 178: what this run read, for a close on send
-        task = self._case_task(case_id, reason, work=work)
+        snapshot, older, shown = case_read(self, case_id)
+        ticket_changes.ran_read(ctx.extra, case_id, [t for t in [*older, *shown] if t])  # issue 178: as in work_case
+        task = self._case_task(case_id, reason, snapshot=snapshot, work=work)
         if run_env is None:  # the team's AI: Sonnet drafts, Opus takes heavy cases (features.model_routing)
             model_id = self._route(ctx, "draft", case_id, current=model_id) or model_id
         try:
@@ -1105,8 +1107,10 @@ class Athena:
         if product_id and (self.products.get(product_id) is None or (operator and not scope.scope_for(
                 self.identity.get(operator)).allows_knowledge(product_id))):
             product_id = None  # not a product, or not theirs: no way into another team's knowledge
+        # One record of what this run was shown, shared by all its tool calls (issue 178: a close on send). A new turn is
+        # a new run: a draft written from an earlier turn's get_case passes that answer's read_marker.
         ctx = ToolContext(origin=origin, actor=f"athena ({origin})", operator=operator, case_id=case_id, product_id=product_id,
-                          extra={"asker": asker} if asker else {})
+                          extra={ticket_changes.RUN_READ: {}, **({"asker": asker} if asker else {})})
         model_id, run_env = ai_connections.for_chat(self, operator, model_id, origin=origin)
         # Tools that act as them (person_tools.py): their own FreeScout (one MCP session for this run, closed after) and,
         # in their own chat, their own Slack.

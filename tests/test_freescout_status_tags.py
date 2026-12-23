@@ -52,7 +52,9 @@ class TaggingFreeScout(SendingFreeScout):
         self.conv_tags: str | None = None  # "error": the conversation read fails; "missing": no _embedded.tags in it
         self.put_times_out = False  # the PUT lands in FreeScout but its answer never comes back
         self.put_lands_then: Any = None  # the PUT lands, then this: an HTTP status answered, or an httpx error class raised
-        self.conv_list: str | None = None  # GET /api/tags?conversationId=: "error" fails, "no_total" leaves out totalElements
+        self.conv_list: str | None = None  # GET /api/tags?conversationId=: "error" fails, "no_total" leaves out totalElements,
+        # "contradicts" says totalElements 0 next to the tags it lists
+        self.conv_tags_raw: Any = None  # set: the conversation's _embedded.tags exactly as this, whatever is on it
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path, q = request.url.path, request.url.params
@@ -62,7 +64,8 @@ class TaggingFreeScout(SendingFreeScout):
                 if self.conv_list == "error":
                     return httpx.Response(500, json={"message": "server error"})
                 on = [{"id": n + 1, "name": t} for n, t in enumerate(self.on.get(int(q["conversationId"]), []))]
-                page = {"size": 50, "totalPages": 1, "number": 1, **({} if self.conv_list == "no_total" else {"totalElements": len(on)})}
+                total = {} if self.conv_list == "no_total" else {"totalElements": 0 if self.conv_list == "contradicts" else len(on)}
+                page = {"size": 50, "totalPages": 1, "number": 1, **total}
                 return httpx.Response(200, json={"_embedded": {"tags": on}, "page": page})
             if self.list_fails:
                 return httpx.Response(404, json={"message": "the Tags module is off"})
@@ -93,6 +96,8 @@ class TaggingFreeScout(SendingFreeScout):
                 return httpx.Response(500, json={"message": "server error"})
             if self.conv_tags == "missing":
                 return httpx.Response(200, json=self.head(self.convs[cid]))
+            if self.conv_tags_raw is not None:
+                return httpx.Response(200, json={**self.head(self.convs[cid]), "_embedded": {"tags": self.conv_tags_raw}})
             return httpx.Response(200, json={**self.head(self.convs[cid]),
                                              "_embedded": {"tags": [{"id": n, "name": t} for n, t in enumerate(self.on.get(cid, []))]}})
         if request.method == "POST" and path.endswith("/threads") and self.mode is None:
@@ -121,9 +126,21 @@ def fake(monkeypatch) -> TaggingFreeScout:
     return fake
 
 
+def read_marker(athena, case_id: str, ctx: ToolContext = ASK) -> str | None:
+    """get_case as the model calls it: the read marker its answer carries, if any."""
+    out = asyncio.run(athena.toolbox.call("get_case", {"case_id": case_id}, ctx))
+    assert not out.is_error, out.content
+    return json.loads(out.content).get("read_marker")
+
+
 def draft_reply(athena, **fields: Any):
-    """draft_reply as the model calls it, on conversation 11's case."""
-    return asyncio.run(athena.toolbox.call("draft_reply", {"case_id": case_for(athena, "11").id,
+    """draft_reply as the model calls it, on conversation 11's case, written from a get_case it just made."""
+    case_id = case_for(athena, "11").id
+    if "read_marker" not in fields:
+        fields["read_marker"] = read_marker(athena, case_id)
+    elif fields["read_marker"] is None:
+        del fields["read_marker"]
+    return asyncio.run(athena.toolbox.call("draft_reply", {"case_id": case_id,
                                                            "body": "Fixed in 2.4.1, update and it works.", **fields}, ASK))
 
 
@@ -1163,7 +1180,7 @@ def test_the_whole_tag_step_has_one_time_limit(tmp_path, monkeypatch, fake, slow
 # ----- round 4: the close looks at what the run read ------------------------------------------------------------------
 
 
-def model_that_drafts(athena, fake, monkeypatch, *, meanwhile: bool = False) -> list[Any]:
+def model_that_drafts(athena, fake, monkeypatch, *, meanwhile: bool = False, tool: str = "draft_reply") -> list[Any]:
     """Stand in for the model on a run (work_case or draft_for): it reads the case, then drafts a closing reply. With
     `meanwhile`, the customer writes in FreeScout and the poll stores it while the model is still working, three
     minutes before the draft is written: the run never read it."""
@@ -1180,8 +1197,8 @@ def model_that_drafts(athena, fake, monkeypatch, *, meanwhile: bool = False) -> 
                 s.add(Message(case_id=ctx.case_id, direction="inbound", body="One more thing", connector="freescout",
                               external_id=str(tid), created_at=now() - timedelta(minutes=3)))
                 s.commit()
-        out = await athena.toolbox.call("draft_reply", {"case_id": ctx.case_id, "body": "Fixed in 2.4.1, update and it works.",
-                                                        "close_ticket": True}, ctx)
+        asked = {"close_ticket": True} if tool == "draft_reply" else {"root_cause": "a cache bug", "evidence": ["2.4.1 fixes it"]}
+        out = await athena.toolbox.call(tool, {"case_id": ctx.case_id, "body": "Fixed in 2.4.1, update and it works.", **asked}, ctx)
         assert not out.is_error, out.content
         return RunResult(text="", stop_reason="end_turn")
 
@@ -1224,7 +1241,8 @@ def test_a_teammate_reply_the_writer_never_read_stops_the_close(tmp_path, monkey
 
     # End to end, the send guard refuses a reply after a teammate's before the close is looked at; this is the close's own net.
     athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
-    seen = set(ticket_changes.seen_threads(athena.db, case_for(athena, "11").id))
+    with athena.db.session() as s:  # every thread Athena holds on the case, as a run that read it all would have
+        seen = {m.external_id for m in s.scalars(select(Message).where(Message.case_id == case_for(athena, "11").id)) if m.external_id}
     conn = connector(athena)
     assert asyncio.run(conn.unread_before_close("11", seen)) is None
     tid = thread(fake, 11, "message", minutes_ago=10)
@@ -1268,11 +1286,6 @@ def test_a_draft_without_a_record_of_what_was_read_never_closes(tmp_path, monkey
     assert posts(fake)[-1]["status"] == "active" and fake.convs[11]["status"] != "closed"
     assert [a.detail["reason"] for a in audits(athena, "dispatch.close_skipped")] == [
         "Athena doesn't know which messages this reply was written from"]
-
-
-def test_a_hand_written_draft_records_what_the_case_held_when_it_was_written(tmp_path, monkeypatch, fake):
-    athena, d = close_world(tmp_path, monkeypatch, fake)  # draft_reply outside a model run, as MCP and the console call it
-    assert d.meta[ticket_changes.SEEN] == ticket_changes.seen_threads(athena.db, d.case_id) != []
 
 
 # ----- round 4: a ticket change waits for a person whatever the policy allows -------------------------------------------
@@ -1392,7 +1405,8 @@ def test_a_second_look_that_doesnt_state_the_tags_says_they_may_not_have_changed
     monkeypatch.setattr(conn, "put_tags", then_silent)
     approve(athena, d)
     [failed] = audits(athena, "dispatch.tags_failed")
-    assert failed.detail.get("unsure") is True and failed.detail["error"] == "HTTP 502, and the ticket's tags couldn't be read again (TagsUnknown)"
+    assert failed.detail.get("unsure") is True and failed.detail["error"] == (
+        "HTTP 502, and the ticket's tags couldn't be read again (FreeScout didn't say which tags are on the ticket)")
 
 
 # ----- round 4: ten tags a list, and no Approve on a card that can't show the whole change -------------------------------
@@ -1426,3 +1440,354 @@ async def test_a_card_that_cant_show_the_whole_ticket_change_offers_no_approve(a
     await bot.notify("Approval needed", draft=card)
     buttons = [b["text"] for row in calls[0]["reply_markup"]["inline_keyboard"] for b in row]
     assert not any("Approve" in b for b in buttons) and "approve it in the console" in calls[0]["text"]
+
+
+# ----- round 5: a close looks only at what the reply's writer was shown -------------------------------------------------
+
+
+NO_RECORD = "Athena doesn't know which messages this reply was written from"
+
+
+def customer_writes(athena, fake, *, polled: bool = True) -> int:
+    """The customer writes in FreeScout and the poll stores it. `polled=False` stores it the way the poll does, for a
+    moment when the test is already inside a running loop (a chat turn)."""
+    from test_helpdesk_truth_r10 import thread
+
+    tid = thread(fake, 11, "customer", minutes_ago=1)
+    if polled:
+        poll(athena)
+    else:
+        with athena.db.session() as s:
+            s.add(Message(case_id=case_for(athena, "11").id, direction="inbound", body="One more thing", connector="freescout",
+                          external_id=str(tid), created_at=now() - timedelta(minutes=1)))
+            s.commit()
+    with athena.db.session() as s:
+        assert s.scalars(select(Message).where(Message.external_id == str(tid))).first() is not None
+    return tid
+
+
+def closes(athena, fake, d) -> None:
+    approve(athena, d)
+    assert posts(fake)[-1]["status"] == "closed" and audits(athena, "dispatch.close_skipped") == []
+
+
+def stays_open(athena, fake, d, reason: str) -> None:
+    approve(athena, d)
+    assert posts(fake)[-1]["status"] == "active" and fake.convs[11]["status"] != "closed"
+    assert [a.detail["reason"] for a in audits(athena, "dispatch.close_skipped")] == [reason]
+
+
+def marker_in(content: str) -> str | None:
+    return json.loads(content).get("read_marker")
+
+
+CLOSING = {"body": "Fixed in 2.4.1, update and it works.", "close_ticket": True}
+
+
+def chat_turns(athena, monkeypatch, turns: list[Any]) -> None:
+    """athena.ask once per turn, on a model that runs outside Athena (Claude Code, Codex): its tool calls come through
+    the run bridge, each with its own copy of the run's context, as run_bridge._answer makes them. A turn is
+    `async def turn(call)`, where `call(name, arguments)` gives the tool's answer."""
+    from athena.brain import RunResult
+    from athena.run_bridge import bridge
+
+    pending = list(turns)
+
+    async def run(prompt: str, *, ctx: ToolContext, **_: Any) -> RunResult:
+        b = bridge()
+        _, _, token = await b.open(athena.toolbox, ctx, None, None)
+
+        async def call(name: str, arguments: dict[str, Any]) -> str:
+            got: list[dict[str, Any]] = []
+
+            async def reply(message: dict[str, Any]) -> None:
+                got.append(message)
+
+            await b._answer(b._runs[token], {"id": 1, "op": "call", "name": name, "arguments": arguments}, reply)
+            assert not got[0]["is_error"], got[0]["content"]
+            return got[0]["content"]
+
+        try:
+            await pending.pop(0)(call)
+        finally:
+            await b.close(token)
+        return RunResult(text="", stop_reason="end_turn")
+
+    monkeypatch.setattr(athena.brain, "run", run)
+    for _ in turns:
+        asyncio.run(athena.ask("Close this one out", origin="cli"))
+
+
+@pytest.mark.parametrize("meanwhile", [True, False])
+def test_a_chat_turn_on_a_cli_model_closes_only_from_what_its_get_case_showed(tmp_path, monkeypatch, fake, meanwhile):
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    case_id = case_for(athena, "11").id
+
+    async def turn(call):
+        await call("get_case", {"case_id": case_id})
+        if meanwhile:
+            customer_writes(athena, fake, polled=False)
+        await call("draft_reply", {"case_id": case_id, **CLOSING})  # no marker: the run's own record
+
+    chat_turns(athena, monkeypatch, [turn])
+    d = last_draft(athena)
+    stays_open(athena, fake, d, UNSEEN) if meanwhile else closes(athena, fake, d)
+
+
+@pytest.mark.parametrize("marker", ["passed back", "left out"])
+@pytest.mark.parametrize("meanwhile", [True, False])
+def test_a_chat_over_two_turns_closes_only_with_the_first_turns_read_marker(tmp_path, monkeypatch, fake, meanwhile, marker):
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    case_id = case_for(athena, "11").id
+    seen: list[str] = []
+
+    async def first(call):
+        seen.append(marker_in(await call("get_case", {"case_id": case_id})))
+
+    async def second(call):
+        given = {"read_marker": seen[0]} if marker == "passed back" and seen[0] else {}
+        await call("draft_reply", {"case_id": case_id, **CLOSING, **given})
+
+    chat_turns(athena, monkeypatch, [first])
+    if meanwhile:
+        customer_writes(athena, fake)
+    chat_turns(athena, monkeypatch, [second])
+    d = last_draft(athena)
+    if marker == "left out":  # a new turn is a new run: nothing says what it was shown
+        assert ticket_changes.SEEN not in d.meta
+        stays_open(athena, fake, d, NO_RECORD)
+    elif meanwhile:
+        stays_open(athena, fake, d, UNSEEN)
+    else:
+        closes(athena, fake, d)
+
+
+def mcp_calls(athena, monkeypatch, how: str):
+    """One tool call over the remote MCP or `athena mcp-serve`, as lou: each call gets a new context."""
+    from athena import mcp_server
+    from athena.remote_mcp import call_tool
+
+    monkeypatch.setenv("ATHENA_OPERATOR", "lou")
+
+    def call(name: str, arguments: dict[str, Any]) -> str:
+        if how == "remote":
+            text, error = asyncio.run(call_tool(athena, athena.identity.get("lou"), name, arguments))
+        else:
+            out = asyncio.run(athena.toolbox.call(name, arguments, mcp_server.context_from_env()))
+            text, error = out.content, out.is_error
+        assert not error, text
+        return text
+
+    return call
+
+
+@pytest.mark.parametrize("marker", ["passed back", "left out"])
+@pytest.mark.parametrize("meanwhile", [True, False])
+@pytest.mark.parametrize("how", ["remote", "mcp-serve"])
+def test_an_mcp_client_closes_only_with_the_read_marker_of_its_get_case(tmp_path, monkeypatch, fake, how, meanwhile, marker):
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    case_id, call = case_for(athena, "11").id, mcp_calls(athena, monkeypatch, how)
+    given = marker_in(call("get_case", {"case_id": case_id}))
+    if meanwhile:
+        customer_writes(athena, fake)
+    text = call("draft_reply", {"case_id": case_id, **CLOSING, **({"read_marker": given} if marker == "passed back" and given else {})})
+    d = last_draft(athena)
+    if marker == "left out":
+        assert "won't close the ticket" in text and ticket_changes.SEEN not in d.meta
+        stays_open(athena, fake, d, NO_RECORD)
+    elif meanwhile:
+        stays_open(athena, fake, d, UNSEEN)
+    else:
+        closes(athena, fake, d)
+
+
+@pytest.mark.parametrize("meanwhile", [True, False])
+def test_a_queued_draft_reply_closes_from_what_was_read_when_it_was_queued(tmp_path, monkeypatch, fake, meanwhile):
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    case = case_for(athena, "11")
+    athena.config.features["product_levels"] = True
+    athena.levels.set(case.product_id, "draft_reply", 3, actor="lou")  # the product asks for approval before draft_reply runs
+    run = ToolContext(origin="cli", actor="athena (cli)")
+    assert not asyncio.run(athena.toolbox.call("get_case", {"case_id": case.id}, run)).is_error
+    if meanwhile:
+        customer_writes(athena, fake)
+    out = asyncio.run(athena.toolbox.call("draft_reply", {"case_id": case.id, **CLOSING}, run))
+    assert out.queued_draft, out.content
+    action = athena.dispatcher.get(out.queued_draft)
+    approve(athena, action)  # the action runs now, after the customer's message is stored
+    d = last_draft(athena)
+    assert d.kind == "reply" and d.meta["ticket"] == {"close": True}
+    stays_open(athena, fake, d, UNSEEN) if meanwhile else closes(athena, fake, d)
+
+
+@pytest.mark.parametrize("meanwhile", [True, False])
+def test_a_resolution_a_reviewer_asks_to_close_uses_what_its_run_read(tmp_path, monkeypatch, fake, meanwhile):
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    model_that_drafts(athena, fake, monkeypatch, meanwhile=meanwhile, tool="draft_resolution")
+    d = worked(athena, "work_case")
+    assert d.kind == "resolution" and not d.meta.get("ticket")
+    ticket = asyncio.run(ticket_changes.revise(connector(athena), "resolution", d.meta, {"close_ticket": True}))
+    ticked = athena.dispatcher.edit(d.id, body=d.body, editor="lou", ticket=ticket)  # the console's "close" box
+    assert ticked.meta["ticket"] == {"close": True} and ticked.meta[ticket_changes.SEEN] == d.meta[ticket_changes.SEEN]
+    stays_open(athena, fake, ticked, UNSEEN) if meanwhile else closes(athena, fake, ticked)
+
+
+@pytest.mark.parametrize("bad", ["another case", "unknown", "malformed"])
+def test_a_read_marker_that_isnt_this_cases_gives_no_record(tmp_path, monkeypatch, fake, bad):
+    from athena.db import Case
+
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    case_for(athena, "11")
+    with athena.db.session() as s:
+        other = Case(org_id=athena.config.organization_id, title="Another one", kind="customer", status="new")
+        s.add(other)
+        s.commit()
+        other_id = other.id
+    marker = {"another case": read_marker(athena, other_id), "unknown": "rm_" + "a" * 24, "malformed": "rm_bad marker!"}[bad]
+    assert marker
+    out = draft_reply(athena, close_ticket=True, read_marker=marker)
+    assert not out.is_error and "won't close the ticket" in out.content
+    assert ("another case" in out.content) == (bad == "another case")
+    d = last_draft(athena)
+    assert ticket_changes.SEEN not in d.meta
+    stays_open(athena, fake, d, NO_RECORD)
+
+
+def long_ticket(athena, fake, count: int = 40) -> None:
+    from test_helpdesk_truth_r10 import thread
+
+    for n in range(count - 1):
+        thread(fake, 11, "customer", minutes_ago=80 - n)
+    poll(athena)
+
+
+@pytest.mark.parametrize("how", ["work_case", "draft_for"])
+def test_a_forty_message_ticket_a_run_works_closes(tmp_path, monkeypatch, fake, how):
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    long_ticket(athena, fake)
+    model_that_drafts(athena, fake, monkeypatch)
+    closes(athena, fake, worked(athena, how))  # the case record shows the newest 30; the ten older ones count as read
+
+
+def test_a_forty_message_ticket_closes_when_the_newest_messages_were_shown(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    long_ticket(athena, fake)
+    case_id = case_for(athena, "11").id
+    out = asyncio.run(athena.toolbox.call("get_case", {"case_id": case_id}, ASK))
+    shown = json.loads(out.content)
+    assert len(shown["messages_newest_first"]) == 30
+    kept = athena.db.kv_get(ticket_changes.MARKERS, shown["read_marker"])
+    with athena.db.session() as s:
+        stored = {m.external_id for m in s.scalars(select(Message).where(Message.case_id == case_id)) if m.external_id}
+    assert len(stored) >= 40 and set(kept["seen"]) == stored  # the ten older ones count as read
+    closes(athena, fake, (draft_reply(athena, close_ticket=True, read_marker=shown["read_marker"]), last_draft(athena))[1])
+
+
+def test_messages_the_cut_answer_doesnt_hold_whole_are_not_read(tmp_path, monkeypatch, fake):
+    from sqlalchemy import update
+
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    long_ticket(athena, fake, count=12)
+    case_id = case_for(athena, "11").id
+    with athena.db.session() as s:
+        s.execute(update(Message).where(Message.case_id == case_id).values(body="x" * 6000))
+        s.commit()
+    run = ToolContext(origin="cli", actor="athena (cli)")
+    out = asyncio.run(athena.toolbox.call("get_case", {"case_id": case_id}, run))
+    assert "[truncated" in out.content
+    assert not asyncio.run(athena.toolbox.call("draft_reply", {"case_id": case_id, **CLOSING}, run)).is_error
+    stays_open(athena, fake, last_draft(athena), UNSEEN)  # the run's record holds only the messages shown whole
+    marker = out.content.split('"read_marker": "')[1].split('"')[0]
+    kept = athena.db.kv_get(ticket_changes.MARKERS, marker)
+    whole = out.content.count('"body": "' + "x" * 6000 + '"')
+    assert 0 < whole < 12 and len(kept["seen"]) == whole
+
+
+def test_an_answer_cut_before_its_newest_message_gives_no_marker(tmp_path, monkeypatch, fake):
+    from athena.db import Case
+
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    case_id = case_for(athena, "11").id
+    with athena.db.session() as s:
+        s.get(Case, case_id).summary = "y" * 25000
+        s.commit()
+    run = ToolContext(origin="cli", actor="athena (cli)")
+    out = asyncio.run(athena.toolbox.call("get_case", {"case_id": case_id}, run))
+    assert "[truncated" in out.content
+    assert not asyncio.run(athena.toolbox.call("draft_reply", {"case_id": case_id, **CLOSING}, run)).is_error
+    stays_open(athena, fake, last_draft(athena), NO_RECORD)  # nor anything in the run's own record
+    assert '"read_marker"' not in out.content
+
+
+def test_a_read_marker_changes_no_approval_hash_and_no_edit_can_set_the_record(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
+    assert not draft_reply(athena, close_ticket=True).is_error
+    d = last_draft(athena)
+    first = read_marker(athena, d.case_id)
+    second = read_marker(athena, d.case_id)
+    assert first != second and athena.dispatcher.get(d.id).content_hash == d.content_hash  # reading again changes nothing
+    assert d.content_hash == content_hash(body=d.body, subject=d.subject, connector=d.connector, destination=d.destination,
+                                          action=d.action, ticket=d.meta["ticket"])  # the record isn't hashed
+    edited = athena.dispatcher.edit(d.id, body=d.body + " Thanks!", editor="lou")
+    assert edited.meta[ticket_changes.SEEN] == d.meta[ticket_changes.SEEN]
+
+
+# ----- round 5: a tag list with one entry Athena can't read is no list at all ------------------------------------------
+
+
+UNREADABLE = [["billing", "vip"], [{"id": 1}, {"id": 2, "name": ""}], [{"id": 1, "name": "billing"}, "vip"]]
+
+
+def unreadable(fake, raw: Any) -> None:
+    """What FreeScout answers about conversation 11's tags: `raw` as _embedded.tags, or "contradicts" (no _embedded.tags
+    on the conversation, and the per-conversation list says 0 next to the tags it lists)."""
+    if raw == "contradicts":
+        fake.conv_tags, fake.conv_list = "missing", "contradicts"
+    else:
+        fake.conv_tags_raw = raw
+
+
+@pytest.mark.parametrize("raw", [*UNREADABLE, "contradicts"], ids=["strings", "no_name", "one_string", "contradicts"])
+def test_a_tag_list_athena_cant_read_whole_is_never_written_over(tmp_path, monkeypatch, fake, raw):
+    athena, d = tag_draft(tmp_path, monkeypatch, fake)
+    unreadable(fake, raw)
+    approve(athena, d)
+    assert athena.dispatcher.get(d.id).status == "sent" and fake.puts() == [] and fake.on[11] == ["billing"]
+    [failed] = audits(athena, "dispatch.tags_failed")
+    assert failed.detail["error"] == "FreeScout didn't say which tags are on the ticket" and not failed.detail.get("unsure")
+    assert "The reply was sent; its tags were not changed: FreeScout didn't say which tags are on the ticket." in timeline(athena, d.case_id)
+
+
+@pytest.mark.parametrize("raw", [UNREADABLE[2], "contradicts"], ids=["one_string", "contradicts"])
+def test_a_tag_list_athena_cant_read_after_a_lost_answer_says_the_tags_may_not_have_changed(tmp_path, monkeypatch, fake, raw):
+    athena, d = tag_draft(tmp_path, monkeypatch, fake)
+    fake.put_lands_then = 502
+    conn, real = connector(athena), connector(athena).put_tags
+
+    async def then_unreadable(ref: str, names: list[str]) -> None:
+        try:
+            await real(ref, names)
+        finally:
+            unreadable(fake, raw)
+
+    monkeypatch.setattr(conn, "put_tags", then_unreadable)
+    approve(athena, d)
+    [failed] = audits(athena, "dispatch.tags_failed")
+    assert failed.detail["unsure"] is True and failed.detail["error"] == (
+        "HTTP 502, and the ticket's tags couldn't be read again (FreeScout didn't say which tags are on the ticket)")
+    assert any(n.startswith("The reply was sent; its tags may not have been changed: HTTP 502") for n in timeline(athena, d.case_id))
+
+
+@pytest.mark.parametrize("answer", [{"page": {"totalElements": 0}}, {"_embedded": {"tags": []}, "page": {"totalElements": 0}}])
+def test_a_count_of_zero_with_no_tag_listed_still_means_no_tags(tmp_path, monkeypatch, fake, answer):
+    athena = world(tmp_path, monkeypatch, fake, allow_tags_on_send=True)
+    conn = connector(athena)
+
+    async def get(url: str, **kw: Any) -> httpx.Response:
+        request = httpx.Request("GET", url)
+        if url.endswith("/api/tags"):
+            return httpx.Response(200, json=answer, request=request)
+        return httpx.Response(200, json={"id": 11}, request=request)
+
+    monkeypatch.setattr(conn.http, "get", get)
+    assert asyncio.run(conn.conversation_tags("11")) == []

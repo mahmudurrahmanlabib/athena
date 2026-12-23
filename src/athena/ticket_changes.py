@@ -9,13 +9,24 @@ connector) acts on it; the checks here run when the draft is written or edited, 
 from __future__ import annotations
 
 import difflib
+import re
+import secrets
+from datetime import datetime, timedelta
 from typing import Any
 
 KEY = "ticket"
 NOTES = "ticket_notes"  # why part of the request was left out, shown on the draft card
-# The helpdesk threads (Message.external_id) the draft's writer had read: a close on send skips when the conversation
-# holds a customer message or a teammate's reply that isn't in this list. Kept through edits; not part of the hash.
+# The helpdesk threads (Message.external_id) the draft's writer was shown: a close on send skips when the conversation
+# holds a customer message or a teammate's reply that isn't in this list. Only ever what was shown (a run's own record,
+# or a get_case read marker), never what the case holds when the draft is saved; a draft without one never closes.
+# Set by the server alone, kept through edits, not part of the hash.
 SEEN = "ticket_seen"
+RUN_READ = "seen_threads"  # ToolContext.extra: case id -> the threads this run was shown
+QUEUED_READ = "queued_seen"  # ToolContext.extra of an approved action: what its queued draft_reply was written from
+MARKERS = "read_marker"  # kv namespace: marker -> {case_id, seen, at}
+MARKER_PREFIX = "rm_"
+MARKER_SHAPE = re.compile(r"rm_[A-Za-z0-9_-]{16,40}")
+MARKER_DAYS = 7  # long enough for a chat that picks a case up again the next day; get_case gives a new one any time
 CLOSE_KINDS = ("reply", "followup", "resolution")  # the kinds whose send may close the ticket (FreeScout.status_after)
 TAG_KINDS = ("reply", "info_request", "followup", "resolution")  # the kinds whose send changes tags (FreeScout.apply_tags)
 MAX_TAGS = 10  # per list: more is not a reply's job, and every name has to fit on a chat card next to Approve
@@ -94,26 +105,50 @@ def change_line(meta: dict[str, Any] | None) -> str | None:
     return line({KEY: ticket})
 
 
-def seen_threads(db: Any, case_id: str | None) -> list[str]:
-    """The helpdesk thread ids stored on a case now: its customer messages, teammates' replies, notes and Athena's own
-    sends. What a run had read when it took its snapshot of the case (SEEN)."""
-    if not case_id:
-        return []
-    from sqlalchemy import select
+def ran_read(extra: dict[str, Any], case_id: str | None, seen: list[str] | None) -> None:
+    """A run was shown these helpdesk threads of a case (its case record, or a get_case answer): add them to what the
+    run has read. One record per run (`seen_threads`), shared by all its tool calls (runtime.ask, run_bridge)."""
+    if case_id and seen is not None:
+        runs = extra.setdefault(RUN_READ, {})
+        runs[case_id] = sorted(set(runs.get(case_id) or []) | set(seen))
 
-    from .db import Message
 
+def run_read(extra: dict[str, Any], case_id: str) -> list[str] | None:
+    seen = (extra.get(RUN_READ) or {}).get(case_id)
+    return sorted(seen) if seen is not None else None
+
+
+def new_marker(db: Any, case_id: str, seen: list[str]) -> str:
+    """A read marker for one get_case answer: the server keeps which threads that answer held, under a random name the
+    caller hands back with draft_reply or draft_resolution. Markers older than MARKER_DAYS are dropped here."""
+    from sqlalchemy import delete
+
+    from .db import KV, now
+
+    marker = MARKER_PREFIX + secrets.token_urlsafe(18)
+    db.kv_set(MARKERS, marker, {"case_id": case_id, "seen": sorted(set(seen)), "at": now().isoformat()})
     with db.session() as s:
-        return sorted({str(x) for x in s.scalars(select(Message.external_id).where(
-            Message.case_id == case_id, Message.external_id.is_not(None))) if str(x)})
+        s.execute(delete(KV).where(KV.namespace == MARKERS, KV.updated_at < now() - timedelta(days=MARKER_DAYS)))
+    return marker
 
 
-def read_case(extra: dict[str, Any], db: Any, case_id: str | None) -> None:
-    """A run read this case (its snapshot, or get_case): add what was stored at that moment to what the run has seen.
-    Taken before the read, so a message stored while it is being read counts as unread."""
-    if case_id:
-        seen = extra.setdefault("seen_threads", {})
-        seen[case_id] = sorted(set(seen.get(case_id) or []) | set(seen_threads(db, case_id)))
+def marker_read(db: Any, marker: Any, case_id: str) -> tuple[list[str] | None, str | None]:
+    """The threads a read marker stands for, or None with the reason a close can't use it, in words for the writer."""
+    from .db import now
+
+    if not isinstance(marker, str) or not MARKER_SHAPE.fullmatch(marker):
+        return None, "that read_marker isn't one get_case gave, so this reply won't close the ticket when it is sent"
+    kept = db.kv_get(MARKERS, marker)
+    try:
+        fresh = isinstance(kept, dict) and datetime.fromisoformat(str(kept.get("at"))) >= now() - timedelta(days=MARKER_DAYS)
+    except ValueError:
+        fresh = False
+    if not fresh:
+        return None, (f"that read_marker is unknown or more than {MARKER_DAYS} days old, so this reply won't close the ticket "
+                      "when it is sent; read the case again with get_case and pass its read_marker")
+    if kept.get("case_id") != case_id:
+        return None, "that read_marker is for another case, so this reply won't close the ticket when it is sent"
+    return [str(x) for x in kept.get("seen") or []], None
 
 
 def asks_tags(meta: dict[str, Any] | None) -> bool:

@@ -164,17 +164,43 @@ the words, the close or the tags makes a new revision, and an approval of an old
   (`autosend.held`, `changes_ticket`), and the send refuses it without a person's approval of that very revision. So a
   customer's message can never talk the model into a change nobody approved. A plain reply still goes out as the policy
   says, and the connection's own `status_after_reply` isn't a change on the draft and isn't held.
-- A draft that can close keeps a record of the FreeScout messages its writer had read (`ticket_seen` on the draft: the
-  customer messages and teammate replies stored on the case when the model's run read the case, or, for a draft written
-  by hand over MCP or in the console, when it was written). A reviewer's edit keeps the first revision's record. Right
-  before a send that would close, Athena reads the conversation in FreeScout, and the reply goes out with the usual
-  status instead, the ticket staying open, when: the conversation holds a customer message or a teammate's reply that
-  isn't in the record ("the customer wrote after this reply's writer read the ticket"), however long ago it was
-  written; the draft has no record, such as one written before Athena kept it; or the conversation can't be read
-  ("Athena couldn't read the ticket in FreeScout before closing it"): never a close on a guess. Athena's own replies
-  don't count, and no clock is compared, so a quick draft that read everything closes. The case timeline says "the
-  ticket was left open" and why, and the audit log has `dispatch.close_skipped` with the reason. The same happens when
-  closing on send was turned off after the draft was approved.
+- A draft that can close keeps a record of the FreeScout messages its writer was shown (`ticket_seen` on the draft),
+  and only what was shown: Athena never fills it in from what the case holds later. Where the record comes from:
+  - **A run Athena starts** (working a case, a person's "Draft a reply"): the case record the model is given, plus any
+    `get_case` it calls in that run. The case record shows the newest 30 messages; older ones count as read, since
+    the conversation went on after them.
+  - **A chat turn** (the chat app, Slack, Mattermost, the terminal, a model that runs outside Athena such as Claude
+    Code or Codex): every `get_case` the turn makes, for any of its tool calls. A new turn is a new run and starts
+    with no record.
+  - **Agents and MCP callers** (remote MCP, `athena mcp-serve`, or a later chat turn): `get_case` returns a
+    `read_marker`; pass it to `draft_reply` or `draft_resolution` as `read_marker`. Athena keeps what that answer
+    showed for 7 days. A marker for another case, an unknown or expired one, or one Athena never gave writes the draft
+    without a record, and the tool's answer says the ticket won't close when it is sent.
+  - A tool answer longer than 20,000 characters is cut. Of the 30 messages a `get_case` answer shows, only those
+    wholly inside the cut answer count as read; when even the newest is cut, the answer has no `read_marker` and the
+    run records nothing.
+  - **A draft that waits for approval before the tool runs** (a product that asks before `draft_reply`): the record
+    is taken when it is queued, not when a person approves it.
+  - A reviewer's edit, or ticking "close" in the console or the chat app, keeps the first revision's record and never
+    changes it. The record isn't part of the content hash, and no edit or later `get_case` can change it.
+  - A draft with no record never closes the ticket: one written before Athena kept records, or by something that
+    doesn't read the case (a scheduled or release follow-up, an answer from the knowledge base, an investigation's
+    findings).
+
+  Right before a send that would close, Athena reads the conversation in FreeScout. The reply goes out with the usual
+  status instead, the ticket staying open, when:
+  - the conversation holds a customer message that isn't in the record, however long ago it was written ("the customer
+    wrote after this reply's writer read the ticket");
+  - it holds a teammate's reply that isn't in the record ("someone replied in FreeScout after this reply's writer read
+    the ticket");
+  - the draft has no record ("Athena doesn't know which messages this reply was written from");
+  - the conversation is gone ("the conversation is gone from FreeScout"), or can't be read ("Athena couldn't read the
+    ticket in FreeScout before closing it"): never a close on a guess;
+  - closing on send was turned off after the draft was approved.
+
+  Athena's own replies and internal notes don't count, and no clock is compared, so a quick draft that read everything
+  closes. The case timeline says "the ticket was left open" and why, and the audit log has `dispatch.close_skipped`
+  with the reason.
 - One race remains: a customer message that reaches FreeScout between that last read and the posted reply (about one
   request's time) is closed over. Athena imports it on the next poll and the case shows it, but the ticket stays closed
   in FreeScout until someone reopens it.
@@ -192,9 +218,10 @@ the words, the close or the tags makes a new revision, and an approval of an old
   teammate's). Athena then checks the added tags still exist (and the setting is still on), reads the ticket's tags
   last, and sends the merged list, so tags already on the ticket stay. FreeScout's call replaces the whole list: a tag
   someone adds in FreeScout in the moment between that read and the write is lost, so the audit line keeps both lists
-  (`tags_read`, `tags_written`). Only a tag list FreeScout gives is trusted, an empty one included. When the
-  conversation comes back without one, Athena asks `GET /api/tags?conversationId=<id>`, and the ticket counts as
-  untagged only when that answer's `page.totalElements` is 0. Anything else changes nothing and records
+  (`tags_read`, `tags_written`). Only a tag list FreeScout gives is trusted, an empty one included, and only when every
+  entry in it is a tag with a name: one entry Athena can't read makes the whole list unknown. When the conversation
+  comes back without a list, Athena asks `GET /api/tags?conversationId=<id>`, and the ticket counts as untagged only
+  when that answer's `page.totalElements` is 0 and it lists no tag. Anything else changes nothing and records
   `dispatch.tags_failed` with "FreeScout didn't say which tags are on the ticket": a write built on a guess would
   remove the tags already there.
 - The step has its own audit line, `dispatch.tags_set` (`tags_added`, `tags_removed`) or `dispatch.tags_failed`

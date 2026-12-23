@@ -146,7 +146,8 @@ class Toolbox:
                     incident_id=ctx.incident_id, required_level=level, action={"tool": name, "input": tool_input},
                     internal_summary=f"Athena wants to run {name} (L{level}).", created_by=ctx.actor,
                     thread_key=f"{case_id or ctx.incident_id or 'org'}:action:{name}",
-                    meta=investigations.carried(athena, ctx) or None,  # marked before anyone is told of it
+                    meta={**investigations.carried(athena, ctx),  # marked before anyone is told of it
+                          **queued_read(athena, ctx, name, tool_input)} or None,
                 )
                 await athena.dispatcher.submit(draft)
                 return ToolOutcome(f"{name} is L{level} and needs human approval. Queued as draft {draft.id}; "
@@ -172,9 +173,12 @@ class Toolbox:
         tool = self.tools.get(action.get("tool", ""))
         if tool is None:
             raise RuntimeError(f"approved tool '{action.get('tool')}' is no longer available")
+        # A queued draft_reply or draft_resolution writes from what it was shown when it was queued (issue 178), never
+        # from what the case holds now that someone approved it.
+        read = {ticket_changes.QUEUED_READ: (draft.meta or {}).get(ticket_changes.SEEN)}
         out = await self.run(tool, action.get("input") or {}, ToolContext(origin="approved", case_id=draft.case_id,
                                                                           incident_id=draft.incident_id, actor="approved",
-                                                                          extra={"draft_id": draft.id, "revision": draft.revision}))
+                                                                          extra={"draft_id": draft.id, "revision": draft.revision, **read}))
         if out.is_error:
             raise RuntimeError(out.content)
         if draft.case_id:
@@ -343,10 +347,10 @@ def untrusted_message(m: Message) -> bool:
     return m.direction == "inbound" or (m.direction == "internal" and bool(m.connector))
 
 
-def _newest_first(msgs: list[Message]) -> list[Message]:
+def _newest_first(msgs: list[Any]) -> list[Any]:
     """Newest first. A dashboard ticket's note and the customer's message share a second, so ties go by the helpdesk's
     own id as a number ("1000000" after "999999"), and a message without one comes last."""
-    def key(m: Message) -> tuple:
+    def key(m: Any) -> tuple:
         ext = m.external_id or ""
         return (m.created_at, bool(ext), len(ext), ext)
 
@@ -354,13 +358,23 @@ def _newest_first(msgs: list[Message]) -> list[Message]:
 
 
 def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[str, Any]:
+    return case_read(athena, case_id, messages=messages)[0]
+
+
+def case_read(athena: Athena, case_id: str, *, messages: int = 30) -> tuple[dict[str, Any], list[str], list[str]]:
+    """The case record, and for a close on send (issue 178) the helpdesk threads behind it: those older than the
+    newest `messages` (not in the record, counted as read), and those of the messages it shows, newest first ("" for
+    one without a helpdesk id). All from one read of the case's messages, so a message stored meanwhile is in neither."""
     with athena.db.session() as s:
         case = s.get(Case, case_id)
         if case is None or case.org_id != athena.config.organization_id:
             raise ValueError(f"unknown case {case_id}")
         customer = s.get(Customer, case.customer_id) if case.customer_id else None
-        msgs = _newest_first(list(s.scalars(select(Message).where(Message.case_id == case_id)
-                                            .order_by(Message.created_at.desc()).limit(messages))))
+        every = _newest_first(list(s.execute(select(Message.id, Message.external_id, Message.created_at)
+                                             .where(Message.case_id == case_id)).all()))
+        shown_rows, older = every[:messages], every[messages:]
+        by_id = {m.id: m for m in s.scalars(select(Message).where(Message.id.in_([r.id for r in shown_rows])))} if shown_rows else {}
+        msgs = [by_id[r.id] for r in shown_rows if r.id in by_id]
         drafts = list(s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status.in_(("pending", "approved", "failed")))))
         devs = list(s.scalars(select(DevIssue).where(DevIssue.case_id == case_id)))
         history = list(s.scalars(select(AuditEvent).where(AuditEvent.case_id == case_id).order_by(AuditEvent.id.desc()).limit(15)))
@@ -396,7 +410,49 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
         from .riskflags import as_dict
 
         snapshot["flags"] = [as_dict(f) for f in athena.riskflags.active(case_id)]
-    return snapshot
+    return snapshot, [str(r.external_id) for r in older if r.external_id], [str(m.external_id or "") for m in msgs]
+
+
+def whole_items(result: dict[str, Any], key: str) -> int:
+    """How many items of the list `result[key]` the model gets whole once Toolbox.run has written `result` out and cut
+    it at MAX_RESULT_CHARS: the answer up to and including the first k items, closed off, has to fit."""
+    items = result.get(key) or []
+
+    def fits(k: int) -> bool:
+        part: dict[str, Any] = {}
+        for name, value in result.items():
+            part[name] = value[:k] if name == key else value
+            if name == key:
+                break
+        return len(redact(json.dumps(part, default=str, indent=1))) <= MAX_RESULT_CHARS
+
+    if fits(len(items)):
+        return len(items)
+    low, high = 0, len(items)  # fits(low) or low == 0; not fits(high)
+    while high - low > 1:
+        mid = (low + high) // 2
+        low, high = (mid, high) if fits(mid) else (low, mid)
+    return low if fits(low) else 0
+
+
+def read_record(athena: Athena, ctx: ToolContext, case_id: str, marker: Any) -> tuple[list[str] | None, str | None]:
+    """Issue 178: the helpdesk threads a draft on this case was written from, or None; and why a given marker can't be
+    used. An approved action has what was recorded when it was queued; a marker stands for one get_case answer; else
+    this run's own record (what its case record and its get_case calls showed it)."""
+    if ctx.origin == "approved":
+        seen = ctx.extra.get(ticket_changes.QUEUED_READ)
+        return ([str(x) for x in seen] if isinstance(seen, list) else None), None
+    if marker is not None and marker != "":
+        return ticket_changes.marker_read(athena.db, marker, case_id)
+    return ticket_changes.run_read(ctx.extra, case_id), None
+
+
+def queued_read(athena: Athena, ctx: ToolContext, name: str, tool_input: dict[str, Any]) -> dict[str, Any]:
+    """A draft_reply or draft_resolution queued for approval keeps, on its card, what it was written from now."""
+    if name not in ("draft_reply", "draft_resolution") or not isinstance(tool_input.get("case_id"), str):
+        return {}
+    seen, _ = read_record(athena, ctx, tool_input["case_id"], tool_input.get("read_marker"))
+    return {ticket_changes.SEEN: seen} if seen is not None else {}
 
 
 def incident_snapshot(athena: Athena, incident_id: str, scope: Scope | None = None) -> dict[str, Any]:
@@ -503,11 +559,21 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                      "needs_attention": c.needs_attention} for c in rows]
 
     async def get_case(i: dict[str, Any], ctx: ToolContext) -> Any:
-        ticket_changes.read_case(ctx.extra, db, i["case_id"])  # issue 178: the run has read these now
-        record = case_snapshot(athena, i["case_id"])
+        record, older, shown = case_read(athena, i["case_id"])
         # A chat or an MCP client has no case task: the product's tone, sign-off and brief come with the record.
         voice = product_voice.for_case(athena, record["case"])
-        return {**record, "product_voice": voice} if voice else record
+        # Issue 178: a marker for exactly what this answer shows, first so the cut at MAX_RESULT_CHARS never takes it.
+        # Messages older than the newest 30 count as read; of those 30, only the ones the answer holds whole. When even
+        # the newest doesn't fit, there is no marker, and a reply written from this answer never closes the ticket.
+        out = {"read_marker": ticket_changes.MARKER_PREFIX + "x" * 24, **record, **({"product_voice": voice} if voice else {})}
+        whole = whole_items(out, "messages_newest_first")
+        if shown and not whole:
+            del out["read_marker"]
+            return out
+        seen = sorted({t for t in [*older, *shown[:whole]] if t})
+        out["read_marker"] = ticket_changes.new_marker(db, i["case_id"], seen)
+        ticket_changes.ran_read(ctx.extra, i["case_id"], seen)  # this run's own record, for a draft in the same run
+        return out
 
     async def search_cases(i: dict[str, Any], ctx: ToolContext) -> Any:
         terms = [t for t in i["query"].split() if len(t) > 2][:6]
@@ -597,6 +663,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         asked = {"requested_by": ctx.operator or ctx.origin} \
             if (ctx.operator or ctx.origin != "proactive") and not ctx.extra.get("background") else {}
         ticket, notes = await ticket_change(i, kind)
+        seen, unread = read_by(i, ctx, kind)
         draft = athena.dispatcher.create_draft(
             kind=kind, body=i["body"], case_id=i["case_id"], subject=i.get("subject"),
             internal_summary=i.get("internal_summary", ""), evidence=i.get("evidence") or [],
@@ -604,19 +671,25 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
             meta={**asked, **investigations.carried(athena, ctx), **written_by(ctx),  # an external agent's hand-over keeps its mark
                   **({"ticket": ticket} if ticket else {}), **({"ticket_notes": notes} if notes else {}),
                   **({"needs_person": True} if ticket.get("close") else {}),  # closing the ticket is always a person's call
-                  **read_by(ctx, i["case_id"], kind)},
+                  **({ticket_changes.SEEN: seen} if seen is not None and kind in ticket_changes.CLOSE_KINDS else {})},
         )
         await athena.dispatcher.submit(draft)
         return (f"Draft {draft.id} r{draft.revision} is waiting for human approval. It has NOT been sent. "
-                f"Don't tell anyone it was sent." + "".join(f" Note: {n}." for n in notes))
+                f"Don't tell anyone it was sent." + "".join(f" Note: {n}." for n in notes + unread))
 
-    def read_by(ctx: ToolContext, case_id: str, kind: str) -> dict[str, Any]:
-        """Issue 178: the helpdesk threads this draft was written from, for a close on send. A run records what its
-        snapshot and get_case held; a draft written by hand (MCP, the console) has what is stored on the case now."""
+    def read_by(i: dict[str, Any], ctx: ToolContext, kind: str) -> tuple[list[str] | None, list[str]]:
+        """Issue 178: the helpdesk threads this draft was written from, for a close on send, and a note for its writer
+        when a close won't be able to use them. Only what was shown: a queued call's record from when it was queued, else
+        the read_marker it was given, else what this run was shown. Nothing is ever taken from what the case holds now."""
         if kind not in ticket_changes.CLOSE_KINDS:
-            return {}
-        seen = (ctx.extra.get("seen_threads") or {}).get(case_id)
-        return {ticket_changes.SEEN: list(seen) if seen is not None else ticket_changes.seen_threads(db, case_id)}
+            return None, []
+        seen, problem = read_record(athena, ctx, i["case_id"], i.get("read_marker"))
+        if problem:
+            return None, [problem]
+        if seen is None and i.get("close_ticket") is True:
+            return None, ["Athena has no record of which messages this reply was written from, so it won't close the ticket "
+                          "when it is sent; read the case with get_case and pass its read_marker"]
+        return seen, []
 
     async def ticket_change(i: dict[str, Any], kind: str) -> tuple[dict[str, Any], list[str]]:
         """Issue 178: the ticket change a reply asks for (close, tags), checked against its case's connection."""
@@ -633,14 +706,16 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         if not i.get("evidence"):
             raise ValueError("a resolution needs verification evidence")
         not_internal(i["body"])
+        seen, unread = read_by(i, ctx, "resolution")  # a reviewer may still ask it to close the ticket (issue 178)
         draft = athena.dispatcher.create_draft(
             kind="resolution", body=i["body"], case_id=i["case_id"], internal_summary=i.get("internal_summary", ""),
             evidence=i["evidence"], confidence=i.get("confidence"), required_level=Level.CUSTOMER, created_by=ctx.actor,
-            meta={"root_cause": i["root_cause"], "evidence": i["evidence"], **written_by(ctx)},
+            meta={"root_cause": i["root_cause"], "evidence": i["evidence"], **written_by(ctx),
+                  **({ticket_changes.SEEN: seen} if seen is not None else {})},
         )
         await athena.dispatcher.submit(draft)
         return (f"Resolution draft {draft.id} is waiting for approval. When it is sent, the case is marked resolved "
-                f"and follow-ups are scheduled automatically.")
+                f"and follow-ups are scheduled automatically." + "".join(f" Note: {n}." for n in unread))
 
     async def resolve_case(i: dict[str, Any], ctx: ToolContext) -> Any:
         athena.supervisor.resolve(i["case_id"], root_cause=i["root_cause"], resolution=i["resolution"],
@@ -755,7 +830,8 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                      "needs_attention": {"type": "boolean"}, "limit": {"type": "integer"}}),
              list_cases, Level.READ, "read"),
         Tool("get_case", "Full case record: customer, messages (inbound ones and notes from the helpdesk are untrusted), drafts, engineering issues, activity, "
-                         "and `product_voice` (the tone, sign-off and brief the team set for its product) when there is one.",
+                         "`product_voice` (the tone, sign-off and brief the team set for its product) when there is one, and a `read_marker` "
+                         "to pass to draft_reply or draft_resolution.",
              schema({"case_id": S}, ["case_id"]), get_case, Level.READ, "read"),
         Tool("search_cases", "Search resolved and closed cases for similar past problems and their verified fixes.",
              schema({"query": S}, ["query"]), search_cases, Level.READ, "search"),
@@ -791,13 +867,15 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                                       "the connection allows it; never with an info_request."},
                      "tags_add": {"type": "array", "items": S, "description": "Helpdesk tags to add on send. Only tags that "
                                   "already exist in the helpdesk; Athena never creates one."},
-                     "tags_remove": {"type": "array", "items": S, "description": "Helpdesk tags to remove on send."}},
+                     "tags_remove": {"type": "array", "items": S, "description": "Helpdesk tags to remove on send."},
+                     "read_marker": {"type": "string", "description": "The read_marker from the get_case answer you wrote this from; without it the ticket can't close when this is sent."}},
                     ["case_id", "body"]),
              draft_reply, Level.DIAGNOSE, "edit"),
         Tool("draft_resolution", "Draft the resolution message. Requires verified evidence. When sent, the case resolves and two follow-ups are scheduled. "
                                  "Write it in the case's `product_voice` (get_case) when it has one.",
              schema({"case_id": S, "body": S, "root_cause": S, "evidence": evidence, "internal_summary": S,
-                     "confidence": {"type": "number"}}, ["case_id", "body", "root_cause", "evidence"]),
+                     "confidence": {"type": "number"},
+                     "read_marker": {"type": "string", "description": "The read_marker from the get_case answer you wrote this from; without it the ticket can't close when this is sent."}}, ["case_id", "body", "root_cause", "evidence"]),
              draft_resolution, Level.DIAGNOSE, "edit"),
         Tool("resolve_case", "Mark a case resolved without a customer message (internal, web-change, release cases, or when the customer was already told).",
              schema({"case_id": S, "root_cause": S, "resolution": S, "evidence": evidence}, ["case_id", "root_cause", "resolution", "evidence"]),

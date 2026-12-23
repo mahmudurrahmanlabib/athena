@@ -54,6 +54,15 @@ class TagsUnknown(ValueError):
     """FreeScout's answer about a conversation didn't say which tags it has (issue 178)."""
 
 
+def tag_names(tags: Any) -> list[str]:
+    """The names in a tag list FreeScout gave. Raises TagsUnknown unless it is a list of objects that each have a name:
+    one entry Athena can't read would be left out of the list it writes back, and that removes it from the ticket."""
+    if not isinstance(tags, list) or not all(isinstance(t, dict) and isinstance(t.get("name"), str) and t["name"].strip()
+                                             for t in tags):
+        raise TagsUnknown(TAGS_UNKNOWN)
+    return [t["name"] for t in tags]
+
+
 def may_have_landed(e: BaseException) -> bool:
     """A write that failed this way may still have been applied: only an error that proves the request never left, or
     a 4xx (refused; a 3xx isn't followed), says it wasn't. Everything else, AMBIGUOUS and any 5xx included, may have."""
@@ -944,9 +953,10 @@ class FreeScout(Connector):
 
     async def conversation_tags(self, thread_ref: str, *, timeout: float = 10) -> list[str]:
         """The conversation's tags now. Only a list FreeScout gives is trusted, an empty one included. An answer without
-        `_embedded.tags` asks GET /api/tags?conversationId=<id>, and only a count of exactly 0 there means "no tags".
-        Anything else raises (TagsUnknown when FreeScout didn't say): the PUT replaces the whole list, so a list built on
-        a guess would remove tags already on the ticket."""
+        `_embedded.tags` asks GET /api/tags?conversationId=<id>, and only a count of exactly 0 there, with no tag listed,
+        means "no tags". Every tag has to be an object with a name: one that isn't makes the whole list unknown, as does
+        anything else FreeScout didn't say plainly (TagsUnknown). The PUT replaces the whole list, so a list built on a
+        guess, or with an entry left out, would remove tags already on the ticket."""
         r = await self.http.get(f"{self.base}/api/conversations/{quote(str(thread_ref), safe='')}", params={"embed": "tags"},
                                 headers=self.headers, timeout=timeout, follow_redirects=False)
         r.raise_for_status()
@@ -955,20 +965,22 @@ class FreeScout(Connector):
             raise ValueError("FreeScout's answer wasn't the conversation")
         embedded = data.get("_embedded")
         if isinstance(embedded, dict) and "tags" in embedded:
-            if not isinstance(embedded["tags"], list):
-                raise TagsUnknown(TAGS_UNKNOWN)
-            return [str(t["name"]) for t in embedded["tags"] if isinstance(t, dict) and t.get("name")]
+            return tag_names(embedded["tags"])
         try:
             r = await self.http.get(f"{self.base}/api/tags", params={"conversationId": str(thread_ref), "pageSize": PAGE_SIZE},
                                     headers=self.headers, timeout=timeout, follow_redirects=False)
             r.raise_for_status()
-            page = (r.json() or {}).get("page")
+            listed = r.json()
+            page = listed.get("page") if isinstance(listed, dict) else None
         except Exception as e:  # noqa: BLE001 - no answer is no answer
             raise TagsUnknown(TAGS_UNKNOWN) from e
         total = page.get("totalElements") if isinstance(page, dict) else None
-        if total is not None and not isinstance(total, bool) and str(total).strip() == "0":
-            return []
-        raise TagsUnknown(TAGS_UNKNOWN)
+        if total is None or isinstance(total, bool) or str(total).strip() != "0":
+            raise TagsUnknown(TAGS_UNKNOWN)
+        embedded = listed.get("_embedded")
+        if embedded is not None and (not isinstance(embedded, dict) or tag_names(embedded.get("tags") or [])):
+            raise TagsUnknown(TAGS_UNKNOWN)  # a count of 0 next to tags it lists: FreeScout contradicted itself
+        return []
 
     async def put_tags(self, thread_ref: str, names: list[str]) -> None:
         """Set the conversation's whole tag list."""
@@ -1036,7 +1048,8 @@ class FreeScout(Connector):
             now_on = {t.lower() for t in await self.conversation_tags(str(d.thread_ref), timeout=10)}
         except Exception as again:  # noqa: BLE001
             d.meta["ticket_tags_unsure"] = True
-            d.meta["ticket_tags_error"] = forget_known(f"{said}, and the ticket's tags couldn't be read again ({failure(again)})")
+            why = str(again) if isinstance(again, TagsUnknown) else failure(again)
+            d.meta["ticket_tags_error"] = forget_known(f"{said}, and the ticket's tags couldn't be read again ({why})")
             return
         had = {t.lower() for t in before}
         got_added = [t for t in added if t.lower() in now_on and t.lower() not in had]

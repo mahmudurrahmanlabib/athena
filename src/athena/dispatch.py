@@ -160,12 +160,6 @@ class Dispatcher:
         created_by: str = "athena",
         thread_key: str | None = None,
     ) -> Draft:
-        if case_id and kind in ticket_changes.CLOSE_KINDS and ticket_changes.SEEN not in (meta or {}) \
-                and not (meta or {}).get("edited_from"):
-            # Issue 178: a draft that may close its ticket once a reviewer asks for it knows which helpdesk threads it was
-            # written from. A run's draft brings its own record (tools.draft_reply); this is what is stored now. An edit
-            # keeps its first revision's record, or has none, and then never closes.
-            meta = {**(meta or {}), ticket_changes.SEEN: ticket_changes.seen_threads(self.db, case_id)}
         with self.db.session() as s:
             case = s.get(Case, case_id) if case_id else None
             if case_id and case is None:
