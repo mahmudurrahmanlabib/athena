@@ -16,7 +16,7 @@
   {% if gone %}<p class="note"><span class="chip warn">{{ 'Dismissed' if gone.dismissed else 'Withdrawn' }}</span> by {{ gone.by }}{% if gone.at %} · {{ gone.at }}{% endif %}{% if gone.via %} · via {{ gone.via }}{% endif %}: {{ gone.reason }}. Nothing was sent.</p>{% endif %}
   {% if handed %}<p class="note"><b>Handed over by {{ handed.submitted_by_name or handed.submitted_by }}'s agent</b>{% if handed.client %} ({{ handed.client }}){% endif %}. Athena did not check it. Nothing is sent until a person approves.</p>{% endif %}
   {% set listed = d.meta|listed_line %}
-  {% if listed %}<p class="fx-note-warn"><b>{{ listed }}</b>{% set ll = (d.meta.internal_list or [])|map(attribute='labels')|sum(start=[]) %}{% if ll %} <span class="note">· {{ ll|join(', ') }}</span>{% endif %}. Check that it names only what the customer sees on their own screen.</p>{% endif %}
+  {% if listed %}<p class="fx-note-warn"><b>{{ listed }}</b>. {{ d.meta|listed_hint }}</p>{% endif %}
   {% if d.internal_summary %}<p class="note"><b>For the reviewer:</b> {{ d.internal_summary }}</p>{% endif %}
   {% if handed and handed.unconfirmed %}<p class="note"><b>Could not confirm:</b></p><ul class="note">{% for x in handed.unconfirmed %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
   {% if handed and handed.suggested_tags %}<p class="note"><b>Suggested tags:</b> {% for x in handed.suggested_tags %}<span class="chip">{{ x }}</span> {% endfor %}</p>{% endif %}

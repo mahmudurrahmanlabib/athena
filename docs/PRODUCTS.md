@@ -60,15 +60,17 @@ Internal entries (`visibility: internal`) help the team and Athena understand a 
 
 - `search_knowledge` returns them marked internal, with a note.
 - Voice answers (`search_product_knowledge`) leave them out.
-- `draft_reply` and `draft_resolution` refuse a draft that repeats 12 or more consecutive words of an internal entry. A link the entry also has is left out of the draft's count, so a reply that links the same public doc as a ticket note is not refused for the link (issue #88). Any other link in the draft counts as words, so internal text can't hide in an address. In the entry, every link breaks the run: two short phrases around different links don't join into one quote. Athena reads the draft and the entry as written, tags and all. With `internal_quote_lists` on it also reads both as an HTML channel shows them (tags read as spaces, entities such as `&nbsp;`, `&#160;` and `&lt;` decoded) and as a plain-text channel shows them, each time with unicode spaces read as a space and invisible characters (zero-width, soft hyphen, direction marks) taken out, and refuses when any reading repeats the entry. So tags, entities and invisible characters around or inside words hide nothing. These readings only add refusals. With the flag off a draft dressed that way is checked as written, as before the flag: that is unchanged, not a new gap. A reply a person edits is checked again (see below).
+- `draft_reply` and `draft_resolution` refuse a draft that repeats 12 or more consecutive words of an internal entry. A link the entry also has is left out of the draft's count, so a reply that links the same public doc as a ticket note is not refused for the link (issue #88). Any other link in the draft counts as words, so internal text can't hide in an address. In the entry, every link breaks the run: two short phrases around different links don't join into one quote. Athena reads the draft and the entry as written, tags and all. With `internal_quote_lists` on it also reads both as an HTML channel shows them (tags read as spaces, entities such as `&nbsp;`, `&#160;` and `&lt;` decoded) and as a plain-text channel shows them, each time with unicode spaces read as a space and invisible characters (zero-width, soft hyphen, direction marks) taken out, and refuses when any reading repeats the entry. What the readings cover: tags between words, entities (a numeric one with more digits than any character has, such as `&#99999999999;`, is left as written), unicode spaces, and zero-width, soft-hyphen and direction characters around or inside words. What they don't cover yet (Athena's guard on main misses these too): an empty tag or a comment inside a word (`clus<b></b>ter`, `cluster<!--x-->`), a tag with attributes inside a word, a tag split over a line (`<b\n>`), the characters U+FE0F, U+034F, U+3164 and NUL inside a word, and `<b>x</b>` mixed with a placeholder such as `<word>` in one draft. A person still reads every draft these could matter for: they don't change who approves. These readings only add refusals. With the flag off a draft dressed that way is checked as written, as before the flag: that is unchanged, not a new gap. A reply a person edits is checked again (see below).
   Three more things don't count as a quote, each only for the words it covers (the rest of the draft is still checked):
   - words an **earlier reply on the same case** already sent to this customer, when Athena has that reply's text. The
     helpdesk isn't asked (issue #179). This one has no flag: the customer already has those words from the team;
   - with `product_reply_rules` on, wording inside a ``` code block of the **reply rules of the case's product**
     (below). Another product's rules exempt nothing, and rule text outside a code block exempts nothing (issue #177). A
     fence is ``` alone on its line (up to three spaces before it; a word such as `text` may follow the opening one). If
-    any other line of the rules has three backticks in a row, a line starts with `~~~`, the rules hold an HTML comment
-    (`<!--`) or a `<pre>` or `<code>` tag, or a block is left open, Athena can't tell for sure where the blocks are,
+    any other line of the rules has three backticks in a row, the rules hold `~~~` anywhere or anything that opens an
+    HTML block in Markdown (`<!--`, `<?`, `<!DOCTYPE`, `<![CDATA[`, or a block tag such as `<pre>`, `<code>`, `<div>`
+    or `<details>`; a placeholder such as `<preferred date>` is fine), or a block is left open, Athena can't tell for
+    sure where the blocks are,
     and then no wording in those rules is approved until someone fixes them;
   - with `internal_quote_lists` on, a **short list of labels**, such as the field names of a settings form in the order
     the panel shows them (issue #179). Athena takes the whole run of words the draft and the entry share, as far as it
@@ -79,19 +81,26 @@ Internal entries (`visibility: internal`) help the team and Athena understand a 
     and a bullet (`- `, `* `, `+ `, `•`, nested or not), so the cells of a one-row table count too. Sentence
     punctuation, a bare line break or a table row edge ends it. After the last separator one "and" or "or" may join a
     final item; a second one ends the list, so "a, b and c" is a list and "a, b and c and d" runs past it. A list has
-    at most 12 items; a longer one is read as the entry's prose. Every item is at most three words, with no article, pronoun, auxiliary or
+    at most 12 items; a longer one is read as the entry's prose. Every item is at most three words (prose may come
+    before the first item or after the last, but the label words next to the list must be three at most: a longer
+    clause there is prose, never cut down to a label), with no article, pronoun, auxiliary or
     negation ("the worker", "we restarted", "do not"), no digit, and none of password, passwd, pass, pin, token,
     secret, key, login, credential or auth (`upload_max_filesize` is fine). A run that reaches one word past the list
     into the entry's prose is refused. Such a reply **always waits for a person**, whatever the policy (audited as
     `draft.needs_person`, reason `internal_list`), auto-send never sends it, and every approval card shows "Repeats a
     list from an internal note: <entry title> (<every label>)" (the title on one line, at most 80 characters). The
-    approver sees every label the reply repeats, never a shortened list: a reply that would need more than 20 labels,
-    or a label longer than 80 characters, is refused instead. With `helpdesk_drafts` on it isn't saved as a FreeScout
+    approver sees every label the reply repeats: a reply that would need more than 20 labels (the labels every reading
+    finds, counted together), or a label longer than 80 characters, is refused instead. A chat card that can't show
+    the whole line and the whole reply (Slack, Mattermost and Telegram cut long messages) has no Approve button and
+    says to approve in the console, where nothing is cut. With `helpdesk_drafts` on it isn't saved as a FreeScout
     draft, where someone could send it without that line.
-- **A person's edit is checked again** (with `internal_quote_lists` on). The new words get the list line when they
+- **A person's edit is checked again** (with `internal_quote_lists` on), for every kind of draft that goes to a
+  customer, follow-ups and holding replies included. The new words get the list line when they
   pass through a list and lose it when they don't. An edit that repeats an internal note word for word is kept, since
   a person wrote it, but it can't go out without a person either: it waits for approval whatever the policy, and every
-  card shows "Repeats an internal note word for word: <entry title>".
+  card shows "Repeats an internal note word for word: <every entry title it repeats>", with the advice to take that
+  out or approve only if the note may reach the customer (a list line asks instead to check the labels against the
+  customer's own screen).
 - The refusal names the entry and says how the draft repeats it (word for word, as a list that runs on into the note's
   own words, or as a list whose items hold numbers or credential words). It shows the draft's words, never the note's. With both flags off it reads as it did before them.
 
@@ -233,8 +242,8 @@ no quote guard (they stay in the database).
   cases, and into `get_case`'s `product_voice.rules`, as the team's instructions that come before the learned style.
 - **Approved wording.** Text inside ``` code blocks in the rules is wording the team approved for customers. The
   internal-quote guard lets a draft on that product repeat it, even when an internal note says the same. Put ``` alone
-  on the lines before and after each block and nowhere else, and use no `~~~` fences, `<!--` comments or `<pre>` and
-  `<code>` tags. When a block can't be read for certain, the rules still save, but no wording in them is approved: the
+  on the lines before and after each block and nowhere else, and use no `~~~`, `<!--` comments or HTML block tags
+  (`<pre>`, `<code>`, `<div>`, `<details>` and the like). When a block can't be read for certain, the rules still save, but no wording in them is approved: the
   save says so (the page notice, `warning` in the API's answer, a line on the command line), and the product page
   shows a warning until the rules are fixed.
 - **The claim check reads them** (with `draft_verification` on): broken rules are listed apart from the claims, as

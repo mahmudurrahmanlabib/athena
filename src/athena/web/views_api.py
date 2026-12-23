@@ -47,7 +47,7 @@ from ..db import AgentRun, AuditEvent, Case, Customer, DevIssue, Draft, Incident
 from ..identity import Principal, sees_all
 from ..inbox_stats import BY_SLUG, KINDS, LABEL, _row, ago_words, classify, connector_types, inbox_stats, open_cases, sla_words, via_name
 from ..investigations import evidence_text, evidence_view
-from ..knowledge import listed_line
+from ..knowledge import listed_hint, listed_line
 from ..overview import KIND_WORDS, LEVEL_WORDS, whos_on_what
 from ..policy import Policy
 from ..scope import scope_for
@@ -370,6 +370,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
                                          ((checked or {}).get("rules_warning") or "", bool((checked or {}).get("rules_warning")))) if on],
             "verification": checked,
             "internal_list": listed_line(d.meta) or None,  # it repeats a list from an internal note (knowledge.reply_check)
+            "internal_list_hint": listed_hint(d.meta) or None,  # what to check: a list's labels, or a quote's note
             "scheduled": scheduled,
         }
 

@@ -20,7 +20,7 @@ from .db_inbound import has_reply_channel
 from .db_notices import Notice
 from .helpdesk import ATHENA, freescout_user_id, team_answered
 from .identity import ConfigIdentityProvider, IdentityProvider
-from .knowledge import KnowledgeStore, listed_line, reply_check
+from .knowledge import KnowledgeStore, listed_line
 from .policy import Level, Policy
 from .redact import forget_known
 from .scope import Scope, scope_for
@@ -34,6 +34,8 @@ CUSTOMER_KINDS = ("reply", "info_request", "followup", "resolution", "ack", "hol
 # Customer messages that answer what the customer is waiting on (round 10, helpdesk.py): sending one ends the wait, and
 # one is never sent once a teammate has answered in the helpdesk. An acknowledgment or a survey answers nothing.
 ANSWER_KINDS = ("reply", "info_request", "resolution", "community_reply")
+# What a person's edit is checked again for (Dispatcher.edit): every kind whose words reach a customer.
+EDIT_CHECKED_KINDS = tuple(dict.fromkeys((*CUSTOMER_KINDS, "review_invite")))
 # Customer messages that hold the customer without answering them: the wait and its clocks go on (round 10 D11, holding.py).
 HOLDING_KINDS = ("ack", "holding")
 # Customer messages that are meant for a closed case (a review invite goes out when a case closes).
@@ -264,7 +266,7 @@ class Dispatcher:
             if not self.db.kv_get(HELPDESK_LIST_SKIP_NS, draft.id):
                 self.db.kv_set(HELPDESK_LIST_SKIP_NS, draft.id, True)
                 self.db.audit(self.org_id, "athena", "draft.helpdesk_save_skipped", draft.case_id, draft_id=draft.id,
-                              owner=owner, reason="internal_list")
+                              owner=owner, reason="internal_quote" if (draft.meta or {}).get("internal_quote") else "internal_list")
             return None
         user = freescout_user_id(self.db, connector or "", owner)
         if user is None or not str(user).isdigit():
@@ -353,7 +355,7 @@ class Dispatcher:
                 raise DispatchError("draft not found")
         # A claim check (verification.py) is of one revision's words: the edit says it wasn't checked, not the old result.
         meta = {k: v for k, v in (old.meta or {}).items() if k != "verification"}
-        if old.kind in ANSWER_KINDS and self.config.feature("internal_quote_lists"):
+        if old.kind in EDIT_CHECKED_KINDS and self.config.feature("internal_quote_lists"):
             meta = {k: v for k, v in meta.items() if k not in ("internal_list", "internal_quote")}
             meta.update(self._quote_record(body, old.case_id))
         checked = isinstance((old.meta or {}).get("verification"), dict)
@@ -376,10 +378,14 @@ class Dispatcher:
         """What an edited reply's new words repeat from internal knowledge (features.internal_quote_lists), for its meta:
         a list (as reply_check records it), or a note word for word. A person's edit is never refused (edits never
         were), but either record keeps the reply waiting for a person (needs_person) and shows every approver why."""
-        found, meta = reply_check(KnowledgeStore(self.db, self.org_id), self.config, body, case_id)
-        if found is None:
-            return meta
-        return {"internal_quote": {"knowledge_id": found.entry.id, "title": (found.entry.title or "")[:200]}}
+        quotes, listed = KnowledgeStore(self.db, self.org_id).every_quote(
+            body, case_id, reply_rules=self.config.feature("product_reply_rules"))
+        meta: dict[str, Any] = {}
+        if quotes:  # every note it repeats, each once, so the card names them all
+            meta["internal_quote"] = [{"knowledge_id": q.entry.id, "title": (q.entry.title or "")[:200]} for q in quotes]
+        if listed:
+            meta["internal_list"] = [x.meta() for x in listed]
+        return meta
 
     # ----- decisions --------------------------------------------------------------
 

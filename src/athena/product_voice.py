@@ -78,17 +78,24 @@ def rules_of(product: Product | None) -> str:
 # backticks, then for an opener an info string with no backtick ("```text"), for a closer nothing but spaces. Openers
 # and closers take turns. Any other line with three backticks in a row (a fence in a list item, a four-backtick fence,
 # a closer with text after it, ```code``` in a sentence or inside a block) or a block left open makes the whole text
-# ambiguous: then nothing in it is approved until a person fixes it (CODE_BLOCK_PROBLEM). So does a line that starts
-# with ~~~ (another fence some editors draw as a block), an HTML comment (<!--), which can hide a fence from the
-# person reading the rules, and HTML's own blocks (<pre, <code), which can wrap a fence. One or two backticks are
-# ordinary text.
-_HTML_BLOCK = re.compile(r"<!--|</?(?:pre|code)(?=[\s/>]|$)", re.IGNORECASE)  # the tag name ends there: not <preferred date>, <code_name>
+# ambiguous: then nothing in it is approved until a person fixes it (CODE_BLOCK_PROBLEM). So does ~~~ anywhere (another
+# fence, which Markdown also opens inside a list item or a quote: "- ~~~", "> ~~~"), and anything that starts an HTML
+# block in Markdown: a comment (<!--), <![CDATA[, <?, <!DOCTYPE and the block tags (<details>, <div>, <pre>, <code> ...).
+# Markdown shows a fence line inside such a block as part of it, so the person reading the rules would see other
+# blocks than Athena reads. A placeholder such as <preferred date> or <code_name> is not a tag. One or two backticks
+# are ordinary text.
+_BLOCK_TAGS = ("address|article|aside|blockquote|details|dialog|dd|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|"
+               "header|hr|iframe|li|main|nav|noscript|ol|p|pre|script|section|style|summary|table|tbody|td|textarea|tfoot|"
+               "th|thead|title|tr|ul|xmp|code")
+# The tag name ends there: not <preferred date>, <code_name>, <prefix>.
+_HTML_BLOCK = re.compile(rf"<!--|<!\[CDATA\[|<\?|<![A-Za-z]|</?(?:{_BLOCK_TAGS})(?=[\s/>]|$)|~~~", re.IGNORECASE)
 _FENCE_OPEN = re.compile(r" {0,3}```[^`]*")
 _FENCE_CLOSE = re.compile(r" {0,3}```[ \t]*")
 CODE_BLOCK_PROBLEM = ("A code block in these rules isn't written in a way Athena can read, so no wording in them counts as "
                       "approved for customers. Put ``` alone on the lines before and after each block (a word such as "
-                      "text may follow the opening one), use three backticks nowhere else, and leave out ~~~ fences, "
-                      "<!-- comments and <pre> or <code> tags.")
+                      "text may follow the opening one), use three backticks nowhere else, and leave out ~~~, <!-- comments "
+                      "and HTML block tags such as <pre>, <code>, <div> or <details>.")
+CODE_BLOCK_SAVED = "No wording is approved yet: see the note below."  # the page shows CODE_BLOCK_PROBLEM in full
 
 
 def _code_blocks(rules: str | None) -> list[str] | None:
@@ -96,7 +103,7 @@ def _code_blocks(rules: str | None) -> list[str] | None:
     blocks: list[str] = []
     inside: list[str] | None = None
     lines = (rules or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    if _HTML_BLOCK.search(rules or "") or any(line.lstrip().startswith("~~~") for line in lines):
+    if _HTML_BLOCK.search(rules or ""):
         return None
     for line in lines:
         if inside is None and _FENCE_OPEN.fullmatch(line):
@@ -120,6 +127,15 @@ def approved_wording(rules: str | None) -> list[str]:
 def code_block_problem(rules: str | None) -> str:
     """Why no wording in these rules is approved, in words for the person who saved them; "" when the blocks read."""
     return CODE_BLOCK_PROBLEM if _code_blocks(rules) is None else ""
+
+
+def described(text: str, config: Any) -> str:
+    """A tool description that points at `product_voice`, naming the reply rules it carries when product_reply_rules is
+    on; with the flag off, the text as it was."""
+    if not config.feature("product_reply_rules"):
+        return text
+    return (text.replace("the tone, sign-off and brief", "the tone, sign-off, reply rules and brief")
+            .replace("`product_voice` (get_case) when it has one.", "`product_voice` (get_case) when it has one, and follow its reply rules."))
 
 
 def rules_hash(rules: str) -> str:

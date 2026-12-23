@@ -18,7 +18,7 @@ import html
 import re
 import unicodedata
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sqlalchemy import column, false, func, or_, select, table, text
@@ -173,6 +173,22 @@ _ENTRY_SEPARATOR = re.compile(r"[ \t]*[,;|][ \t]*|[ \t]*\r?\n[ \t]*[-*+\u2022][ 
 # - AS_TEXT_SHOWS_IT: tags and entities as written, unicode spaces and format characters as above: what a plain-text
 #   channel shows. It catches words wrapped in brackets next to a zero-width character elsewhere.
 _BARE_TAG = re.compile(r"</?[A-Za-z][A-Za-z0-9]{0,9}[ \t]*/?>")
+# A numeric character reference as html.unescape reads it. One with more digits than any character has (after its
+# leading zeros) is left as written: no browser shows it as a character either, and html.unescape would raise on one of
+# thousands of digits (Python's limit on converting long numbers), failing every reply checked against that note.
+_NUMERIC_REF = re.compile(r"&#(?:([xX])([0-9a-fA-F]+)|([0-9]+))")
+
+
+def _numeric_ref(m: re.Match[str]) -> str:
+    digits = (m.group(2) if m.group(1) else m.group(3)).lstrip("0")
+    if len(digits) > (6 if m.group(1) else 7):  # U+10FFFF is 6 hex or 7 decimal digits: anything longer is no character
+        return "&amp;" + m.group(0)[1:]
+    return f"&#{m.group(1) or ''}{digits or '0'}"
+
+
+def _unescape(text_: str) -> str:
+    """html.unescape that cannot raise: a reference to no character stays as written, as a browser shows it."""
+    return html.unescape(_NUMERIC_REF.sub(_numeric_ref, text_)) if "&#" in text_ else html.unescape(text_)
 # How much work the list check may do, per word of the reply and the entry together. Real lists need about two; a
 # text that repeats itself over and over runs out and is read as a quote, so the check stays linear.
 LIST_WORK = 4
@@ -189,7 +205,7 @@ def _plain(text_: str, how: int = AS_HTML_SHOWS_IT) -> str:
     if how == AS_WRITTEN:
         return text_
     if how == AS_HTML_SHOWS_IT:
-        text_ = html.unescape(_BARE_TAG.sub(" ", text_))
+        text_ = _unescape(_BARE_TAG.sub(" ", text_))
     if text_.isascii():
         return text_
     return "".join("" if (cat := unicodedata.category(c)) == "Cf" else " " if cat == "Zs" else "\n" if cat in ("Zl", "Zp")
@@ -229,9 +245,9 @@ def _item_spans(words: list[str], items: list[tuple[int, int]]) -> list[tuple[in
     for t, (a, b) in enumerate(items):
         if t == 0:
             c = b
-            while c >= a and b - c < LIST_ITEM_WORDS and _usable(words[c]):
+            while c >= a and _usable(words[c]):
                 c -= 1
-            spans.append((c + 1, b, c < b))
+            spans.append((c + 1, b, 0 < b - c <= LIST_ITEM_WORDS))  # a longer run is prose, never cut down to a label
         elif t < len(items) - 1:
             item = words[a:b + 1]
             body = item[1:] if len(item) > 1 and item[0] in _LIST_JOINERS else item
@@ -243,9 +259,9 @@ def _item_spans(words: list[str], items: list[tuple[int, int]]) -> list[tuple[in
                 opener = 1 if words[c] in _LIST_JOINERS else 0
                 joined = joined or bool(opener)
                 c += opener
-                while c <= b and c - start - opener < LIST_ITEM_WORDS and _usable(words[c]):
+                while c <= b and _usable(words[c]):
                     c += 1
-                label = c - start - opener > 0
+                label = 0 < c - start - opener <= LIST_ITEM_WORDS
                 spans.append((start, c - 1, label))
                 if not label or joined or c > b or words[c] not in _LIST_JOINERS:
                     break
@@ -300,6 +316,8 @@ def _list_runs(draft: _Words, entry: _Words, grams: set[str]) -> tuple[str, list
         for d in in_draft:
             for e in in_entry:
                 work -= 1
+                if work < 0:
+                    return "prose", []
                 if (d - e, e) in done:
                     continue
                 a, b = d, e
@@ -384,9 +402,19 @@ class ListedFrom:
     entry_id: str
     title: str
     labels: list[str]
+    # How to refuse the reply instead, when the labels every reading finds in this entry are too many to show a person.
+    refusal: InternalQuote | None = field(default=None, compare=False, repr=False)
 
     def meta(self) -> dict[str, Any]:
         return {"knowledge_id": self.entry_id, "title": self.title[:200], "labels": self.labels}
+
+
+def _merge_listed(listed: dict[str, ListedFrom], more: list[ListedFrom]) -> None:
+    """An entry's labels from every reading, in order and each once: a later reading may find a list the earlier ones
+    didn't (one note holding a plain list and an HTML one), and the person approving must see all of them."""
+    for x in more:
+        had = listed.get(x.entry_id)
+        listed[x.entry_id] = x if had is None else replace(had, labels=[*had.labels, *(y for y in x.labels if y not in had.labels)])
 
 
 def reply_check(store: KnowledgeStore, config: Any, text_: str, case_id: str | None) -> tuple[InternalQuote | None, dict[str, Any]]:
@@ -407,15 +435,34 @@ def listed_line(meta: dict[str, Any] | None) -> str:
     """The line every approval surface shows for a reply that repeats a list from an internal note, or (after a person's
     edit, Dispatcher.edit) an internal note word for word; "" otherwise."""
     quoted = (meta or {}).get("internal_quote")
-    if isinstance(quoted, dict):
-        return f"Repeats an internal note word for word: {_one_line(str(quoted.get('title') or quoted.get('knowledge_id') or ''))}"
+    quoted = [quoted] if isinstance(quoted, dict) else [x for x in quoted if isinstance(x, dict)] if isinstance(quoted, list) else []
     listed = [x for x in (meta or {}).get("internal_list") or [] if isinstance(x, dict)]
-    if not listed:
-        return ""
-    # Every label the reply repeats, in full: _labels lets a list through only when all of them fit (at most
-    # LIST_SHOWN_LABELS, each at most LIST_LABEL_CHARS), so the person approving sees exactly what goes out.
-    titles = "; ".join(_one_line(str(x.get("title") or x.get("knowledge_id") or "")) + _shown_labels(x.get("labels")) for x in listed)
-    return f"Repeats a list from an internal note: {titles}"
+    lines = []
+    if quoted:  # every note a person's edit repeats, up to as many as a list may show
+        names = "; ".join(_title(x) for x in quoted[:LIST_SHOWN_LABELS])
+        more = f"; and {len(quoted) - LIST_SHOWN_LABELS} more" if len(quoted) > LIST_SHOWN_LABELS else ""
+        lines.append(f"Repeats an internal note word for word: {names}{more}")
+    if listed:
+        # Every label the reply repeats, in full: check lets a list through only when all of them fit (at most
+        # LIST_SHOWN_LABELS, each at most LIST_LABEL_CHARS), so the person approving sees exactly what goes out.
+        lines.append("Repeats a list from an internal note: " + "; ".join(_title(x) + _shown_labels(x.get("labels")) for x in listed))
+    return " · ".join(lines)
+
+
+LIST_HINT = "Check that it names only what the customer sees on their own screen."
+QUOTE_HINT = "Take that out, or approve only if the note may reach the customer."
+
+
+def listed_hint(meta: dict[str, Any] | None) -> str:
+    """What the person approving should check, for the line listed_line gives: a list's labels are checked against the
+    customer's own screen; a word-for-word quote is taken out or let go knowingly. "" when there is no line."""
+    meta = meta or {}
+    quoted, listed = meta.get("internal_quote"), meta.get("internal_list")
+    return " ".join(hint for hint, on in ((QUOTE_HINT, quoted), (LIST_HINT, listed)) if on) if listed_line(meta) else ""
+
+
+def _title(x: dict[str, Any]) -> str:
+    return _one_line(str(x.get("title") or x.get("knowledge_id") or ""))
 
 
 def _shown_labels(labels: Any) -> str:
@@ -786,12 +833,34 @@ class KnowledgeStore:
             found, more = self._check_reading(text_, case_id, plain, a_person_reads=a_person_reads, reply_rules=reply_rules)
             if found is not None:
                 return found, []
-            listed.update((x.entry_id, x) for x in more if x.entry_id not in listed)
+            _merge_listed(listed, more)
+        for x in listed.values():
+            if len(x.labels) > LIST_SHOWN_LABELS and x.refusal is not None:  # too many to show a person: a quote after all
+                return x.refusal, []
         return None, list(listed.values())
 
+    def every_quote(self, text_: str, case_id: str | None = None, *, reply_rules: bool = False,
+                    strip_tags: bool = True) -> tuple[list[InternalQuote], list[ListedFrom]]:
+        """Every internal entry a text repeats word for word, and every one it repeats only as lists of labels, read
+        as check reads it with `a_person_reads`. For a person's edit (Dispatcher.edit), which is kept whatever it repeats,
+        so the card names all of them rather than the first."""
+        quotes: dict[str, InternalQuote] = {}
+        listed: dict[str, ListedFrom] = {}
+        for plain in (AS_WRITTEN, AS_HTML_SHOWS_IT, AS_TEXT_SHOWS_IT) if strip_tags else (AS_WRITTEN,):
+            found: list[InternalQuote] = []
+            _, more = self._check_reading(text_, case_id, plain, a_person_reads=True, reply_rules=reply_rules, every=found)
+            for q in found:
+                quotes.setdefault(q.entry.id, q)
+            _merge_listed(listed, more)
+        for x in listed.values():
+            if len(x.labels) > LIST_SHOWN_LABELS and x.refusal is not None:
+                quotes.setdefault(x.entry_id, x.refusal)
+        return list(quotes.values()), [x for x in listed.values() if x.entry_id not in quotes]
+
     def _check_reading(self, text_: str, case_id: str | None, plain: int, *, a_person_reads: bool,
-                       reply_rules: bool) -> tuple[InternalQuote | None, list[ListedFrom]]:
-        """check, for one reading of the texts (`plain`, see AS_WRITTEN)."""
+                       reply_rules: bool, every: list[InternalQuote] | None = None) -> tuple[InternalQuote | None, list[ListedFrom]]:
+        """check, for one reading of the texts (`plain`, see AS_WRITTEN). With `every`, each quoted entry is added to
+        it and the reading goes on to the next entry instead of stopping at the first."""
         pieces = _pieces(text_, plain)
         links = {value for kind, value in pieces if kind == "u"}
         everything = _grams(_draft_words(pieces, set()))  # no shared link: every link read as words
@@ -829,11 +898,15 @@ class KnowledgeStore:
                     kind, runs = _list_runs(draft_words, entry_words, quoted)
                     labels = _labels(entry_words, runs) if not kind else None
                     if labels is not None:
-                        listed.append(ListedFrom(entry.id, entry.title or "", labels))
+                        refusal = InternalQuote(entry=entry, words=_words_of(quoted, _draft_words(pieces, shared)), kind="prose")
+                        listed.append(ListedFrom(entry.id, entry.title or "", labels, refusal))
                         continue
                     kind = kind or "prose"  # too many or too long labels to show a person: read as a quote
                 if quoted:
-                    return InternalQuote(entry=entry, words=_words_of(quoted, _draft_words(pieces, shared)), kind=kind), listed
+                    found = InternalQuote(entry=entry, words=_words_of(quoted, _draft_words(pieces, shared)), kind=kind)
+                    if every is None:
+                        return found, listed
+                    every.append(found)
         return None, listed
 
     def _public_grams(self, s: Any, product_id: str | None, shared: set[str], plain: int = AS_WRITTEN) -> set[str]:

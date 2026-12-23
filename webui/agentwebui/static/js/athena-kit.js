@@ -457,7 +457,7 @@ export function DraftCard({ draft, onChanged, withCase = true, head = true }) {
       <span>${shown.connector ? `Through ${shown.connector}` : 'Goes'}${shown.destination ? ` to ${shown.destination}` : ''}</span></div>`}
     <${HandedOver} from=${shown.investigation} />
     ${shown.internal_list && html`<div class="nt warn ath-inline" role="note"><${Icon} name="unverified" /><div><b>${show(shown.internal_list)}</b>
-      <p>Check that it names only what the customer sees on their own screen.</p></div></div>`}
+      <p>${shown.internal_list_hint || 'Check that it names only what the customer sees on their own screen.'}</p></div></div>`}
     ${shown.internal_summary && html`<div class="ath-summary"><div class="cap">For the reviewer</div><${Text}>${shown.internal_summary}<//></div>`}
     ${mode === 'edit' ? html`<div class="ath-draft-body ath-form" onKeyDown=${escape}>
         ${hasSubject && html`<div class="f"><label for=${`${id}-subj`}>Subject</label>

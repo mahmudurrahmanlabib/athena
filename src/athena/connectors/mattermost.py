@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from .base import WebhookReply, register
-from .chat_bot import Button, ChatBot, ChatMessage, Field, Posted, Row, approval_key
+from .chat_bot import CONSOLE_ONLY, Button, ChatBot, ChatMessage, Field, Posted, Row, approvable_card, approval_key
 
 log = logging.getLogger("athena.mattermost")
 
@@ -89,6 +89,9 @@ class Mattermost(ChatBot):
         text = f"{summary}\n\n{body}"
         if draft.get("console_url"):
             text += f"\n\n[Edit in console]({draft['console_url']})"
+        whole = outcome is not None or approvable_card(draft, (text, 7000))
+        if not whole:  # first, so the cut can't take it
+            text = f"**{CONSOLE_ONLY}**\n\n{text}"
         attachment: dict[str, Any] = {"fallback": self.headline(draft), "text": text[:7000]}
         if outcome:
             attachment["text"] += f"\n\n{outcome}"
@@ -97,7 +100,7 @@ class Mattermost(ChatBot):
             attachment["actions"] = [
                 {"id": "approve", "name": draft.get("approve_label") or "Approve", "style": "primary", "integration": self._integration(APPROVE, value)},
                 {"id": "reject", "name": "Reject", "style": "danger", "integration": self._integration(REJECT, value)},
-            ]
+            ][0 if whole else 1:]
         return [attachment]
 
     def attachments(self, rows: list[Row]) -> list[dict[str, Any]]:

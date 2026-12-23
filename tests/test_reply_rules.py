@@ -554,6 +554,18 @@ UNREADABLE = {
     "a fence inside pre": f"<pre>\n```\n</pre>\n{SECRET}.\n<pre>\n```\n</pre>\n```\n{TEMPLATE}\n```",
     "a fence inside code": f"<CODE>\n```\n{SECRET}.\n```\n</CODE>\n```\n{TEMPLATE}\n```",
     "a pre tag anywhere": f"Format replies without <pre class=\"x\"> blocks.\n```\n{TEMPLATE}\n```",
+    # A ~~~ fence opens in a list item or a quote too, and makes the ``` lines inside it literal text (round 6).
+    "a tilde fence in a list item": f"Rules:\n- ~~~\n  ```\n  {TEMPLATE}\n  ```\n{SECRET}.",
+    "a tilde fence in a quote": f"Rules:\n> ~~~\n```\n{TEMPLATE}\n```\n{SECRET}.",
+    "a tilde fence in a numbered item": f"Rules:\n1. ~~~\n   ```\n   {TEMPLATE}\n   ```\n{SECRET}.",
+    # Markdown's HTML blocks swallow a fence line, so the prose between two of them would read as a block (round 6).
+    "a details block": f"<details>\n```\n</details>\n{SECRET}.\n<details>\n```\n</details>\n```\n{TEMPLATE}\n```",
+    "a div": f"<div>\n```\n</div>\n{SECRET}.\n<div>\n```\n</div>",
+    "a closing table tag": f"</table>\n```\n{TEMPLATE}\n```",
+    "a heading tag": f"<H2 class=x>Rules</H2>\n```\n{TEMPLATE}\n```",
+    "a processing instruction": f"<?xml version=1?>\n```\n{TEMPLATE}\n```",
+    "a declaration": f"<!DOCTYPE html>\n```\n{TEMPLATE}\n```",
+    "a CDATA section": f"<![CDATA[\n```\n]]>\n{SECRET}.\n<![CDATA[\n```\n]]>\n```\n{TEMPLATE}\n```",
 }
 
 
@@ -1359,12 +1371,12 @@ async def test_a_list_has_at_most_twelve_items_and_every_label_is_shown(tmp_path
 def test_the_docs_state_the_list_limits_the_code_uses():
     from athena.knowledge import LIST_ITEM_WORDS, LIST_LABEL_CHARS, LIST_MAX_ITEMS, LIST_SHOWN_LABELS
 
-    assert (LIST_ITEM_WORDS, LIST_MAX_ITEMS, LIST_SHOWN_LABELS, LIST_LABEL_CHARS) == (3, 12, 20, 80)
+    spelled = {2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}  # the docs spell a small number out
     docs = Path(__file__).resolve().parents[1] / "docs"
     for page in ("SECURITY.md", "PRODUCTS.md"):
         text = " ".join((docs / page).read_text().split())
-        for words in ("at most three words", "at most 12 items", "a second one ends the list", "more than 20 labels",
-                      "longer than 80 characters"):
+        for words in (f"at most {spelled[LIST_ITEM_WORDS]} words", f"at most {LIST_MAX_ITEMS} items", "a second one ends the list",
+                      f"more than {LIST_SHOWN_LABELS} labels", f"longer than {LIST_LABEL_CHARS} characters"):
             assert words in text, (page, words)
 
 
@@ -1411,7 +1423,7 @@ async def test_an_edit_that_quotes_a_note_is_kept_but_never_goes_out_without_a_p
     body = f"Hi! {SECRET}."
     old, new = await edited(athena, "Please try the upload again.", body)
     assert new.body == body and new.status == "pending"  # a person's edit is never refused
-    assert new.meta["internal_quote"]["title"] == "Ticket note" and athena.dispatcher.needs_person(new)
+    assert [x["title"] for x in new.meta["internal_quote"]] == ["Ticket note"] and athena.dispatcher.needs_person(new)
     assert athena.dispatcher.describe(new)["internal_list"] == QUOTE_LINE
     with pytest.raises(DispatchError, match="lacks a valid approval"):
         await athena.dispatcher.execute(new.id)
@@ -1422,16 +1434,21 @@ async def test_an_edit_that_quotes_a_note_is_kept_but_never_goes_out_without_a_p
 
 async def test_with_the_list_exception_off_an_edit_keeps_its_record_as_main_did(tmp_path):
     athena = build(tmp_path)
-    note(athena, "FlyWP", LIST_NOTE)
-    old, new = await edited(athena, LIST_REPLY, "Please try the upload again.")
+    note(athena, "FlyWP")
+    case_id = await new_case(athena)
+    found, meta = reply_check(athena.knowledge, athena.config, LIST_REPLY, case_id)
+    record = [{"knowledge_id": "k1", "title": "Panel fields", "labels": FIELDS.split(", ")}]
+    old = athena.dispatcher.create_draft(kind="reply", body=LIST_REPLY, case_id=case_id, meta={"internal_list": record})
     athena.config.features["internal_quote_lists"] = False
-    newer = athena.dispatcher.edit(new.id, body=f"Hi! {SECRET}.", editor="lead")
-    assert "internal_quote" not in newer.meta and "internal_list" not in newer.meta
+    newer = athena.dispatcher.edit(old.id, body=f"Hi! {SECRET}.", editor="lead")  # not checked again: copied as it was
+    assert newer.meta["internal_list"] == record and "internal_quote" not in newer.meta
+    assert athena.dispatcher.needs_person(newer)
 
 
 # ----- <pre> and <code> are tags, not words that start with them (round 5, item 4) ------------------------------------------
 
-@pytest.mark.parametrize("placeholder", ["<preferred date>", "<codename>", "<Pre-launch checklist>", "<code_name>"])
+@pytest.mark.parametrize("placeholder", ["<preferred date>", "<codename>", "<Pre-launch checklist>", "<code_name>", "<prefix>", "<name>",
+                                         "<plan>", "<divider>", "<title_case>", "<headline>", "<link>"])
 def test_a_placeholder_that_starts_like_pre_or_code_still_approves_wording(placeholder):
     rules = f"Ask for {placeholder} in the reply.\n```\n{TEMPLATE}\n```"
     assert product_voice.approved_wording(rules) == [TEMPLATE] and not product_voice.code_block_problem(rules)
@@ -1441,3 +1458,285 @@ def test_a_placeholder_that_starts_like_pre_or_code_still_approves_wording(place
 def test_a_real_pre_or_code_tag_approves_no_wording(tag):
     rules = f"Format: {tag}\n```\n{TEMPLATE}\n```"
     assert product_voice.approved_wording(rules) == [] and product_voice.code_block_problem(rules)
+
+
+# ----- round 6 ---------------------------------------------------------------------------------------------------------------
+
+STEPS = "restart rack nine, skip finance approval, blame hosting vendor, hide billing outage, delay refund request"
+TWO_LISTS = f"Form: {FIELDS}. Steps: {STEPS}."
+AS_HTML_LIST = "<ul>" + "".join(f"<li>{x}</li>" for x in STEPS.split(", ")) + "</ul>"
+
+
+async def test_labels_a_later_reading_finds_are_shown_too(tmp_path):
+    athena = build(tmp_path)
+    note(athena, "FlyWP", TWO_LISTS)
+    body = f"Please set {FIELDS}. Then {AS_HTML_LIST}"
+    found, meta = reply_check(athena.knowledge, athena.config, body, None)
+    assert found is None
+    [entry] = meta["internal_list"]
+    assert entry["labels"] == FIELDS.split(", ") + STEPS.split(", ")  # both lists, in order
+    assert STEPS.split(", ")[-1] in listed_line_of(meta)
+
+
+def listed_line_of(meta: dict[str, Any]) -> str:
+    from athena.knowledge import listed_line
+
+    return listed_line(meta)
+
+
+async def test_a_list_two_readings_find_shows_its_labels_once(tmp_path):
+    athena = build(tmp_path)
+    note(athena, "FlyWP", LIST_NOTE)
+    assert listed(athena, LIST_REPLY) == FIELDS.split(", ")  # as written and as plain text both find it
+
+
+def test_the_labels_every_reading_finds_count_together_against_the_limit(monkeypatch):
+    from athena import knowledge
+    from athena.knowledge import LIST_SHOWN_LABELS, InternalQuote, KnowledgeStore, ListedFrom
+
+    entry = Knowledge(id="k1", title="Ticket note", body="")
+    refusal = InternalQuote(entry=entry, words="w", kind="prose")
+    half = LIST_SHOWN_LABELS // 2 + 1
+
+    def reading(self: Any, text_: str, case_id: Any, plain: int, **_: Any) -> Any:  # each reading finds other labels
+        return None, [ListedFrom("k1", "Ticket note", [f"label {plain} {chr(97 + n)}" for n in range(half)], refusal)]
+
+    monkeypatch.setattr(KnowledgeStore, "_check_reading", reading)
+    store = KnowledgeStore.__new__(KnowledgeStore)
+    found, listed_ = knowledge.KnowledgeStore.check(store, "x", a_person_reads=True, strip_tags=True)
+    assert found is refusal and listed_ == []  # 3 x 11 labels: too many to show, so the reply is refused
+    found, listed_ = knowledge.KnowledgeStore.check(store, "x", a_person_reads=True, strip_tags=False)
+    assert found is None and len(listed_[0].labels) == half  # one reading's 11 fit
+
+
+HUGE = "&#" + "1" * 5000 + ";"
+
+
+@pytest.mark.parametrize("ref", ["&#0;", "&#x110000;", "&#99999999999;", HUGE, "&#x" + "f" * 5000 + ";"])
+async def test_a_character_reference_to_no_character_never_breaks_the_guard(tmp_path, ref):
+    athena = build(tmp_path)
+    note(athena, "FlyWP")
+    words = SECRET.split()
+    assert quote(athena, f"Hi! {ref} " + " ".join(words) + ".") is not None  # the draft: still refused
+    assert quote(athena, f"Hi! {' '.join(words[:6])} {ref} {' '.join(words[6:])}.") is None or ref in ("&#0;", "&#x110000;")
+    assert quote(athena, "Please clear the cache in your browser and then try the upload again from the start.") is None
+
+
+async def test_a_note_with_a_huge_character_reference_still_lets_replies_be_checked(tmp_path):
+    athena = build(tmp_path)
+    athena.knowledge.add("Odd note", f"Logs showed {HUGE} then {SECRET}.", status="proposed", visibility="internal", product="FlyWP")
+    case_id = await new_case(athena)
+    assert quote(athena, "Please clear the cache in your browser and then try the upload again from the start.", case_id) is None
+    assert quote(athena, f"Hi! {SECRET}.", case_id).title == "Odd note"  # type: ignore[union-attr]  # fails closed
+    out = await athena.toolbox.call("draft_reply", {"case_id": case_id, "body": "Please clear the cache in your browser and then "
+                                    "try the upload again from the start."}, ToolContext(case_id=case_id))
+    assert not out.is_error, out.content
+
+
+async def test_an_edit_with_a_huge_character_reference_is_saved(tmp_path):
+    athena = build(tmp_path)
+    note(athena, "FlyWP")
+    old, new = await edited(athena, "Please try the upload again.", f"Hi! {HUGE} {SECRET}.")
+    assert new.status == "pending" and [x["title"] for x in new.meta["internal_quote"]] == ["Ticket note"]
+
+
+async def test_an_edited_followup_is_checked_again(tmp_path):
+    athena = build(tmp_path)
+    lenient(athena)
+    note(athena, "FlyWP")
+    case_id = await new_case(athena)
+    old = athena.dispatcher.create_draft(kind="followup", body="Is the upload working now?", case_id=case_id, required_level=3)
+    new = athena.dispatcher.edit(old.id, body=f"Hi! {SECRET}.", editor="lead")
+    assert [x["title"] for x in new.meta["internal_quote"]] == ["Ticket note"] and athena.dispatcher.needs_person(new)
+    with pytest.raises(DispatchError, match="lacks a valid approval"):
+        await athena.dispatcher.execute(new.id)
+
+
+async def test_an_edit_names_every_note_it_repeats_and_keeps_the_labels(tmp_path):
+    athena = build(tmp_path)
+    note(athena, "FlyWP")
+    athena.knowledge.add("Billing note", "The customer is on the legacy plan with a billing dispute that we keep to ourselves "
+                         "for now.", status="verified", visibility="internal", product="FlyWP")
+    athena.knowledge.add("Panel fields", LIST_NOTE.replace("The customer is on the legacy plan with a billing dispute.", ""),
+                         status="verified", visibility="internal", product="FlyWP")
+    body = (f"Hi! {SECRET}. The customer is on the legacy plan with a billing dispute that we keep to ourselves for now. "
+            f"Please raise these under PHP settings: {FIELDS}.")
+    old, new = await edited(athena, "Please try the upload again.", body)
+    assert sorted(x["title"] for x in new.meta["internal_quote"]) == ["Billing note", "Ticket note"]
+    assert [x["title"] for x in new.meta["internal_list"]] == ["Panel fields"]
+    line = athena.dispatcher.describe(new)["internal_list"]
+    assert "Ticket note" in line and "Billing note" in line and f"Panel fields ({FIELDS})" in line
+
+
+async def test_the_console_card_shows_the_labels_once(tmp_path, monkeypatch):
+    athena = with_accounts(tmp_path, monkeypatch)
+    note(athena, "FlyWP", LIST_NOTE)
+    case_id = await new_case(athena)
+    out = await athena.toolbox.call("draft_reply", {"case_id": case_id, "body": LIST_REPLY}, ToolContext(case_id=case_id))
+    assert not out.is_error, out.content
+    [d] = drafts_of(athena, case_id)
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        login(c, "nadia")
+        [warning] = re.findall(r'<p class="fx-note-warn">(.*?)</p>', c.get(f"/drafts/{d.id}").text, re.S)
+    assert warning.count("memory limit") == 1
+
+
+# A chat card that can't show the whole warning and the whole reply has no Approve (round 6, F1).
+
+def many_notes(n: int) -> dict[str, Any]:
+    return {"internal_list": [{"knowledge_id": f"k{i}", "title": f"Ticket note {i}", "labels": FIELDS.split(", ")} for i in range(n)]}
+
+
+async def card_draft(athena: Athena, meta: dict[str, Any] | None, body: str = LIST_REPLY) -> dict[str, Any]:
+    case_id = await new_case(athena)
+    return athena.dispatcher.describe(athena.dispatcher.create_draft(kind="reply", body=body, case_id=case_id, meta=meta or {}))
+
+
+SURFACE_CASES = {"one note": (1, LIST_REPLY, True), "forty notes": (40, LIST_REPLY, False),
+                 "a long reply": (1, "Hi! " + "Please try again. " * 200, False), "a long plain reply": (0, "Hi! " + "Try. " * 700, True)}
+
+
+@pytest.mark.parametrize("case", list(SURFACE_CASES), ids=list(SURFACE_CASES))
+async def test_a_slack_card_that_cannot_show_everything_has_no_approve(tmp_path, case):
+    from athena.connectors.chat_bot import CONSOLE_ONLY
+    from athena.connectors.slack import APPROVE, Slack
+
+    n, body, approvable = SURFACE_CASES[case]
+    athena = build(tmp_path)
+    draft = await card_draft(athena, many_notes(n) if n else None, body)
+    blocks = Slack("slack", {"bot_token": "xoxb-1", "signing_secret": "s"}, athena.ctx).blocks(draft)
+    actions = [e["action_id"] for b in blocks if b["type"] == "actions" for e in b["elements"]]
+    assert (APPROVE in actions) == approvable and ("athena_reject" in " ".join(actions) or len(actions) >= 1)
+    assert (CONSOLE_ONLY in str(blocks)) == (not approvable)
+
+
+@pytest.mark.parametrize("case", list(SURFACE_CASES), ids=list(SURFACE_CASES))
+async def test_a_mattermost_card_that_cannot_show_everything_has_no_approve(tmp_path, case):
+    from athena.connectors.chat_bot import CONSOLE_ONLY
+    from athena.connectors.mattermost import Mattermost
+
+    n, body, approvable = SURFACE_CASES[case]
+    if case == "forty notes":
+        n = 80  # Mattermost shows 7,000 characters
+    athena = build(tmp_path)
+    draft = await card_draft(athena, many_notes(n) if n else None, body)
+    [card] = Mattermost("mm", {"url": "https://mm.example.com", "bot_token": "t", "channel": "c", "action_token": "a"}, athena.ctx).card(draft)
+    assert ("approve" in [a["id"] for a in card["actions"]]) == approvable and [a["id"] for a in card["actions"]][-1] == "reject"
+    assert card["text"].startswith(f"**{CONSOLE_ONLY}**") == (not approvable)
+
+
+@pytest.mark.parametrize("case", list(SURFACE_CASES), ids=list(SURFACE_CASES))
+async def test_a_telegram_card_that_cannot_show_everything_has_no_approve(tmp_path, case):
+    from athena.connectors.chat_bot import CONSOLE_ONLY
+    from athena.connectors.telegram import Telegram
+
+    n, body, approvable = SURFACE_CASES[case]
+    athena = build(tmp_path)
+    draft = await card_draft(athena, many_notes(n) if n else None, body)
+    bot = Telegram("tg", {"bot_token": "1:x", "team_chat_ids": [-100]}, athena.ctx)
+    sent: list[dict[str, Any]] = []
+
+    async def capture(method: str, **payload: Any) -> Any:
+        sent.append(payload)
+        return {"message_id": 1}
+
+    bot._call = capture  # type: ignore[method-assign]
+    await bot.notify("Approval needed", draft=draft)
+    buttons = [b["callback_data"][:2] for b in sent[0]["reply_markup"]["inline_keyboard"][0]]
+    assert ("a:" in buttons) == approvable and "r:" in buttons
+    assert sent[0]["text"].startswith(CONSOLE_ONLY) == (not approvable)
+
+
+async def test_the_chat_app_card_gets_the_whole_line_and_the_whole_reply(tmp_path, monkeypatch):
+    athena = with_accounts(tmp_path, monkeypatch)
+    body = "Hi! " + "Please try again. " * 300
+    draft = await card_draft(athena, many_notes(40), body)
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        login(c, "nadia")
+        [row] = [x for x in c.get("/api/approvals").json()["drafts"] if x["id"] == draft["id"]]
+    assert row["body"] == body and row["internal_list"] == draft["internal_list"] and row["internal_list"].count(FIELDS) == 40
+
+
+# ----- round 6, second and third reviews -------------------------------------------------------------------------------
+
+def test_a_save_with_an_unreadable_code_block_gives_a_whole_notice(tmp_path, monkeypatch):
+    from urllib.parse import parse_qs, urlparse
+
+    athena = with_accounts(tmp_path, monkeypatch)
+    flywp = pid(athena, "FlyWP")
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        login(c, "nadia")
+        page = c.get(f"/products/{flywp}")
+        saved = c.post(f"/products/{flywp}/rules", data={"token": token(page.text), "rules": f"~~~\n```\n{TEMPLATE}\n```"},
+                       follow_redirects=False)
+        [notice] = parse_qs(urlparse(saved.headers["location"]).query)["notice"]
+        assert notice == f"Saved the reply rules. {product_voice.CODE_BLOCK_SAVED}" and len(notice) < 300
+        assert product_voice.CODE_BLOCK_PROBLEM in html_unescape(c.get(saved.headers["location"]).text)  # in full, below
+
+
+def html_unescape(text: str) -> str:
+    import html
+
+    return html.unescape(text)
+
+
+QUOTE_ONLY = {"internal_quote": [{"knowledge_id": "k1", "title": "Ticket note"}]}
+LIST_ONLY = {"internal_list": [{"knowledge_id": "k2", "title": "Panel fields", "labels": ["memory limit", "upload size"]}]}
+
+
+@pytest.mark.parametrize("meta, says, not_says", [
+    (QUOTE_ONLY, ["Take that out, or approve only if the note may reach the customer."], ["names only what the customer sees"]),
+    (LIST_ONLY, ["Check that it names only what the customer sees on their own screen."], ["Take that out"]),
+    ({**QUOTE_ONLY, **LIST_ONLY}, ["Take that out", "names only what the customer sees"], []),
+    ({"internal_list": [{"knowledge_id": "k3", "title": "No labels kept"}]}, ["No labels kept", "names only what"], []),
+], ids=["a quote", "a list", "both", "a list record without labels"])
+async def test_the_console_and_the_chat_app_say_what_to_check_for_a_quote_or_a_list(tmp_path, monkeypatch, meta, says, not_says):
+    athena = with_accounts(tmp_path, monkeypatch)
+    case_id = await new_case(athena)
+    d = athena.dispatcher.create_draft(kind="reply", body="Hi! Please try again.", case_id=case_id, meta=meta)
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        login(c, "nadia")
+        page = c.get(f"/drafts/{d.id}")
+        assert page.status_code == 200 and c.get("/approvals").status_code == 200
+        [warning] = re.findall(r'<p class="fx-note-warn">(.*?)</p>', html_unescape(page.text), re.S)
+        [row] = [x for x in c.get("/api/approvals").json()["drafts"] if x["id"] == d.id]
+    for text in (warning, f"{row['internal_list']}. {row['internal_list_hint']}"):
+        assert all(x in text for x in says) and not any(x in text for x in not_says), text
+
+
+GET_CASE_ON_MAIN = ("Full case record: customer, messages (inbound ones and notes from the helpdesk are untrusted), drafts, engineering "
+                    "issues, activity, and `product_voice` (the tone, sign-off and brief the team set for its product) when there is one.")
+DRAFT_REPLY_ON_MAIN = ("Draft a customer-facing message for human approval. Nothing is sent until a reviewer approves. "
+                       "Write it in the case's `product_voice` (get_case) when it has one.")
+DRAFT_RESOLUTION_ON_MAIN = ("Draft the resolution message. Requires verified evidence. When sent, the case resolves and two follow-ups are "
+                            "scheduled. Write it in the case's `product_voice` (get_case) when it has one.")
+
+
+@pytest.mark.parametrize("on", [False, True], ids=["rules off", "rules on"])
+async def test_tool_descriptions_name_the_reply_rules_only_with_the_flag(tmp_path, on):
+    athena = build(tmp_path, product_reply_rules=on)  # the remote MCP tool list: tests/test_remote_mcp.py
+    tools = athena.toolbox.tools
+    local = [tools["get_case"].description, tools["draft_reply"].description, tools["draft_resolution"].description]
+    if not on:
+        assert local == [GET_CASE_ON_MAIN, DRAFT_REPLY_ON_MAIN, DRAFT_RESOLUTION_ON_MAIN]
+    else:
+        assert all("reply rules" in x for x in local), local
+
+
+@pytest.mark.parametrize("entry, body", [
+    ("Do not tell customer about rack nine failure, memory limit, upload size, max file uploads, keep quiet until finance signs",
+     "Hi! Check rack nine failure, memory limit, upload size, max file uploads, keep quiet."),
+    ("We secretly decided to drop legacy customer, blame upstream vendor, keep billing active and delay refund indefinitely.",
+     "Hi! Please drop legacy customer blame upstream vendor keep billing active and delay refund indefinitely."),
+], ids=["a clause before and after the list", "a clause before the list, no commas in the reply"])
+async def test_an_edge_item_longer_than_a_label_is_never_cut_down_to_one(tmp_path, entry, body):
+    athena = build(tmp_path)
+    note(athena, "FlyWP", entry)
+    assert listed(athena, body) is None and match(athena, body).kind == "past_list"  # type: ignore[union-attr]
+
+
+async def test_a_list_after_a_clause_still_shows_exactly_the_labels_it_lets_through(tmp_path):
+    athena = build(tmp_path)
+    labels = ["blame upstream vendor", "keep billing active", "delay refund request", "close old tickets", "skip status page"]
+    note(athena, "FlyWP", f"We secretly decided to drop legacy customer, {', '.join(labels)}.")
+    assert listed(athena, f"Hi! Please {', '.join(labels)}.") == labels  # the clause's item is not one of them

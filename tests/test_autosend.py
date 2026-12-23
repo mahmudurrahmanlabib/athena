@@ -748,3 +748,15 @@ async def test_a_reply_checked_against_rules_that_were_cleared_waits_for_a_perso
     save_rules(athena, "")
     held = verdict(athena, d)
     assert held.reason == "reply_rules" and "changed after the claim check" in held.detail
+
+
+async def test_a_hold_names_the_note_a_reply_quotes_not_a_list_it_also_repeats(tmp_path):
+    athena = build(tmp_path)
+    fields = "memory limit, upload size, max file uploads, max execution time, max input time"
+    listed = kb(athena, visibility="internal", body=f"PHP settings form, in panel order: {fields}. The legacy plan dispute stays with us.")
+    secret = "Our upstream host rate limits us at four hundred requests per minute so we throttle the import worker quietly"
+    quoted = kb(athena, visibility="internal", body=secret)
+    d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=f"Hi! Please raise these: {fields}. {secret}.",
+                                       case_id=await new_case(athena))
+    v = verdict(athena, d)
+    assert v.reason == "internal_knowledge" and quoted in v.detail and listed not in v.detail

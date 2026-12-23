@@ -784,7 +784,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
             changed = save_rules(p, text, r.id, via)
         except HTTPException as e:
             return go(back, error=str(e.detail))
-        warning = product_voice.code_block_problem(text) if changed else ""
+        warning = product_voice.CODE_BLOCK_SAVED if changed and product_voice.code_block_problem(text) else ""
         return go(back, notice=f"{done} {warning}".strip() if changed else "The reply rules were already that text.")
 
     @app.post("/products/{product_id}/voice", include_in_schema=False, dependencies=[Depends(rules_enabled)])

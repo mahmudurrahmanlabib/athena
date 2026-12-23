@@ -37,7 +37,7 @@ from mcp.server.auth.provider import (
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from sqlalchemy import select
 
-from . import investigations, permissions
+from . import investigations, permissions, product_voice
 from .db import Case, new_id, now
 from .db_mcp import OAuthClient, OAuthCode, OAuthRequest
 from .db_mcp import OAuthToken as TokenRow
@@ -457,7 +457,7 @@ def build_server(athena: Athena) -> Any:
     async def list_tools(ctx: Any, _params: Any) -> types.ListToolsResult:
         p, _ = who(ctx)
         names = tools_for(p, athena) if p else []
-        described = {**DESCRIPTIONS, **investigations.DESCRIPTIONS}
+        described = {n: product_voice.described(text, athena.config) for n, text in {**DESCRIPTIONS, **investigations.DESCRIPTIONS}.items()}
         return types.ListToolsResult(tools=[types.Tool(name=n, description=described[n], input_schema=tool_schema(athena, n))
                                             for n in names])
 

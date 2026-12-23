@@ -82,6 +82,20 @@ def approval_key(draft: dict[str, Any]) -> str:
     return f"{draft['id']}:{draft['revision']}:{str(draft.get('content_hash') or '')[:16]}"
 
 
+CONSOLE_ONLY = ("Approve in the console: this reply repeats internal knowledge, and this card can't show the whole "
+                "warning and the whole reply.")
+
+
+def approvable_card(draft: dict[str, Any], *shown: tuple[str, int]) -> bool:
+    """Whether a chat card may carry Approve. A reply that repeats internal knowledge (knowledge.listed_line, the draft's
+    "internal_list" line) is approved only by someone who saw the whole line and the whole reply, so its card has no
+    Approve when the reply is shortened (MAX_BODY) or any (text, limit) the surface cuts its message at doesn't fit.
+    Every chat surface asks this one question (Slack, Mattermost, Telegram, Discord)."""
+    if not draft.get("internal_list"):
+        return True
+    return len(draft.get("body") or "") <= MAX_BODY and all(len(text) <= limit for text, limit in shown)
+
+
 def button_value(value: str) -> tuple[str, str, str]:
     """(draft id, revision, hash) from approval_key. A card posted before buttons carried the hash can still reject, but
     its Approve is refused as stale."""

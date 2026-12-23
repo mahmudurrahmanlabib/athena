@@ -57,7 +57,7 @@ class Telegram(Connector):
                      kind: str | None = None) -> None:
         """Every team chat (or the routed one) hears it. A chat that refuses it doesn't stop the others; only when every
         chat refused it does this raise, so the dispatcher keeps the notice and tries again later."""
-        from .chat_bot import CLOSE_KINDS, private
+        from .chat_bot import CLOSE_KINDS, CONSOLE_ONLY, approvable_card, private
 
         # Like Slack and Mattermost: the team chat sees the case, not the customer's email address or phone number.
         if draft is None and case and case.get("judgments"):  # features.jev_supervisor
@@ -86,6 +86,9 @@ class Telegram(Connector):
                 {"text": f"✅ {draft.get('approve_label') or 'Approve'}", "callback_data": f"a:{key}"},
                 {"text": "✖️ Reject", "callback_data": f"r:{key}"},
             ]]}
+            if not approvable_card(draft, (text, 4000), (raw, 2499)):  # this card shortens a reply of 2,500 or more
+                markup["inline_keyboard"][0] = markup["inline_keyboard"][0][1:]
+                text = f"{CONSOLE_ONLY}\n\n{text}"  # first, so the cut at 4,000 can't take it
             if web_address(draft["console_url"]):  # as on Slack's card: editing happens in the console
                 markup["inline_keyboard"].append([{"text": "✏️ Edit in console", "url": draft["console_url"]}])
         elif case and (link := case.get("link")) and str(link.get("url") or "").startswith("http"):  # round 10

@@ -298,10 +298,10 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
     rules_on, lists = config.feature("product_reply_rules"), config.feature("internal_quote_lists")
     quoted = store.internal_quote(draft.body, case.id, reply_rules=rules_on, strip_tags=lists)
     if quoted is not None:
-        if lists and store.internal_quote(draft.body, case.id, a_person_reads=True, reply_rules=rules_on,
-                                          strip_tags=True) is None:
+        prose = store.internal_quote(draft.body, case.id, a_person_reads=True, reply_rules=rules_on, strip_tags=True) if lists else quoted
+        if prose is None:
             return held("internal_list", f"It repeats a list from {quoted.id}.")
-        return held("internal_knowledge", f"It repeats {quoted.id}.")
+        return held("internal_knowledge", f"It repeats {prose.id}.")  # the note it quotes, not a list it also repeats
     if (draft.meta or {}).get("internal_list"):
         return held("internal_list", "It repeats a list from an internal note.")
     if mode == "routine":

@@ -475,3 +475,18 @@ def test_without_the_flag_there_is_no_connected_apps_page(tmp_path, monkeypatch)
         sign_in(c, "kim")
         assert c.get("/account/connections").status_code == 404
         assert c.post("/register", json={"redirect_uris": [ANTIGRAVITY], "client_name": "Google Antigravity"}).status_code in (404, 405)
+
+
+@pytest.mark.parametrize("on", [False, True], ids=["rules off", "rules on"])
+def test_the_tool_list_names_the_reply_rules_only_with_the_flag(world, on):
+    from athena.remote_mcp import DESCRIPTIONS
+
+    athena, c, _ = world
+    athena.config.features["product_reply_rules"] = on
+    mcp = Mcp(c, connect(c, "kim")["access_token"])
+    described = {t["name"]: t["description"] for t in mcp.rpc("tools/list").json()["result"]["tools"]}
+    for name in ("get_case", "draft_reply"):
+        if on:
+            assert "reply rules" in described[name], described[name]
+        else:  # as before the flag existed
+            assert described[name] == DESCRIPTIONS[name] and "rules" not in described[name]
