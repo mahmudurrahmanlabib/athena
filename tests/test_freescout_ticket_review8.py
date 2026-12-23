@@ -302,6 +302,43 @@ async def test_a_ticket_line_masking_leaves_alone_keeps_approve_on_every_chat_ca
     assert any(b.get("callback_data", "").startswith("a:") for row in calls[0]["reply_markup"]["inline_keyboard"] for b in row)
 
 
+async def test_a_masked_note_on_a_draft_that_changes_nothing_on_the_ticket_keeps_approve(athena):
+    """Round 9: the console-only rule is for a ticket change. A draft that only carries a note about a change left out
+    (here a tag search whose tag name looks like an email address) changes nothing on the ticket, so every chat card
+    keeps Approve, as on main, and still shows the note masked."""
+    from athena.connectors.chat_bot import TICKET_TOO_LONG
+    from athena.connectors.discord import Discord
+    from athena.connectors.mattermost import Mattermost
+    from athena.connectors.slack import Slack
+    from test_telegram import bot_for
+
+    from conftest import message_event
+
+    case_id = (await athena.ingest(message_event())).case_id
+    note = "FreeScout's tag search for 'vip-sam@example.com' had more results than Athena reads, so the tag was left out"
+    d = athena.dispatcher.create_draft(kind="reply", body="Fixed in 2.4.1.", case_id=case_id, meta={"ticket_notes": [note]})
+    card = athena.dispatcher.describe(d)
+    assert card["ticket_line"].startswith("FreeScout's tag search") and ticket_changes.change_line({"ticket": card.get("ticket")}) is None
+    slack = Slack("slack", {"bot_token": "xoxb-test", "signing_secret": "s" * 32, "channel": "#support"}, athena.ctx)
+    blocks = slack.blocks(card)
+    assert "sam@example.com" not in json.dumps(blocks)
+    assert TICKET_TOO_LONG not in json.dumps(blocks)
+    assert any(e.get("action_id") == "athena_approve" for b in blocks if b.get("type") == "actions" for e in b["elements"])
+    mm = Mattermost("mattermost", {"url": "https://mm.example.com", "bot_token": "mm-bot-token", "channel": "chsupport",
+                                    "action_token": "mm-action-token"}, athena.ctx)
+    [attachment] = mm.card(card)
+    assert "sam@example.com" not in json.dumps(attachment) and TICKET_TOO_LONG not in json.dumps(attachment)
+    assert any(a["id"] == "approve" for a in attachment["actions"])
+    message = Discord("discord", {"bot_token": "fake-bot-token.for-tests", "channel": "1"}, athena.ctx)._message("Approval needed", card, None)
+    assert "sam@example.com" not in json.dumps(message) and TICKET_TOO_LONG not in json.dumps(message)
+    assert any(b.get("custom_id", "").startswith("athena_approve") or b.get("label") == (card.get("approve_label") or "Approve")
+               for bar in message["components"] for b in bar["components"])
+    bot, calls = bot_for(athena, [-100])
+    await bot.notify("Approval needed", draft=card)
+    assert "sam@example.com" not in calls[0]["text"] and TICKET_TOO_LONG not in calls[0]["text"]
+    assert any(b.get("callback_data", "").startswith("a:") for row in calls[0]["reply_markup"]["inline_keyboard"] for b in row)
+
+
 # ----- M7: a message cut to fit isn't counted as read -----------------------------------------------------------------
 
 

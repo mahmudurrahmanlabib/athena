@@ -39,7 +39,7 @@ from typing import Any, ClassVar
 
 from sqlalchemy import delete
 
-from .. import chat_intent, evidence, ledger
+from .. import chat_intent, evidence, ledger, ticket_changes
 from ..db import KV, Case, new_id, now
 from ..products import ProductStore
 from ..redact import redact
@@ -103,6 +103,12 @@ def private(text: str) -> str:
 def masks(text: str) -> bool:
     """Whether a card would show this text changed by `private`, so not as it is."""
     return private(text) != text
+
+
+def changes_ticket(draft: dict[str, Any]) -> bool:
+    """Whether approving this card's draft changes the ticket (a close, tags). A draft that only carries notes, such as
+    why a change was left out, changes nothing, so its card keeps Approve as before issue 178."""
+    return ticket_changes.change_line({ticket_changes.KEY: draft.get("ticket")}) is not None
 
 
 @dataclass
@@ -432,9 +438,10 @@ class ChatBot(Connector):
     def ticket_fits(self, shown: str, draft: dict[str, Any]) -> bool:
         """Issue 178: whether the card's text, as the chat will show it (`shown`, after its cut), holds the whole ticket
         line as it is. Approve does what that line says, so a card that cuts it, or masks part of it (a tag that looks
-        like an email address), doesn't offer Approve: a person approves that change in the console."""
+        like an email address), doesn't offer Approve: a person approves that change in the console. The notes ride
+        along on the line, as they qualify the change; a draft with notes and no change keeps Approve."""
         said = draft.get("ticket_line")
-        if not said:
+        if not said or not changes_ticket(draft):
             return True
         return not masks(str(said)) and self.markup(f"Ticket: {self.escape(str(said))}") in shown
 

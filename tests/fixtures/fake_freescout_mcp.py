@@ -6,6 +6,7 @@ FREESCOUT_REPLY_ENABLED on the real one, and set_status a newer version."""
 import json
 import os
 
+import anyio
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent
 
@@ -33,7 +34,11 @@ CONVERSATIONS = {
 }
 CALLS: dict[str, int] = {}
 PAGES: list[list] = []
-STATE = {"reply": "ok", "note": "ok", "broken": [], "tags": "search", "tag_write": "ok"}
+STATE = {"reply": "ok", "note": "ok", "broken": [], "tags": "search", "tag_write": "ok",
+         # Seconds a call waits on the server before it answers, so a client can cut it off for real: "close_read:<id>"
+         # is get_conversation of every thread (max_threads 500, the read right before a close), "send_reply:<id>" a send.
+         "slow": {}}
+STARTED: list[str] = []  # each slow call, as it starts
 # The helpdesk's tags (FreeScout's Tags module). add_tag creates a name that isn't here, as FreeScout does: CREATED says so.
 TAGS = ["billing", "billing-refund", "athena-done", "vip", "Urgent"]
 CREATED: list[str] = []
@@ -42,6 +47,12 @@ SENT: list[dict] = []  # each send_reply's arguments, without the body
 
 def _counted(name: str) -> None:
     CALLS[name] = CALLS.get(name, 0) + 1
+
+
+async def _slow(key: str) -> None:
+    if seconds := STATE["slow"].get(key):
+        STARTED.append(key)
+        await anyio.sleep(seconds)
 
 
 def _next_thread_id() -> int:
@@ -90,8 +101,10 @@ def list_conversations(mailbox_id: int, folder: str = "unassigned", page: int = 
 
 
 @server.tool(structured_output=False)
-def get_conversation(id: int, max_threads: int = 50, max_body_chars: int = 20000) -> CallToolResult | str:
+async def get_conversation(id: int, max_threads: int = 50, max_body_chars: int = 20000) -> CallToolResult | str:
     _counted("get_conversation")
+    if max_threads == 500:
+        await _slow(f"close_read:{id}")
     if not 200 <= max_body_chars <= 100_000:  # the real server's limits (src/tools/get-conversation.ts)
         return failed("MCP error -32602: Input validation error: max_body_chars must be from 200 to 100000")
     if id in STATE["broken"]:
@@ -121,8 +134,9 @@ def save_draft(conversation_id: int, body: str) -> str:
 
 
 @_offered("send_reply")
-def send_reply(conversation_id: int, body: str, status: str = "") -> CallToolResult | str:
+async def send_reply(conversation_id: int, body: str, status: str = "") -> CallToolResult | str:
     _counted("send_reply")
+    await _slow(f"send_reply:{conversation_id}")
     SENT.append({"conversation_id": conversation_id, **({"status": status} if status else {})})
     mode = STATE["reply"]
     if mode == "refused":
@@ -267,6 +281,12 @@ def behave(settings: str) -> str:
 @server.tool()
 def call_counts() -> str:
     return json.dumps(CALLS)
+
+
+@server.tool()
+def slow_started() -> str:
+    """The slow calls that started (STATE["slow"]), in order."""
+    return json.dumps({"started": STARTED})
 
 
 @server.tool()

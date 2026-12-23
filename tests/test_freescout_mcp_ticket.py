@@ -322,34 +322,36 @@ async def test_a_fresh_session_without_send_reply_refuses_the_send_instead_of_le
 
 
 async def test_a_close_read_that_times_out_doesnt_break_another_tickets_send(open_world, monkeypatch):
+    """The fake server really is slow: ticket 7's read is cut off at CLOSE_READ_SECONDS while ticket 8's send_reply is
+    still running on the same session. Both replies go out once, the session stays, and a later call gets its own answer."""
     monkeypatch.setattr(fs_mod, "CLOSE_READ_SECONDS", 0.5, raising=False)
     w = await ticket_world(open_world)
     seven = closing(w)
     other = w.athena.dispatcher.create_draft(kind="reply", body="Your invoice is attached.", case_id=hold_case(w.athena, "helpdesk", "8"))
-    real = fs_mod.McpConnection.call
-    reading = asyncio.Event()
-
-    async def call(self, name: str, arguments: dict[str, Any]) -> Any:
-        if name == "get_conversation" and close_read(arguments):
-            reading.set()
-            await asyncio.sleep(3600)  # no answer: the read is cut off at CLOSE_READ_SECONDS
-        if name == "send_reply" and arguments.get("conversation_id") == 8:
-            await asyncio.sleep(1)  # still in flight when ticket 7's read is cut off
-        return await real(self, name, arguments)
-
-    monkeypatch.setattr(fs_mod.McpConnection, "call", call)
+    await w.behave(slow={"close_read:7": 2.0, "send_reply:8": 1.5})
+    session = w.conn._conn
+    assert session is not None
 
     async def eight() -> Draft:
-        await reading.wait()
-        return await w.approve(other)
+        while "close_read:7" not in (await w.conn.call("slow_started", {}))["started"]:
+            await asyncio.sleep(0.02)
+        return await w.approve(other)  # its send_reply runs 1.5 s, past the moment ticket 7's read is cut off
 
-    done = await asyncio.wait_for(asyncio.gather(w.approve(seven), eight()), 15)
+    started = asyncio.get_running_loop().time()
+    done = await asyncio.wait_for(asyncio.gather(w.approve(seven), eight()), 20)
     assert [x.status for x in done] == ["sent", "sent"]
     assert w.outbound(other).status == "sent" and w.audits("dispatch.unknown") == []
-    sent = (await record(w))["sent"]
-    assert sorted(s["conversation_id"] for s in sent) == [7, 8] and all(s.get("status") is None for s in sent if s["conversation_id"] == 7)
+    assert (await w.conn.call("slow_started", {}))["started"] == ["close_read:7", "send_reply:8"]
+    assert w.conn._conn is session  # the same session throughout
     [skipped] = w.audits("dispatch.close_skipped")
     assert "no answer in time" in skipped.detail["reason"]
+    # After the slow read's two seconds have passed, a call on that session gets its own answer, not the late one.
+    await asyncio.sleep(max(0.0, started + 2.5 - asyncio.get_running_loop().time()))
+    assert (await w.conn.call("get_conversation", {"id": 9}))["id"] == 9
+    sent = (await record(w))["sent"]
+    assert sorted(x["conversation_id"] for x in sent) == [7, 8] and await w.calls("send_reply") == 2
+    assert all("status" not in x for x in sent if x["conversation_id"] == 7)  # the close was left out
+    assert w.conn._conn is session
 
 
 async def test_a_connect_cut_off_by_a_time_limit_leaves_no_server_running(open_world, tmp_path):

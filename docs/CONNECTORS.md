@@ -166,7 +166,8 @@ defaults) a reply is posted exactly as before and no tag endpoint is ever called
 sees a pending draft shows the change first, as one line ("Closes the ticket after sending · Tags: + flywp_waiting"):
 the console, the chat app, Slack, Mattermost, Telegram and Discord cards (above the reviewer note, so a long note never cuts it
 off; a card that still can't show the whole line as it is, because it is cut or because the card masks part of it
-(a tag that looks like an email address shows as `[email]`), has no Approve button and sends the reviewer to the console), `/approvals`, the terminal's approve menu, Hello Athena's approval tasks, and over MCP `my_queue` and `get_case`
+(a tag that looks like an email address shows as `[email]`), has no Approve button and sends the reviewer to the console;
+a draft that only carries a note, with no change, keeps Approve), `/approvals`, the terminal's approve menu, Hello Athena's approval tasks, and over MCP `my_queue` and `get_case`
 (`ticket` and `ticket_line` on each draft). Over remote MCP, `approve_draft` refuses a draft that changes the ticket
 (audited as `mcp.tool` with `refused: changes_ticket`) and answers with the draft's link in the console: a person approves
 it there. Someone outside the case's scope gets "draft not found", as for any draft, and the try is audited
