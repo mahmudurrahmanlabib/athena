@@ -882,9 +882,11 @@ class FreeScout(Connector):
                         or str(c.get("state") or "published").lower() != "published" or str(c["id"]) in seen:
                     continue
                 seen.add(str(c["id"]))
+                # Its owner too, when FreeScout names one: a ticket the connection leaves to someone else (`assignees`)
+                # is never read, as the poll never reads it (owner_id, takes).
                 rows.append({"id": str(c["id"]), "number": c.get("number"), "status": c.get("status"),
                              "mailboxId": str(c.get("mailboxId") or mailbox), "updatedAt": c.get("updatedAt"),
-                             "createdAt": c.get("createdAt")})
+                             "createdAt": c.get("createdAt"), **({"assignee": c["assignee"]} if "assignee" in c else {})})
             total = int((data.get("page") or {}).get("totalPages") or 0)
             if len(convs) < PAGE_SIZE or (total and page >= total):
                 return rows, True

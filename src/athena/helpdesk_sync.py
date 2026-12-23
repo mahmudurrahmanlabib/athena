@@ -48,7 +48,17 @@ from . import closing
 from .db import KV, Case, Draft, Event, Message, ScheduledJob, now
 from .db_inbound import WEBHOOK_REF
 from .events import CUSTOMER_FACING_KINDS, OPEN_STATUSES
-from .helpdesk import BROUGHT_IN, CLOSED_BY_CHECK, NEWEST_READ, UNTIMED_READ, closed_by_check, parse_time, status_after
+from .helpdesk import (
+    BROUGHT_IN,
+    CLOSED_BY_CHECK,
+    LAST_READ,
+    NEWEST_READ,
+    UNTIMED_READ,
+    WROTE_AFTER,
+    closed_by_check,
+    parse_time,
+    status_after,
+)
 from .timefmt import iso_minutes as _iso
 
 if TYPE_CHECKING:
@@ -71,6 +81,7 @@ LEASE = 900  # seconds a bring-in's lease lasts without being renewed (_lease); 
 BUSY_RETRY = 600  # seconds before a bring-in that found another one running tries again
 UNTIMED_KEEP = 50  # ids of untimed customer messages a brought-in mark keeps; a ticket rarely has more than a few
 PASSED_MAX = 5000  # tickets per connection remembered as not to bring in as they stand (_Passed)
+POLL_WAIT = 3600.0  # seconds a ticket the poll has yet to reach is left to it, and the poll must run twice in them (_left_to_poll)
 FAIL_WAIT = 20 * 3600  # seconds before a ticket whose read failed is read again; doubles each time, up to FAIL_WAIT_MAX
 FAIL_WAIT_MAX = 7 * 86400
 _DAILY: dict[str, asyncio.Task[Any]] = {}
@@ -360,6 +371,9 @@ async def sync(athena: Athena, *, open_only: bool = True, dry_run: bool = False,
         not_found: list[dict[str, Any]] = []  # decided after the pass, once a conversation read fine
         started = time.time()
         here = [0]  # cases checked on this connection: the close share is of these, not of every connection's
+        before = dict(checked_at or {})
+        slowed = False
+        case: dict[str, Any] | None = None
         try:
             for n, case in enumerate(cases):
                 if limit and result.checked >= limit:
@@ -374,6 +388,7 @@ async def sync(athena: Athena, *, open_only: bool = True, dry_run: bool = False,
                 except RateLimited as e:
                     log.warning("sync: %s stopped for this pass: %s", conn.name, e)
                     result.errors += 1
+                    slowed = True
                     break
                 except Exception as e:  # noqa: BLE001 - one conversation failing never stops the rest
                     log.warning("sync: reading %s %s failed: %s", conn.name, ref, e)
@@ -400,12 +415,21 @@ async def sync(athena: Athena, *, open_only: bool = True, dry_run: bool = False,
                         result.held += 1
                     continue
                 await _take_events(athena, conn, case, conv, result, careful=careful, dry_run=dry_run)
-            if not_found:
+            if not_found and not slowed:  # FreeScout asked to slow down: not one more call, the mailbox list included
                 await _not_found(athena, conn, guard, not_found, missing, result, here[0], read_fine=read_fine, dry_run=dry_run)
         except RateLimited as e:  # from the close guard's check of the mailbox list
             log.warning("sync: %s stopped for this pass: %s", conn.name, e)
             result.errors += 1
+            slowed = True
         finally:
+            if slowed and checked_at is not None:
+                # The case the 429 came on wasn't checked, nor were the "not found" ones left undecided: they keep
+                # their place, so the next pass reads them first.
+                for left in [case, *not_found] if case is not None else not_found:
+                    if left["id"] in before:
+                        checked_at[left["id"]] = before[left["id"]]
+                    else:
+                        checked_at.pop(left["id"], None)
             if not dry_run and (checked_at is not None or strict):
                 still = _open_case_ids(athena, conn.name)
                 if checked_at is not None:
@@ -591,23 +615,39 @@ class BringInResult:
     left: int = 0  # missing tickets the cap left for the next pass
     skipped: int = 0  # no customer message to open a case with, no longer open when read, or taken in meanwhile
     passed: int = 0  # not read again: skipped or failed before and unchanged since (_Passed)
+    others: int = 0  # left to their owner: assigned to someone the connection's `assignees` leaves out (#168)
     errors: int = 0
     reopened: int = 0  # of `brought`, cases the check had closed as deleted, moved or merged, open again
     busy: str | None = None  # another bring-in holds the lease (_lease): who, and since when
     mailboxes: dict[str, dict[str, Any]] = field(default_factory=dict)  # "<connector>:<mailbox>" -> its counts
     mark: str | None = field(default=None, repr=False)  # the mark of the last ticket left UNFINISHED
+    owner: int | None = field(default=None, repr=False)  # the owner of the last ticket left to its OWNER
 
     def summary(self) -> dict[str, Any]:
         return {"brought_in": len(self.brought), "reopened": self.reopened, "left": self.left, "skipped": self.skipped,
-                "passed": self.passed, "errors": self.errors, **({"busy": self.busy} if self.busy else {})}
+                "passed": self.passed, "errors": self.errors, **({"others": self.others} if self.others else {}),
+                **({"busy": self.busy} if self.busy else {})}
 
 
 class LeaseLost(RuntimeError):
     """Another process took the bring-in's lease over (this one stalled past LEASE): this one stops."""
 
 
-# What _bring_in_one made of a ticket. DROPPED: a half-built case a person closed meanwhile, left as they left it.
-BROUGHT, PASS, FAILED, UNFINISHED, RACED, DROPPED = "brought", "pass", "failed", "unfinished", "raced", "dropped"
+# What _bring_in_one made of a ticket. DROPPED: a half-built case a person closed meanwhile, left as they left it. OWNER:
+# assigned to someone the connection's `assignees` leaves out, by its read.
+BROUGHT, PASS, FAILED, UNFINISHED, RACED, DROPPED, OWNER = "brought", "pass", "failed", "unfinished", "raced", "dropped", "owner"
+
+
+def _owner(conv: dict[str, Any]) -> int | None:
+    from .connectors.freescout import owner_id
+
+    return owner_id(conv)
+
+
+def _takes(conn: Any, conv: dict[str, Any]) -> bool:
+    """Whether the connection works this ticket by its owner (setting `assignees`, #168): the poll's own rule, so an
+    owner FreeScout doesn't name is taken."""
+    return not hasattr(conn, "takes") or bool(conn.takes(_owner(conv)))
 
 
 @dataclass
@@ -635,16 +675,27 @@ class _Passed:
         got = self.seen.get(row["id"]) or self.unfinished.get(row["id"])
         if got is None:
             return False
+        if "owner" in got:
+            # Left to its owner by its read: read again once it changes, or once the setting takes that owner in (a
+            # change of `assignees` doesn't move `updatedAt`).
+            return got.get("u") == row.get("updatedAt") and hasattr(self.conn, "takes") and not self.conn.takes(got["owner"])
         if got.get("next") is not None:
             return time.time() < float(got["next"])
         return got.get("u") is not None and got.get("u") == row.get("updatedAt")
 
-    def note(self, row: dict[str, Any], box: str, outcome: str, mark: str | None) -> None:
+    def note(self, row: dict[str, Any], box: str, outcome: str, mark: str | None, owner: int | None = None) -> None:
         ref, was = row["id"], self.seen.get(row["id"]) or self.unfinished.get(row["id"]) or {}
         self.seen.pop(ref, None)
         self.unfinished.pop(ref, None)
         entry: dict[str, Any] = {"box": box, "u": row.get("updatedAt"), "at": time.time()}
-        if outcome == PASS:
+        if outcome == OWNER:
+            entry["owner"] = owner
+            if was.get("mark"):  # a half-built case: finished if its ticket comes back to someone on the list
+                entry.update(mark=was["mark"], told=was.get("told"))
+                self.unfinished[ref] = entry
+            else:
+                self.seen[ref] = entry
+        elif outcome == PASS:
             self.seen[ref] = entry
         elif outcome in (FAILED, UNFINISHED):
             fails = int(was.get("fails") or 0) + 1
@@ -821,7 +872,6 @@ async def _bring_in_connector(athena: Athena, conn: Any, result: BringInResult, 
         boxes = [b for b in boxes if b in only.get(conn.name, set())]
     counts = dict(athena.db.kv_get(NS, f"open:{conn.name}") or {})
     passed = _Passed.load(athena, conn, dry_run)
-    grace = _grace(conn)
     lost = False
     try:
         for i, box in enumerate(boxes):
@@ -837,21 +887,30 @@ async def _bring_in_connector(athena: Athena, conn: Any, result: BringInResult, 
                 log.warning("bring in: listing %s mailbox %s failed: %s", conn.name, box, e)
                 result.errors += 1
                 continue
-            entry = {"name": names.get(box) or f"Mailbox {box}", "open": len(rows), "complete": complete,
-                     "at": now().isoformat() + "Z"}
-            refs = [row["id"] for row in rows]
             if complete:
-                passed.listed[box] = set(refs)
+                passed.listed[box] = {row["id"] for row in rows}
+            # Someone else's tickets (`assignees`, #168) are never read, cost none of the cap, and aren't counted as open
+            # tickets missing a case. A half-built case among them takes nothing more in (_hold_for_owner).
+            theirs = [row for row in rows if not _takes(conn, row)]
+            rows = [row for row in rows if _takes(conn, row)]
+            result.others += len(theirs)
+            if not dry_run:
+                for row in theirs:
+                    if (finishing := passed.mark_of(row["id"])) is not None:
+                        _hold_for_owner(athena, conn, passed, row, box, finishing, _owner(row))
+            entry = {"name": names.get(box) or f"Mailbox {box}", "open": len(rows), "others": len(theirs),
+                     "complete": complete, "at": now().isoformat() + "Z"}
+            refs = [row["id"] for row in rows]
             known = _latest_cases(athena, conn.name, refs)
-            polled = _polled(conn, box)
+            poll = _poll_reach(athena, conn, box)
             try:
                 for row in rows:
                     ref = row["id"]
                     finishing = passed.mark_of(ref)
                     if finishing is None and (not _wanted(known.get(ref)) or (hasattr(conn, "merged") and conn.merged(row))):
                         continue
-                    if finishing is None and polled and _just_created(row, grace):
-                        continue  # new since the mailbox's poll started: the poll takes it in as a new ticket
+                    if finishing is None and _left_to_poll(poll, row):
+                        continue  # the poll has yet to reach it: it takes it in as a live ticket, notices and all
                     if passed.skip(row):
                         result.passed += 1
                         continue
@@ -874,7 +933,9 @@ async def _bring_in_connector(athena: Athena, conn: Any, result: BringInResult, 
                                                       None if finishing else now_known, mark_at=finishing)
                         if outcome == BROUGHT:
                             result.brought.append(number)
-                        passed.note(row, box, outcome, result.mark)
+                        passed.note(row, box, outcome, result.mark, result.owner)
+                        if outcome == OWNER and finishing is not None:
+                            _hold_for_owner(athena, conn, passed, row, box, finishing, result.owner)
                     finally:
                         _renew(athena)
                         if gap:
@@ -894,21 +955,64 @@ async def _bring_in_connector(athena: Athena, conn: Any, result: BringInResult, 
                 athena.db.kv_set(NS, f"open:{conn.name}", counts)
 
 
-def _grace(conn: Any) -> float:
-    """How new a ticket may be and still be left to the poll: twice its interval, and at least ten minutes."""
-    return max(2 * float(getattr(conn, "poll_seconds", 60) or 60), 600.0)
+def _hold_for_owner(athena: Athena, conn: Any, passed: _Passed, row: dict[str, Any], box: str, mark_at: str,
+                    owner: int | None) -> None:
+    """A half-built case whose ticket went to someone the connection's `assignees` leaves out (#168): the bring-in takes
+    nothing more in for it, and the case comes off the queue (no wait, no attention), so no draft is run for a ticket
+    that is someone else's. What it holds stays. It is finished if the ticket comes back to someone on the list.
+    Audited as `case.bring_in_dropped`, once per owner."""
+    ref = row["id"]
+    was = passed.unfinished.get(ref) or {}
+    kept = {k: v for k, v in was.items() if k != "next"}
+    passed.unfinished[ref] = {**kept, "box": box, "u": row.get("updatedAt"), "at": time.time(), "mark": mark_at, "owner": owner}
+    case_id, changed = None, False
+    with athena.db.session() as s:
+        case = s.scalars(select(Case).where(Case.source == conn.name, Case.thread_ref == ref)
+                         .order_by(Case.created_at.desc())).first()
+        if case is not None and ((case.meta or {}).get(BROUGHT_IN) or {}).get("at") == mark_at:
+            case_id = case.id
+            if case.status in OPEN_STATUSES and (case.waiting_since is not None or case.needs_attention):
+                case.waiting_since, case.needs_attention, changed = None, False, True
+    if was.get("told") == owner and not changed:
+        return
+    passed.unfinished[ref]["told"] = owner
+    athena.db.audit(athena.config.organization_id, conn.name, "case.bring_in_dropped", case_id, ticket=ref, owner=owner,
+                    why="the ticket is assigned to someone the connection's assignees setting leaves out: nothing more is "
+                        "taken in, and the case is off the queue until the ticket is back with someone on the list")
 
 
-def _polled(conn: Any, box: str) -> bool:
-    """The mailbox's poll has a place to carry on from (or the one for every mailbox, when FreeScout won't list them)."""
-    state = (conn.cursor("mailboxes", {}) or {}) if hasattr(conn, "cursor") else {}
-    return any((state.get(key) or {}).get("since") for key in (box, "*"))
+def _poll_reach(athena: Athena, conn: Any, box: str) -> list[tuple[str, set[str]]] | None:
+    """Where the mailbox's poll has reached (its cursors: the FreeScout time of the newest change it read, and the
+    tickets changed in that second), while a poll is coming: it runs at least twice in POLL_WAIT and its last run, within
+    POLL_WAIT, went fine. None otherwise: nothing is left to a poll that isn't coming (it is off, failing or rare)."""
+    if 2 * float(getattr(conn, "poll_seconds", 60) or 60) > POLL_WAIT or not hasattr(conn, "cursor"):
+        return None
+    last = athena.db.kv_get("connector_poll", conn.name) or {}
+    ran = parse_time(last.get("at"))
+    if not last.get("ok") or ran is None or (now() - ran).total_seconds() > POLL_WAIT:
+        return None
+    state = conn.cursor("mailboxes", {}) or {}
+    return [(str(mark["since"]), {str(i) for i in mark.get("ids") or []})
+            for key in (box, "*") if (mark := state.get(key) or {}).get("since")] or None
 
 
-def _just_created(row: dict[str, Any], grace: float) -> bool:
-    """Created within the grace window, by FreeScout's own time. A ticket with no readable creation time is not."""
-    created = parse_time(row.get("createdAt"))
-    return created is not None and (now() - created).total_seconds() < grace
+def _left_to_poll(reach: list[tuple[str, set[str]]] | None, row: dict[str, Any]) -> bool:
+    """An active ticket FreeScout created or changed after where the poll has reached: the poll reads it next and takes
+    it in as a live ticket, with its notices (a customer writing on an old ticket too). Both sides are FreeScout's own
+    times. For no more than POLL_WAIT after that change, by Athena's clock: one the poll hasn't read by then is the
+    bring-in's. A pending ticket is never left: the poll reads none it has no case for. One with no readable time
+    isn't either."""
+    if reach is None or str(row.get("status") or "").lower() != "active":
+        return False
+    times = [t for key in ("createdAt", "updatedAt") if (t := parse_time(row.get(key))) is not None]
+    if not times or (now() - max(times)).total_seconds() >= POLL_WAIT:
+        return False
+    newest = max(times)
+    for since, ids in reach:
+        reached = parse_time(since)
+        if reached is not None and (newest > reached or (newest == reached and str(row["id"]) not in ids)):
+            return True
+    return False
 
 
 async def _listed(conn: Any) -> dict[str, str]:
@@ -956,8 +1060,8 @@ async def _bring_in_one(athena: Athena, conn: Any, cid: str, names: dict[str, st
     it (helpdesk.brought_in_wait). Then it waits on whoever has to speak next: the customer when the team spoke last.
     `known` is the case the check had closed as deleted, moved or merged: it is reopened instead of a new one.
     `mark_at` finishes a ticket whose first message didn't land on an earlier pass, with that pass's mark. Returns
-    BROUGHT, PASS (not one to bring in as it stands), FAILED (the read failed or said not found), UNFINISHED, RACED or
-    DROPPED (the case to finish was closed meanwhile)."""
+    BROUGHT, PASS (not one to bring in as it stands), FAILED (the read failed or said not found), UNFINISHED, RACED,
+    DROPPED (the case to finish was closed meanwhile) or OWNER (someone else's, by `assignees`)."""
     try:
         conv = await _careful(lambda: conn.read_strictly(cid)) if hasattr(conn, "read_strictly") \
             else await conn.read_conversation(cid)
@@ -979,6 +1083,10 @@ async def _bring_in_one(athena: Athena, conn: Any, cid: str, names: dict[str, st
             or (wanted is not None and str(conv.get("mailboxId") or "") not in wanted):  # moved since it was listed
         result.skipped += 1
         return PASS
+    if not _takes(conn, conv):  # given to someone the connection leaves out since it was listed (#168)
+        result.others += 1
+        result.owner = _owner(conv)
+        return OWNER
     # Hidden or deleted customer threads are no message to take in, and no sign the customer spoke last.
     conv = conn.published_only(conv) if hasattr(conn, "published_only") else conv
     mark = {"at": mark_at or now().isoformat()}
@@ -999,6 +1107,13 @@ async def _bring_in_one(athena: Athena, conn: Any, cid: str, names: dict[str, st
                and e.payload.get("external_message_id") and parse_time(e.payload.get("at")) is None]
     if untimed:  # no time to tell them by: their ids say they were read in (helpdesk.stored_before)
         mark[UNTIMED_READ] = untimed[-UNTIMED_KEEP:]
+    # The highest id of those read in, the same ones as above: FreeScout numbers threads as they are written, so a
+    # customer message with a higher id came after, whatever time either clock gives it (helpdesk.LAST_READ).
+    read = [int(key) for e in events if e.event_type == "case.message.received"
+            and (key := str(e.payload.get("external_message_id") or "")).isdigit()
+            and (mark_at is None or key in untimed or ((t := parse_time(e.payload.get("at"))) is not None and t <= at))]
+    if read:
+        mark[LAST_READ] = str(max(read))
     if mark_at is not None and (closed := _closed_meanwhile(athena, conn, cid, mark_at)) is not None:
         athena.db.audit(athena.config.organization_id, conn.name, "case.bring_in_dropped", closed[0], ticket=cid,
                         status=closed[1], why="the case was closed before the bring-in finished it")
@@ -1053,6 +1168,13 @@ async def _bring_in_one(athena: Athena, conn: Any, cid: str, names: dict[str, st
         if mark_at is None and case.waiting_since is not None and case.waiting_since > at:
             had = (case.meta or {}).get(BROUGHT_IN)
             case.meta = {**(case.meta or {}), BROUGHT_IN: {**(had if isinstance(had, dict) else {}), "at": case.waiting_since.isoformat()}}
+        elif mark_at is not None and case.waiting_since is not None and case.waiting_since > at:
+            # A pass that finishes the case keeps the first pass's mark. A wait the threads date after it is still the
+            # one from before when the customer hasn't written since (by the message's id, helpdesk.LAST_READ): the
+            # helpdesk's clock runs ahead, or intake's retry stored the message at its own time.
+            had = (case.meta or {}).get(BROUGHT_IN)
+            if isinstance(had, dict) and not had.get(WROTE_AFTER) and (made := parse_time(had.get("at"))) is not None:
+                case.waiting_since = min(case.waiting_since, made)
         case_id, status, waiting = case.id, case.status, case.waiting_since is not None
     if reopened is not None:
         result.reopened += 1

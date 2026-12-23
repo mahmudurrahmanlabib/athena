@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from . import closing, jev_supervisor
 from .db import Case, Customer, Database, DevIssue, Draft, Event, Incident, IncidentResource, Message, Product, ScheduledJob, new_id, now
 from .followups import note_inbound
-from .helpdesk import BROUGHT_IN, display_name, note_wrote_after, parse_time, person_for, read_in_before, status_after
+from .helpdesk import BROUGHT_IN, brought_in_at, display_name, note_wrote_after, parse_time, person_for, read_in_before, status_after
 from .products import ProductStore, product_for_repo
 from .redact import forget_known, redact
 
@@ -283,14 +283,12 @@ class Intake:
                 s.add(case)
                 s.flush()
             else:
-                if case.status in ("resolved", "closed", "awaiting_customer") and p.get("bring_in") \
-                        and read_in_before(case, parse_time(p.get("at"))):
-                    # Issue #180: a message the bring-in read (an intake retry of one, or a pass that finishes the case)
-                    # that the helpdesk dates no later than the newest one it read in is not the customer writing
-                    # again. A case a person closed or resolved meanwhile, or one waiting on the customer, keeps its
-                    # status: the message is kept, and nothing else changes. A newer one, and any message a poll or
-                    # the webhook brings (even in the same second, or after the helpdesk's clock stepped back),
-                    # reopens it as any customer message does.
+                if p.get("bring_in") and read_in_before(case, parse_time(p.get("at")), message_key):
+                    # Issue #180: a message the bring-in read in (an intake retry of one, or a pass that finishes the
+                    # case) is not the customer writing again, whatever the case's status. The message is kept and
+                    # nothing else changes: a case a person closed stays closed, a draft stays, the wait stays. A
+                    # message the bring-in never read, and any message a poll or the webhook brings, is new, as any
+                    # customer message is (helpdesk.read_in_before decides by the message's id first).
                     kept_closed = case.status
                 elif case.status in ("resolved", "closed"):
                     case.status, case.resolved_at, case.closed_at = "investigating", None, None
@@ -316,7 +314,7 @@ class Intake:
             s.add(wrote)
             s.flush()
             if not created:  # issue #180: a message newer than anything the bring-in read in is the customer writing again
-                note_wrote_after(case, parse_time(p.get("at")), written, bring_in=bool(p.get("bring_in")))
+                note_wrote_after(case, parse_time(p.get("at")), written, bring_in=bool(p.get("bring_in")), external_id=message_key)
             case_id, product_id = case.id, case.product_id
             if kept_closed is None:
                 if not created and self.config.feature("off_hours") and self.config.off_hours.enabled:
@@ -338,6 +336,10 @@ class Intake:
                 if case.kind == "customer" and case.waiting_since is None and (
                         case.last_outbound_at is None or written > case.last_outbound_at):
                     case.waiting_since = written
+                    if created and p.get("bring_in") and (mark_at := brought_in_at(case)) is not None and written > mark_at:
+                        # Issue #180: the bring-in read this before its mark, though intake's retry stores it later (no
+                        # time from the helpdesk, or a helpdesk clock ahead of Athena's): the wait began before the mark.
+                        case.waiting_since = mark_at
                 if p.get("number") not in (None, ""):
                     case.external_number = str(p["number"])[:40]
                 if not created and held is None:

@@ -110,6 +110,21 @@ NEWEST_READ = "newest"
 # In the brought-in mark: the ids of customer messages the bring-in read in that have no time it can read. Those are
 # old news by their id, since no time can say so (risk flags, stored_before).
 UNTIMED_READ = "untimed"
+# In the brought-in mark: the highest FreeScout thread id of a customer message the bring-in read in. FreeScout numbers
+# threads in the order they are written, so a message with a higher id is one the bring-in never read: the customer
+# writing again, whatever time either clock gives it. This decides first; the times above only for a mark without it.
+LAST_READ = "last"
+
+
+def _read_by_id(mark: dict[str, Any], external_id: str | None) -> bool | None:
+    """Whether the bring-in read this customer message in, by its id; None when the mark can't tell that way."""
+    if external_id is None:
+        return None
+    key = str(external_id)
+    if key in (mark.get(UNTIMED_READ) or []):
+        return True
+    last = str(mark.get(LAST_READ) or "")
+    return int(key) <= int(last) if key.isdigit() and last.isdigit() else None
 
 
 def brought_in_quiet(case: Any) -> bool:
@@ -125,16 +140,21 @@ def brought_in_quiet(case: Any) -> bool:
     return at is None or waiting <= at
 
 
-def note_wrote_after(case: Any, said: datetime | None, written: datetime, *, bring_in: bool) -> None:
+def note_wrote_after(case: Any, said: datetime | None, written: datetime, *, bring_in: bool,
+                     external_id: str | None = None) -> None:
     """A customer message was stored on a brought-in case: when it is newer than anything the bring-in read in, the
     customer wrote after the bring-in, and from now on the case alerts the team as any other. `said` is the helpdesk's
     own time for the message (None when it gives none), `written` the stored one (never later than now), `bring_in`
-    whether the bring-in itself read it (its first pass, an intake retry, or the pass that finishes a half-built case)."""
+    whether the bring-in itself read it (its first pass, an intake retry, or the pass that finishes a half-built case).
+    By the message's id first (LAST_READ), so a live message in the same second as the newest one read in, or dated
+    earlier by a helpdesk clock running behind, is still new."""
     mark = (case.meta or {}).get(BROUGHT_IN)
     if not isinstance(mark, dict) or mark.get(WROTE_AFTER):
         return
     newest = parse_time(mark.get(NEWEST_READ))
-    if newest is not None and said is not None:
+    if (read := _read_by_id(mark, external_id)) is not None:
+        after = not read
+    elif newest is not None and said is not None:
         after = said > newest
     else:  # a mark from before NEWEST_READ, or a message with no time: only a message the bring-in didn't read counts
         at = parse_time(mark.get("at"))
@@ -149,11 +169,14 @@ def brought_in_at(case: Any) -> datetime | None:
     return parse_time(mark.get("at")) if isinstance(mark, dict) else None
 
 
-def read_in_before(case: Any, said: datetime | None) -> bool:
-    """Whether a customer message on a brought-in case is one the bring-in had already read (issue #180): the helpdesk
-    dates it no later than the newest message the bring-in read in. Helpdesk time against helpdesk time, never Athena's
-    clock. With no mark, no `newest` or no time, the message counts as new: it reopens and alerts as any other."""
+def read_in_before(case: Any, said: datetime | None, external_id: str | None = None) -> bool:
+    """Whether a customer message on a brought-in case is one the bring-in had already read (issue #180): by its id
+    (LAST_READ, UNTIMED_READ), or for a mark without them, the helpdesk dates it no later than the newest message the
+    bring-in read in (helpdesk time against helpdesk time, never Athena's clock). With no mark, or nothing to tell by,
+    the message counts as new: it reopens and alerts as any other."""
     mark = (getattr(case, "meta", None) or {}).get(BROUGHT_IN)
+    if isinstance(mark, dict) and (read := _read_by_id(mark, external_id)) is not None:
+        return read
     newest = parse_time(mark.get(NEWEST_READ)) if isinstance(mark, dict) else None
     return newest is not None and said is not None and said <= newest
 
@@ -167,8 +190,8 @@ def stored_before(case: Any, stored: datetime, external_id: str | None = None) -
     mark = (getattr(case, "meta", None) or {}).get(BROUGHT_IN)
     if not isinstance(mark, dict):
         return False
-    if external_id is not None and str(external_id) in (mark.get(UNTIMED_READ) or []):
-        return True
+    if (read := _read_by_id(mark, external_id)) is not None:  # by its id first, as note_wrote_after decides
+        return read
     wrote = parse_time(mark.get(WROTE_AFTER))
     if wrote is not None and stored >= wrote:
         return False

@@ -216,13 +216,16 @@ def report(athena: Athena, collected: dict[str, Any]) -> dict[str, Any]:
         for name in not_brought_in(athena):
             _row(g, f"Open tickets · {name}", "freescout-mcp", "Not brought in", "muted", poll=NOT_BROUGHT_IN)
 
-    for box in open_counts(athena):
+    # With the flag off, nothing brings tickets in, so counts a pass stored before would only go stale here.
+    for box in open_counts(athena) if cfg.feature("helpdesk_open_tickets") else []:
         listed, with_case = int(box.get("open") or 0), int(box.get("with_case") or 0)
         whole = "" if box.get("complete", True) else " (the newest ones; more are open)"
         missing = listed - with_case
         _row(g, f"Open tickets · {box.get('name') or 'Mailbox ' + str(box['mailbox'])}", f"{box['connector']} · mailbox {box['mailbox']}",
              "OK" if missing <= 0 else f"{missing} without a case", "ok" if missing <= 0 else "muted",
-             poll=f"{listed} open in FreeScout{whole} · {with_case} with a case", test=ago_iso(box.get("at"), at))
+             poll=f"{listed} open in FreeScout{whole} · {with_case} with a case"
+             + (f" · {others} more assigned to people this connection leaves out" if (others := int(box.get("others") or 0)) else ""),
+             test=ago_iso(box.get("at"), at))
 
     # MCP servers
     g = groups["mcp"]

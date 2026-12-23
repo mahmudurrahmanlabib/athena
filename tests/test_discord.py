@@ -1170,5 +1170,27 @@ async def test_a_brought_in_tickets_background_draft_is_no_direct_message_nudge(
     ordinary = await drafted(athena, polled)
     member = TeamMember(surface="discord", chat_user_id=LEAD, principal_id="lead", opted_in_at=now() - timedelta(days=1),
                         timezone="UTC", work_days=[0, 1, 2, 3, 4, 5, 6], work_start="00:00", work_end="23:59")
-    nudged = {k for k, _, _ in athena.team.nudges(member, athena.identity.get("lead"), now())}
+    late = now() + timedelta(minutes=athena.config.policy.first_response_minutes)  # both past half the first-response target
+    nudged = {k for k, _, _ in athena.team.nudges(member, athena.identity.get("lead"), late)}
     assert f"approval:{ordinary.id}" in nudged and f"approval:{held.id}" not in nudged
+    assert f"sla:{polled}" in nudged and f"sla:{quiet}" not in nudged  # no "SLA risk" message for the brought-in ticket
+
+
+async def test_a_brought_in_tickets_held_draft_and_first_response_are_no_quests_and_the_briefing_counts_them(tmp_path):
+    from datetime import timedelta
+
+    from athena.db import TeamMember, now
+
+    athena, bot, fake = build(tmp_path)
+    quiet = await brought_in(athena, "Backups fail")
+    held = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body="Hi", case_id=quiet), background=True)
+    polled = (await athena.ingest(message_event(body="Export fails", thread="t2", key="m2"))).case_id
+    ordinary = await drafted(athena, polled)
+    member = TeamMember(surface="discord", chat_user_id=LEAD, principal_id="lead", opted_in_at=now() - timedelta(days=1),
+                        timezone="UTC", work_days=[0, 1, 2, 3, 4, 5, 6], work_start="00:00", work_end="23:59")
+    who, late = athena.identity.get("lead"), now() + timedelta(minutes=athena.config.policy.first_response_minutes)
+    keys = {q.key for q in athena.team.quests(who, late, member)}
+    assert f"approval:{ordinary.id}" in keys and f"sla:{polled}" in keys
+    assert f"approval:{held.id}" not in keys and f"sla:{quiet}" not in keys
+    text, _ = athena.team.briefing(bot, member, who, late)
+    assert "1 brought-in ticket has a draft waiting for approval" in text
