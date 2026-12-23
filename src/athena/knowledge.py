@@ -157,13 +157,17 @@ _NOT_A_LABEL = frozenset((
 # Underscores stay: setting names such as upload_max_filesize are what the exception is for. Each part of such a name
 # is checked too, so db_password, api_key or client_secret is a credential (round 7).
 _SECRET_WORDS = frozenset((
-    "password passwords passwd pass passphrase pwd pin pins token tokens secret secrets key keys login logins credential "
-    "credentials auth bearer otp").split())
-# A name run together ends in one (PGPASSWORD, AWSSECRET). Short words such as key or pass aren't checked this way: too
-# many ordinary words end in them (monkey, compass).
-_SECRET_ENDINGS = ("password", "passwd", "passphrase", "secret", "token", "apikey")
-# Where a setting name splits into words: underscores, and camelCase (apiKey, dbPassword, OAuthToken).
-_NAME_PARTS = re.compile(r"_|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+    "password passwords passwd passwds pass passphrase passphrases passcode passcodes pwd pwds pin pins token tokens secret "
+    "secrets key keys login logins credential credentials auth bearer otp otps").split())
+# A part of a camelCase name counts only when it can't be part of an ordinary name: PassThrough and HotKeys are labels.
+# apiKey is caught by its ending below, and an underscored name (hot_keys) is read as before, part by part.
+_SECRET_NAME_PARTS = _SECRET_WORDS - {"pass", "pin", "pins", "key", "keys", "login", "logins", "auth"}
+# A name run together ends in one (PGPASSWORD, AWSSECRET, dbpasswords). Short words such as key or pass aren't checked
+# this way: too many ordinary words end in them (monkey, compass, bypass).
+_SECRET_ENDINGS = ("password", "passwords", "passwd", "passwds", "passphrase", "passphrases", "passcode", "passcodes",
+                   "secret", "secrets", "token", "tokens", "apikey", "apikeys")
+# Where a camelCase setting name splits into words (dbPassword, OAuthToken).
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _IN_ITEM = re.compile(r"[ \t]+")
 _ENTRY_SEPARATOR = re.compile(r"[ \t]*[,;|][ \t]*|[ \t]*\r?\n[ \t]*[-*+\u2022][ \t]+")
 # How a text is read. Every text is first read exactly as written (AS_WRITTEN: each tag's name and each entity's name
@@ -237,7 +241,8 @@ class _Words:
 def _secret(written: str) -> bool:
     """Whether an item's word, as the note writes it, is a credential word or holds a digit."""
     word = written.lower()
-    return (word in _SECRET_WORDS or any(part.lower() in _SECRET_WORDS for part in _NAME_PARTS.split(written))
+    return (word in _SECRET_WORDS or any(part in _SECRET_WORDS for part in word.split("_"))
+            or any(part.lower() in _SECRET_NAME_PARTS for part in _CAMEL.split(written))
             or word.endswith(_SECRET_ENDINGS) or any(c.isdigit() for c in word))
 
 

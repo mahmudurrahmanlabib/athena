@@ -124,9 +124,10 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
                 if len(args) < 3 or not args[1].isdigit():
                     raise DispatchError("usage: /approve <draft_id> <revision> <hash>, as /approvals shows them")
                 found = athena.dispatcher.get(args[0])
-                if found is not None:  # out of scope it is "draft not found", before anything is said about it
-                    athena.dispatcher.may_approve(found.id, operator.id)
                 if found is not None and repeats_a_note(found.meta):
+                    # Out of scope it is "draft not found", audited as approve audits it, before anything is said about it.
+                    # An ordinary draft goes straight to approve, which answers and audits as it always did.
+                    athena.dispatcher.may_approve(found.id, operator.id, audit_scope=True)
                     raise DispatchError("that reply repeats an internal note, so it isn't approved by command. Open it to read "
                                         f"the warning and the whole reply, and decide there: {athena.dispatcher.describe(found)['console_url']}")
                 d = await athena.dispatcher.approve(args[0], operator.id, revision=int(args[1]), content_hash=args[2], via=via)

@@ -927,6 +927,16 @@ SECRET_ITEMS = {
     "a pwd": "ftp pwd",
     "a bearer": "bearer header",
     "an otp": "sms otp",
+    # Underscored names read in lower case, as before camelCase (round 9); a passcode, and plurals.
+    "an underscored LogIn": "user_LogIn",
+    "an underscored LogIn url": "db_LogIn_url",
+    "an underscored PASSword": "db_PASSword_x",
+    "a passcode": "door passcode",
+    "OTPs": "sms OTPs",
+    "passwords": "admin passwords",
+    "tokens": "deploy tokens",
+    "secrets": "client secrets",
+    "run-together passwords": "dbpasswords",
 }
 
 
@@ -941,6 +951,16 @@ async def test_a_list_with_a_number_or_a_credential_word_stays_refused(tmp_path,
     out = await athena.toolbox.call("draft_reply", {"case_id": case_id, "body": f"Please set {items} in the panel."},
                                     ToolContext(case_id=case_id))
     assert out.is_error and "as a list whose items hold numbers or words such as password, key or token" in out.content
+
+
+@pytest.mark.parametrize("word", ["PassThrough", "HotKeys", "monkey", "compass", "bypass", "tokenizer", "secretary",
+                                  "keyboardLayout", "maxUploadSize"])
+async def test_a_word_that_only_contains_a_credential_word_is_still_a_label(tmp_path, word):
+    athena = build(tmp_path)
+    items = f"{FIELDS}, {word}"  # round 9: none of these names a credential
+    note(athena, "FlyWP", f"Server form: {items}. The customer is on the legacy plan.")
+    case_id = await new_case(athena)
+    assert quote(athena, f"Please set {items} in the panel.", case_id) is None
 
 
 async def test_setting_names_with_underscores_are_still_labels(tmp_path):
@@ -2028,6 +2048,31 @@ async def test_the_approve_command_says_nothing_about_a_note_reply_outside_your_
     words = " ".join(said.parts)
     assert "draft not found" in words and "internal note" not in words and "/drafts/" not in words
     assert athena.dispatcher.get(d.id).status == "pending"
+    [denied] = audits(athena, "approval.denied")  # audited as main audits any attempt out of scope (round 9)
+    assert (denied.actor, denied.detail["reason"], denied.detail["draft_id"]) == ("agent", "out of scope", d.id)
+
+
+# With both flags off, /approve on an ordinary draft answers and audits exactly as on main: out of scope, and below the
+# draft's level (round 9).
+async def test_with_the_flags_off_the_approve_command_refuses_an_ordinary_draft_as_main_did(tmp_path):
+    from athena.commands import run_command
+    from athena.connectors.chat_bot import Collector
+    from athena.policy import Level
+
+    athena = build(tmp_path, accounts=True, team_scope=True, product_reply_rules=False, internal_quote_lists=False)
+    athena.access.set_user_projects("agent", [pid(athena, "Klasio")], by=CLI)  # an Engineer on Klasio only
+    elsewhere = athena.dispatcher.create_draft(kind="reply", body="Please try again.", case_id=await new_case(athena))  # FlyWP
+    above = athena.dispatcher.create_draft(kind="action", body="Restore the database.", case_id=await new_case(athena, "Klasio", 2),
+                                           required_level=Level.RESTRICTED)
+    said = {}
+    for d in (elsewhere, above):
+        out = Collector()
+        await run_command(athena, f"/approve {d.id} {d.revision} {d.content_hash[:16]}", out, via="cli", operator=athena.identity.get("agent"))
+        said[d.id] = " ".join(out.parts)
+    assert said[elsewhere.id] == "Couldn't do that: draft not found"
+    assert said[above.id] == f"Couldn't do that: 'agent' may not approve L{athena.dispatcher.get(above.id).required_level} actions"
+    assert [(a.detail["draft_id"], a.detail["reason"]) for a in audits(athena, "approval.denied")] == [
+        (elsewhere.id, "out of scope"), (above.id, "not authorized")]
 
 
 # A note reply still waiting when internal_quote_lists is turned off is checked again on an edit: the warning follows the
