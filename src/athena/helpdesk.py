@@ -149,6 +149,13 @@ def brought_in_quiet(case: Any) -> bool:
     return at is None or waiting <= at
 
 
+def wants_attention(case: Any) -> bool:
+    """Whether a case reads as needing a person's attention now, wherever people see it (lists, counts, filters, the
+    chat's /inbox): its flag is up, and it isn't a ticket brought in already waiting whose customer hasn't written since
+    (issue #180). The background loop's own queue (Athena.attention_queue) still works such a case."""
+    return bool(getattr(case, "needs_attention", False)) and not brought_in_quiet(case)
+
+
 def note_wrote_after(case: Any, said: datetime | None, written: datetime, *, bring_in: bool,
                      external_id: str | None = None) -> None:
     """A customer message was stored on a brought-in case: when it is newer than anything the bring-in read in, the

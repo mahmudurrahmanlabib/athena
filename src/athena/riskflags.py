@@ -67,9 +67,10 @@ class RiskFlags:
     # ----- raising and clearing --------------------------------------------------------
 
     async def raise_flag(self, case_id: str, type: str, *, reason: str, evidence: list[str], source: str, actor: str,
-                         route: bool = True) -> tuple[CaseFlag, bool]:
+                         route: bool = True) -> tuple[CaseFlag | None, bool]:
         """Flag a case. Returns (flag, created). A flag that's already up keeps its first reason, gains the new evidence,
-        and isn't routed again. A cleared one comes back up."""
+        and isn't routed again. A cleared one comes back up. (None, False) when nothing goes up: the ticket was brought in
+        already waiting and its customer hasn't written since (issue #180); only a person may flag it then."""
         if type not in FLAG_TYPES:
             raise ValueError(f"unknown flag '{type}'. Known: {', '.join(FLAG_TYPES)}")
         evidence = [str(e)[:500] for e in evidence if str(e).strip()][:10]
@@ -79,6 +80,15 @@ class RiskFlags:
             case = s.get(Case, case_id)
             if case is None or case.org_id != self.org_id:
                 raise ValueError(f"unknown case {case_id}")
+            # Issue #180: a wait from before Athena saw the ticket is no signal to raise a flag on, from a rule or the
+            # model, until the customer writes again: a flag would alert the team, bring the case back to attention and
+            # could raise its severity. A person's own flag still goes up.
+            held = source != "person" and brought_in_quiet(case)
+        if held:
+            self.db.audit(self.org_id, actor, "flag.held", case_id, flag=type, source=source, reason=reason[:300])
+            return None, False
+        with self.db.session() as s:
+            case = s.get(Case, case_id)
             flag = s.scalars(select(CaseFlag).where(CaseFlag.case_id == case_id, CaseFlag.type == type)).first()
             created = flag is None or flag.cleared_at is not None
             if flag is None:
@@ -365,6 +375,9 @@ class RiskFlags:
             source = "crm" if i["type"] == "vip" else "model"
             flag, created = await self.raise_flag(i["case_id"], i["type"], reason=i["reason"], evidence=i["evidence"],
                                                   source=source, actor=ctx.actor)
+            if flag is None:
+                return ("No flag was raised: this ticket was brought in already waiting from before Athena saw it, and its "
+                        "customer hasn't written since. Say what you saw in the note on your draft for the reviewer.")
             if not created:
                 return f"The {LABELS[flag.type]} flag was already up; your evidence was added."
             return (f"Flagged {LABELS[flag.type]}. {flag.routed_to or 'The team'} has been told. Flags don't change what the "

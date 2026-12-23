@@ -19,7 +19,7 @@ from sqlalchemy import or_, select
 
 from . import investigations, no_reply, permissions, product_voice, technical_level
 from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, now
-from .helpdesk import is_team_reply
+from .helpdesk import brought_in_quiet, is_team_reply, wants_attention
 from .identity import Principal, read_only, read_only_words
 from .policy import NOT_REVIEWERS, Level
 from .redact import redact
@@ -479,8 +479,12 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
         ],
         "open_drafts": [{"id": d.id, "kind": d.kind, "revision": d.revision, "status": d.status, "level": d.required_level,
                          "body": d.body[:2000]} for d in drafts],
+        # "late": its promised update is past, unless the ticket was brought in already waiting and its customer hasn't
+        # written since (issue #180): nobody's late update yet, as in the reports and the supervisor's notice.
         "engineering_issues": [{"url": i.url, "title": i.title, "state": i.state, "owner": i.owner,
-                                "next_update_due": _iso(i.next_update_due)} for i in devs],
+                                "next_update_due": _iso(i.next_update_due),
+                                "late": bool(i.next_update_due and i.next_update_due <= now() and i.state not in ("verified", "closed")
+                                             and not brought_in_quiet(case))} for i in devs],
         "recent_activity": [{"at": _iso(a.created_at), "actor": a.actor, "action": a.action} for a in history],
     }
     if athena.config.feature("risk_flags"):  # badges for people, context for the model
@@ -585,13 +589,18 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                 stmt = stmt.where(Case.status.not_in(("closed",)))
             if i.get("kind"):
                 stmt = stmt.where(Case.kind == i["kind"])
-            if i.get("needs_attention") is not None:
-                stmt = stmt.where(Case.needs_attention == i["needs_attention"])
-            stmt = tool_scope(athena, ctx).filter_cases(stmt)
-            rows = s.scalars(stmt.order_by(Case.severity, Case.last_activity_at.desc()).limit(min(int(i.get("limit") or 25), 100)))
+            wanted, limit = i.get("needs_attention"), min(int(i.get("limit") or 25), 100)
+            if wanted:
+                stmt = stmt.where(Case.needs_attention.is_(True))
+            stmt = tool_scope(athena, ctx).filter_cases(stmt).order_by(Case.severity, Case.last_activity_at.desc())
+            # A ticket brought in already waiting (issue #180) needs no one's attention while its customer hasn't
+            # written since, whatever its flag says: the flag only keeps it on the background loop's queue.
+            rows = s.scalars(stmt.limit(limit) if wanted is None else stmt.limit(500)).all()
+            if wanted is not None:
+                rows = [c for c in rows if wants_attention(c) == bool(wanted)][:limit]
             return [{"id": c.id, "kind": c.kind, "title": c.title, "status": c.status, "severity": c.severity,
                      "assignee": c.assignee, "product": c.product, "last_activity_at": _iso(c.last_activity_at),
-                     "needs_attention": c.needs_attention} for c in rows]
+                     "needs_attention": wants_attention(c)} for c in rows]
 
     async def get_case(i: dict[str, Any], ctx: ToolContext) -> Any:
         record = case_snapshot(athena, i["case_id"])

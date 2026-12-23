@@ -17,6 +17,7 @@ from . import __version__
 from .brain import BrainUnavailable
 from .commands import COMMANDS, run_command
 from .config import athena_home
+from .helpdesk import wants_attention
 from .tooling import Tool
 
 ReadLine = Callable[[str], str]
@@ -69,6 +70,7 @@ class Session:
 
     def greeting(self) -> str:
         cases, incidents = self.athena.attention_queue()
+        cases = [c for c in cases if wants_attention(c)]  # issue #180: not a ticket brought in already waiting, while quiet
         waiting = len(self.athena.dispatcher.pending())
         source = (self.athena.config.source_path or "defaults").replace(os.path.expanduser("~"), "~", 1)
         model = self.athena.brain.describe() if self.athena.brain.available else "no model (supervisor-only)"

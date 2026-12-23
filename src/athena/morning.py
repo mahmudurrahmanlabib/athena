@@ -35,6 +35,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, or_, select
@@ -42,7 +43,7 @@ from sqlalchemy import func, or_, select
 from .db import Case, Customer, Draft, Incident, Knowledge, Product, QuestLog, ScheduledJob, now
 from .events import OPEN_STATUSES
 from .evidence import as_list
-from .helpdesk import brought_in_quiet
+from .helpdesk import brought_in_at, brought_in_quiet
 from .permissions import triages_unassigned
 from .policy import Policy
 from .products import auto_send_mode
@@ -313,6 +314,8 @@ def _sla(case: Case | None, at: datetime, sla: timedelta) -> tuple[datetime | No
     """(due, timer, tone) for a customer case still waiting for its first response."""
     if case is None or case.kind != "customer" or case.first_response_at is not None or case.status not in OPEN_STATUSES:
         return None, "", ""
+    if brought_in_quiet(case):
+        return None, "", ""  # issue #180: brought in already waiting, so no first-reply clock until the customer writes
     due = case.created_at + sla
     remaining = due - at
     timer = "First response overdue" if remaining.total_seconds() < 0 else f"SLA {left(due, at)}"
@@ -409,8 +412,10 @@ def already_done(athena: Athena, principal: Principal, since: datetime, *, proje
             Draft.case_id.in_(in_scope))).one()
         add("draft", n, "reply drafted", "replies drafted", "Each cites its sources and waits for a person's Approve",
             "/approvals", last)
-        n, last = s.execute(cases_q(select(func.count(), func.max(Case.created_at)).where(
-            Case.org_id == org, Case.created_at >= since))).one()
+        # Issue #180: tickets brought in from before Athena saw them didn't come in while the person was away (as the overview)
+        made = [at for at, meta in s.execute(cases_q(select(Case.created_at, Case.meta).where(
+            Case.org_id == org, Case.created_at >= since))) if brought_in_at(SimpleNamespace(meta=meta)) is None]
+        n, last = len(made), max(made, default=None)
         add("case", n, "case taken in", "cases taken in", "Read, sorted by severity and routed to the right queue", "/", last)
         n, last = s.execute(cases_q(select(func.count(), func.max(Case.created_at)).where(
             Case.org_id == org, Case.created_at >= since, Case.incident_id.is_not(None)))).one()

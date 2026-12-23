@@ -556,18 +556,22 @@ def _queue_alerts(athena: Athena, at: datetime) -> list[Alert]:
     counted only while somebody is on shift: overnight it waits on purpose, and the shift-start card brings it up."""
     limit = athena.config.observability.queue_sla_minutes
     products = {x.id: x for x in athena.products.all()}
-    stmt = (select(QueuedAction.product_id, QueuedAction.created_at, Case).outerjoin(Case, Case.id == QueuedAction.case_id)
+    stmt = (select(QueuedAction, Case).outerjoin(Case, Case.id == QueuedAction.case_id)
             .where(QueuedAction.org_id == athena.config.organization_id, QueuedAction.state.in_(QUEUE_OPEN)))
     if limit is not None:
         stmt = stmt.where(QueuedAction.created_at < at - timedelta(minutes=limit))
     late: dict[str | None, list[tuple[float, float]]] = defaultdict(list)
     with athena.db.session() as s:
-        for product_id, created, case in s.execute(stmt.order_by(QueuedAction.created_at).limit(MAX_ROWS)):
-            target = limit if limit is not None else (target_minutes(athena, case, products.get(case.product_id)) if case is not None
-                                                      else float(athena.config.policy.first_response_minutes))
-            age = (at - created).total_seconds() / 60
-            if age > target:
-                late[product_id].append((age, target))
+        rows = list(s.execute(stmt.order_by(QueuedAction.created_at).limit(MAX_ROWS)))
+    for row, case in rows:
+        # Issue #180: a draft whose card is held for a brought-in ticket waits for its customer to write again, on purpose
+        if athena.offhours._held(row):
+            continue
+        target = limit if limit is not None else (target_minutes(athena, case, products.get(case.product_id)) if case is not None
+                                                  else float(athena.config.policy.first_response_minutes))
+        age = (at - row.created_at).total_seconds() / 60
+        if age > target:
+            late[row.product_id].append((age, target))
     out = []
     for product_id, found in late.items():
         if limit is None and coverage.alone(athena, product_id):

@@ -849,6 +849,8 @@ async def pass_on(athena: Athena, case_id: str, user_id: str, at: datetime | Non
         product = s.get(Product, case.product_id) if case.product_id else None
     c = clock(athena, case, at, product)
     words = f": {_who(customer)} is {c.words()} ({c.left_words()})" if c else ""
+    if c and brought_in_quiet(case):  # issue #180: its real wait, and no target it is past, as on "Waiting on us"
+        words = f": {_who(customer)} is waiting {minutes_words(c.elapsed)} (brought in already waiting)"
     plan = Plan()
     plan.add(chosen.id, Item(case.id, "nudge", f"{ref} “{_title(case)}”{words}. Passed on to you.",
                              link["url"] if link else None, link["label"] if link else None))

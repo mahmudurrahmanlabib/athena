@@ -28,6 +28,7 @@ from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Kn
 from ..dispatch import DispatchError
 from ..events import InboundEvent
 from ..evidence import confidence_line, rows
+from ..helpdesk import wants_attention
 from ..identity import Principal, read_only, read_only_words
 from ..knowledge import NO_PRODUCT
 from ..reports import metrics
@@ -308,7 +309,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         """What needs attention now: the proactive loop's queue, for the dashboard."""
         cases, incidents = athena.attention_queue()
         scope = scope_for(athena.identity.get(r.id))
-        cases = [c for c in cases if scope.allows_case(c)]
+        cases = [c for c in cases if scope.allows_case(c) and wants_attention(c)]  # issue #180: not while quiet
         with athena.db.session() as s:
             return {"cases": _case_rows(s, cases), "incidents": _incident_rows(s, incidents),
                     "pending_approvals": len(athena.dispatcher.pending(scope=scope)),
@@ -943,7 +944,7 @@ def _case_rows(s: Any, cases: list[Case]) -> list[dict[str, Any]]:
     for c in cases:
         cust = customers.get(c.customer_id or "")
         rows.append({"id": c.id, "title": c.title, "kind": c.kind, "status": c.status, "severity": c.severity,
-                     "assignee": c.assignee, "needs_attention": c.needs_attention, "product": c.product, "mailbox": c.mailbox,
+                     "assignee": c.assignee, "needs_attention": wants_attention(c), "product": c.product, "mailbox": c.mailbox,
                      "customer_name": cust.name if cust else None, "customer_email": cust.email if cust else None,
                      "incident_id": c.incident_id, "created_at": _iso(c.created_at), "last_activity_at": _iso(c.last_activity_at),
                      "last_inbound_at": _iso(c.last_inbound_at), "first_response_at": _iso(c.first_response_at)})

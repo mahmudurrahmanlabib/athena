@@ -48,6 +48,7 @@ from .commands import COMMANDS, run_command
 from .config import athena_home
 from .db import Case
 from .dispatch import short_hash
+from .helpdesk import wants_attention
 from .tooling import Tool
 
 ACCENT = "#9c86ff"
@@ -264,7 +265,7 @@ class Tui:
             return
         seen = {c.id for c in cases}
         self.status = _Status(
-            attention=len(cases) + len(incidents),
+            attention=sum(1 for c in cases if wants_attention(c)) + len(incidents),  # issue #180: not while quiet
             drafts=[(d.id, f"{d.kind} · L{d.required_level} · {_short(d.internal_summary or d.body, 50)}") for d in drafts],
             approvals=[(f"{d.id} {d.revision} {short_hash(d.content_hash)}",
                         f"{d.kind} · L{d.required_level} · {_short(d.internal_summary or d.body, 50)}") for d in drafts],

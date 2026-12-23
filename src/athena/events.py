@@ -639,7 +639,8 @@ class Intake:
         any more. Athena's own drafts for what was just answered are set aside, so the customer never gets two answers."""
         p = ev.payload
         ext = str(p.get("external_message_id") or "").strip() or None
-        at = parse_time(p.get("at")) or now()
+        timed = parse_time(p.get("at"))
+        at = timed or now()
         by = p.get("by") if isinstance(p.get("by"), dict) else {}
         identity = getattr(self.dispatcher, "identity", None)
         person = person_for(self.db, identity, ev.source, by)
@@ -659,8 +660,10 @@ class Intake:
             case.last_outbound_at = max(filter(None, (case.last_outbound_at, at)))
             case.last_activity_at = max(filter(None, (case.last_activity_at, at)))
             case.last_reply_by = (person or name)[:200]
-            if (since := brought_in_at(case)) is not None and at > since:
-                clear_resolved_unseen(case)  # issue #180: a teammate answered after the bring-in, so a person has acted
+            # Issue #180: a teammate answered after the bring-in, so a person has acted. A reply whose time couldn't be read
+            # is dated now, which says nothing about when it was written, so it doesn't count.
+            if timed is not None and (since := brought_in_at(case)) is not None and timed > since:
+                clear_resolved_unseen(case)
             s.add(Message(case_id=case.id, direction="outbound", author=name, body="", connector=ev.source,
                           external_id=ext, created_at=at))
             answered = case.waiting_since is None or at >= case.waiting_since
@@ -725,6 +728,16 @@ class Intake:
                           level=suggested, reason="from the helpdesk form")
         return IngestResult(event_id=ev.event_id, case_id=case_id)
 
+    def _works_owner(self, source: str, who: Any) -> bool:
+        """Whether the connection works tickets of the owner a status report names (its `assignees` setting); False
+        when the report doesn't say who it is."""
+        conn = self.dispatcher.connectors.get(source) if getattr(self.dispatcher, "connectors", None) is not None else None
+        if conn is None or not hasattr(conn, "takes"):
+            return False
+        ext = str(who.get("external_user_id") or "") if isinstance(who, dict) else None
+        owner = -1 if who is None else int(ext) if ext and re.fullmatch(r"-?\d+", ext) else None  # -1: nobody's
+        return owner is not None and bool(conn.takes(owner))
+
     async def _on_status(self, ev: InboundEvent) -> IngestResult:
         """The helpdesk changed the conversation's status, owner or number. The helpdesk is the record (D1): closed there
         is closed here, its assignee is the case's owner when Athena knows that person."""
@@ -774,16 +787,32 @@ class Intake:
                 case.status = changes["status"] = target
             # Issue #180: a case the bring-in left to an owner the connection leaves out had its wait cleared then
             # (HELD). The customer still waits from before for someone else: a later check or poll gives it no wait
-            # again, whatever either clock says, until the customer writes or the bring-in finishes the case.
+            # again, whatever either clock says, until the customer writes, the bring-in finishes the case, or the
+            # ticket is with someone the connection works again. That last one is read here, from any check or poll,
+            # so a case the bring-in has nothing left to finish for (the ticket was closed in between, or the flag
+            # is off) isn't stuck off the queue.
+            back = isinstance(mark, dict) and bool(mark.get(HELD)) and assignee_known and case.status != "closed" \
+                and self._works_owner(ev.source, p.get("assignee"))
+            if back:
+                mark = {k: v for k, v in mark.items() if k != HELD}
+                case.meta = {**(case.meta or {}), BROUGHT_IN: mark}
+                changes["held_for_owner"] = False
             held = isinstance(mark, dict) and bool(mark.get(HELD)) and not mark.get(WROTE_AFTER) and not p.get("bring_in") \
                 and case.waiting_since is None
+            if back and "waiting_since" not in p and case.status not in ("awaiting_customer", "resolved") and mark_at:
+                case.waiting_since = mark_at  # the customer's message has no time: it was there before the bring-in
+                changes["waiting_since"] = mark_at.isoformat()
             if "waiting_since" in p and case.status != "closed" and not held:
                 waiting = parse_time(p.get("waiting_since"))
                 if old_wait and waiting is not None and mark_at is not None and waiting > mark_at:
                     waiting = case.waiting_since  # the wait from before the bring-in stays, as intake kept it
+                if back and waiting is not None and mark_at is not None and not mark.get(WROTE_AFTER) and waiting > mark_at:
+                    waiting = mark_at  # the same wait from before, dated by a helpdesk clock running ahead of Athena's
                 if waiting != case.waiting_since:
                     case.waiting_since = waiting
                     changes["waiting_since"] = waiting.isoformat() if waiting else None
+            if back and case.waiting_since is not None and case.status not in ("awaiting_customer", "resolved"):
+                case.needs_attention = True  # back on the queue: it came off only because the ticket was someone else's
             if "drafting_by" in p and (case.meta or {}).get("helpdesk_draft_by") != p.get("drafting_by"):
                 # someone is writing a reply in the helpdesk (only that they are, never the text): SLA nudges hold off
                 case.meta = {**(case.meta or {}), "helpdesk_draft_by": p.get("drafting_by")}

@@ -8,6 +8,7 @@ from typing import Any
 
 from . import permissions
 from .dispatch import DispatchError, short_hash
+from .helpdesk import wants_attention
 from .identity import read_only, read_only_words
 from .providers.base import Listener
 from .reports import daily_briefing
@@ -96,7 +97,7 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
                       f"{permissions.holders_words(NEEDS[name])} can do it.")
         elif name == "inbox":
             cases, incidents = athena.attention_queue()
-            cases = [c for c in cases if scope.allows_case(c)]
+            cases = [c for c in cases if scope.allows_case(c) and wants_attention(c)]  # issue #180: not while quiet
             lines = [f"- `{c.id}` [{c.severity}] {c.title} — {c.status}" for c in cases[:30]]
             lines += [f"- `{i.id}` incident: {i.title} — {i.status}" for i in incidents]
             await say("Needs attention:\n" + ("\n".join(lines) if lines else "nothing right now."))

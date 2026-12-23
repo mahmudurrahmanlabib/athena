@@ -310,7 +310,8 @@ export function CaseDetail({ id }) {
         <div class="card ath-pad"><h2 class="h3">Engineering</h2>
           ${issues.length === 0 ? html`<p class="sub">No engineering issues.</p>` : html`<ul class="ath-plain">${issues.map((x, i) => {
             const href = webUrl(x.url);
-            const late = x.next_update_due && epoch(x.next_update_due) < Date.now() / 1000 && !['verified', 'closed'].includes(x.state);
+            // Athena says whether the update is late (a ticket brought in already waiting has none late); older servers don't.
+            const late = x.late ?? (x.next_update_due && epoch(x.next_update_due) < Date.now() / 1000 && !['verified', 'closed'].includes(x.state));
             return html`<li key=${i}>
               ${href ? html`<a href=${href} target="_blank" rel="noopener noreferrer">${x.title || x.url}</a>` : html`<span>${x.title || x.url || 'Issue'}</span>`}
               <span class="ath-line ath-wrap"><${Pill} value=${x.state} />${x.owner && html`<span class="meta">${x.owner}</span>`}

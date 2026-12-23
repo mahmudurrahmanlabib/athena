@@ -33,7 +33,7 @@ from .db import AuditEvent, Case, Customer, DevIssue, Draft, Knowledge, Outbound
 from .db_feedback import CsatResponse
 from .db_goals import Goal
 from .events import OPEN_STATUSES
-from .helpdesk import brought_in_quiet
+from .helpdesk import brought_in_at, brought_in_quiet
 from .permissions import triages_unassigned
 from .scope import scope_for
 
@@ -162,6 +162,12 @@ def _cases(athena: Athena, product_id: str, person: str | None) -> Any:
     return stmt.where(Case.assignee == person) if person else stmt
 
 
+def _timed(cases: Any) -> list[Case]:
+    """Cases whose reply and resolution times start when Athena made them: not a ticket brought in already open (issue
+    #180), whose wait began before Athena saw it. The reports leave them out the same way."""
+    return [c for c in cases if brought_in_at(c) is None]
+
+
 def measure(athena: Athena, metric: str, product_id: str, start: datetime, end: datetime,
             person: str | None = None) -> tuple[float | None, int]:
     """(value, how many records it came from) for one metric over [start, end). None when there's nothing to count."""
@@ -169,8 +175,8 @@ def measure(athena: Athena, metric: str, product_id: str, start: datetime, end: 
     org = athena.config.organization_id
     with athena.db.session() as s:
         if metric == "first_response":
-            cases = s.scalars(_cases(athena, product_id, person).where(Case.kind == "customer", Case.created_at >= start,
-                                                                       Case.created_at < end)).all()
+            cases = _timed(s.scalars(_cases(athena, product_id, person).where(Case.kind == "customer", Case.created_at >= start,
+                                                                              Case.created_at < end)))
             ids = [c.id for c in cases]
             first: dict[str, datetime] = dict(s.execute(
                 select(Draft.case_id, func.min(Outbound.sent_at)).join(Outbound, Outbound.draft_id == Draft.id)
@@ -179,13 +185,13 @@ def measure(athena: Athena, metric: str, product_id: str, start: datetime, end: 
             deltas = [(first[c.id] - c.created_at).total_seconds() / 60 for c in cases if first.get(c.id)]
             return (round(median(deltas), 1) if deltas else None), len(deltas)
         if metric == "resolution":
-            cases = s.scalars(_cases(athena, product_id, person).where(Case.resolved_at >= start, Case.resolved_at < end)).all()
+            cases = _timed(s.scalars(_cases(athena, product_id, person).where(Case.resolved_at >= start, Case.resolved_at < end)))
             hours = [(c.resolved_at - c.created_at).total_seconds() / 3600 for c in cases if c.resolved_at]
             return (round(median(hours), 1) if hours else None), len(hours)
         if metric == "sla_rate":
             sla = timedelta(minutes=athena.config.policy.first_response_minutes)
-            cases = s.scalars(_cases(athena, product_id, person).where(Case.kind == "customer", Case.created_at >= start,
-                                                                       Case.created_at < end)).all()
+            cases = _timed(s.scalars(_cases(athena, product_id, person).where(Case.kind == "customer", Case.created_at >= start,
+                                                                              Case.created_at < end)))
             due = [c for c in cases if c.first_response_at or c.created_at <= now() - sla]
             hit = [c for c in due if c.first_response_at and c.first_response_at - c.created_at <= sla]
             return (round(100 * len(hit) / len(due), 1) if due else None), len(due)
