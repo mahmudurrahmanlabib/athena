@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Tickets that were open before their FreeScout mailbox was brought in (issue #180)
+
+- **Bring in what was already open.** With `features: {helpdesk_open_tickets: true}`, each active or pending FreeScout ticket in a mailbox the connection brings in, and with no case in Athena, gets one: once as soon as the mailbox is brought in, then in the daily helpdesk check, under its cap and pacing (300 reads a day, 100 kept for these tickets; what the cap leaves out comes next time). Closed history is never brought in, and running it twice creates nothing.
+- **Nothing goes to the customer for it.** No acknowledgment (even with `policy.auto_acknowledge` on), no late or holding reply, no auto-send for that wait (`helpdesk.brought_in_wait`). A ticket where the team spoke last waits on the customer, off the queue, with no draft and no team notice; only one where the customer spoke last waits on the team.
+- **`athena sync helpdesk --missing [--mailbox N] [--dry-run]`** does it on demand. The dry run writes nothing and lists the ticket numbers.
+- **The other way:** an open case is closed, with an internal note that says why, when its ticket is closed or spam, deleted, or moved to a mailbox the connection doesn't bring in (audited `case.closed_from_helpdesk`). A read that fails any other way (timeout, server error, sign-in problem) never closes a case.
+- **Health** shows, per mailbox, the open tickets at the last pass and how many have a case, from what the pass stored; the page never asks FreeScout.
+
 ### SLA v2: everyone sees the queue, Athena nudges one person at a time (round 10, WP3b)
 
 Revises the owner-first warnings below (not released yet), with the product owner's decisions of 2026-11-19.

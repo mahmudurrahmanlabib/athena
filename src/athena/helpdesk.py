@@ -86,6 +86,22 @@ def status_after(current: str, helpdesk_status: str | None) -> str | None:
     return None
 
 
+BROUGHT_IN = "brought_in"  # case.meta: {"at"}, a ticket that was open before its mailbox was brought in (issue #180)
+
+
+def brought_in_wait(case: Any) -> bool:
+    """Whether the customer's current wait began before Athena brought the ticket in (helpdesk_sync.bring_in). Nothing
+    automatic goes to the customer for that wait: no acknowledgment, no holding reply, no auto-send. A person answers
+    it. Once the customer writes again after a reply, the new wait is an ordinary one. With no wait at all it says
+    yes too, so a ticket brought in stays quiet until the customer starts a new wait."""
+    mark = (getattr(case, "meta", None) or {}).get(BROUGHT_IN)
+    if not isinstance(mark, dict):
+        return False
+    at = parse_time(mark.get("at"))
+    waiting = getattr(case, "waiting_since", None)
+    return at is None or waiting is None or waiting <= at
+
+
 def helpdesk_users(db: Database, connector: str) -> dict[str, dict[str, str]]:
     """FreeScout's user list as the connector last read it: {user id: {"name", "email"}} (connectors/freescout.py)."""
     found = db.kv_get("connections", f"freescout:{connector}") or {}

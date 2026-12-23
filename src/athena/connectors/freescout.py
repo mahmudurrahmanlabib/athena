@@ -651,6 +651,50 @@ class FreeScout(Connector):
             out.append(status)
         return out
 
+    # ----- open tickets from before a mailbox was brought in (issue #180, helpdesk_sync.bring_in) -------------------
+
+    OPEN_PAGES = 40  # pages of open conversations listed per mailbox; a mailbox with more is counted as incomplete
+
+    def mailboxes_wanted(self) -> list[str] | None:
+        """The mailboxes ticked for this connection, or None for every mailbox."""
+        return included_mailboxes(self.settings)
+
+    def mailboxes_brought_in(self, names: Mapping[str, str] | None = None) -> list[str]:
+        """The mailboxes this connection brings in: those ticked, or every mailbox in `names` (by default, the list
+        FreeScout gave last)."""
+        wanted = included_mailboxes(self.settings)
+        if wanted is not None:
+            return list(wanted)
+        if names is None:
+            names = (self.ctx.db.kv_get("connections", f"freescout:{self.name}") or {}).get("mailboxes") or {}
+        return sorted((str(m) for m in names), key=_num)
+
+    def mailbox_name(self, mailbox: str) -> str | None:
+        found = (self.ctx.db.kv_get("connections", f"freescout:{self.name}") or {}).get("mailboxes") or {}
+        return found.get(str(mailbox))
+
+    async def open_conversations(self, mailbox: str, *, pages: int | None = None) -> tuple[list[dict[str, Any]], bool]:
+        """Every active and pending conversation in one mailbox, newest first, without their threads: (rows, complete).
+        Closed ones are never asked for. `complete` is False when the listing stopped at `pages`."""
+        rows: list[dict[str, Any]] = []
+        pages = pages or self.OPEN_PAGES
+        params = {"mailboxId": mailbox, "status": "active,pending", "sortField": "updatedAt", "sortOrder": "desc",
+                  "pageSize": PAGE_SIZE}
+        for page in range(1, pages + 1):
+            if page > 1:
+                await self.pace()
+            r = await self.http.get(f"{self.base}/api/conversations", params={**params, "page": page}, headers=self.headers)
+            r.raise_for_status()
+            data = r.json() or {}
+            convs = (data.get("_embedded") or {}).get("conversations", [])
+            rows += [{"id": str(c["id"]), "number": c.get("number"), "status": c.get("status"),
+                      "mailboxId": str(c.get("mailboxId") or mailbox)}
+                     for c in convs if str(c.get("status") or "").lower() in ("active", "pending")]
+            total = int((data.get("page") or {}).get("totalPages") or 0)
+            if len(convs) < PAGE_SIZE or (total and page >= total):
+                return rows, True
+        return rows, False
+
     # ----- sending, with its guardrails (plan 037) ---------------------------------------------------------------
 
     def guarded(self) -> bool:

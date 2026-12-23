@@ -198,11 +198,26 @@ def report(athena: Athena, collected: dict[str, Any]) -> dict[str, Any]:
     if (synced := helpdesk_last_run(athena)) is not None:
         if synced.get("ok"):
             words = (f"Checked {synced.get('checked', 0)} open conversations · {synced.get('changed', 0)} corrected"
+                     + (f" · {synced['closed']} closed" if synced.get("closed") else "")
+                     + (f" · {synced['brought_in']} open tickets brought in" if synced.get("brought_in") else "")
+                     + (f" · {synced['left']} left for the next pass" if synced.get("left") else "")
                      + (f" · {synced['errors']} couldn't be read" if synced.get("errors") else ""))
             _row(g, "Daily helpdesk check", "Athena's record against FreeScout", "OK", "ok", poll=words,
                  test=ago_iso(synced.get("at"), at))
         else:
             _check(g, "warn", f"The daily helpdesk check failed: {synced.get('error')}")
+
+    # Issue #180: per mailbox brought in, its open tickets at the last pass and how many have a case. Stored by that
+    # pass: this page never asks the helpdesk.
+    from .helpdesk_sync import open_counts
+
+    for box in open_counts(athena):
+        listed, with_case = int(box.get("open") or 0), int(box.get("with_case") or 0)
+        whole = "" if box.get("complete", True) else " (the newest ones; more are open)"
+        missing = listed - with_case
+        _row(g, f"Open tickets · {box.get('name') or 'Mailbox ' + str(box['mailbox'])}", f"{box['connector']} · mailbox {box['mailbox']}",
+             "OK" if missing <= 0 else f"{missing} without a case", "ok" if missing <= 0 else "muted",
+             poll=f"{listed} open in FreeScout{whole} · {with_case} with a case", test=ago_iso(box.get("at"), at))
 
     # MCP servers
     g = groups["mcp"]

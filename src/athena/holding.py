@@ -32,7 +32,7 @@ from . import jev as J
 from .db import AgentRun, Case, Customer, Draft, Message, Outbound, now
 from .dispatch import DispatchError, on_hold
 from .followups import AUTOMATED, CATEGORIES, PERSON
-from .helpdesk import team_answered
+from .helpdesk import brought_in_wait, team_answered
 from .policy import Level
 from .providers import NullListener, Provider, RunRequest, RunResult, make_provider
 from .redact import redact
@@ -145,6 +145,8 @@ class HoldingReplies:
             return "the case has no conversation to answer in"
         if case.status in ("resolved", "closed") or case.waiting_since is None:
             return "the customer isn't waiting"
+        if brought_in_wait(case):
+            return "it was brought in from the helpdesk while the customer was already waiting"
         if closing.marks_of(meta) or str(case.category or "").strip().lower() in CATEGORIES:
             return "it needs no reply"
         if meta.get(AUTOMATED) and not meta.get(PERSON):

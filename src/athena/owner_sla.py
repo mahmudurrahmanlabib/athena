@@ -54,6 +54,7 @@ from . import routines
 from .db import Case, Customer, Draft, Outbound, Product, now
 from .db_inbound import has_reply_channel
 from .events import CUSTOMER_FACING_KINDS, OPEN_STATUSES
+from .helpdesk import brought_in_wait
 from .profile import Profile, get_profile
 from .timefmt import aware as _aware
 from .timefmt import naive_utc as _naive
@@ -454,6 +455,7 @@ def _plan_case(athena: Athena, plan: Plan, case: Case, c: Clock, everyone: list[
     # A teammate writing the reply in the helpdesk, or an Athena draft waiting for approval: the answer is on its way,
     # so no "sorry for the wait" goes ahead of it.
     handled = bool((case.meta or {}).get("helpdesk_draft_by")) or pending is not None
+    handled = handled or brought_in_wait(case)  # brought in while already waiting (issue #180): a person answers it
     if step >= 100 and channel(athena, case) == "ticket" and athena.config.policy.auto_acknowledge and not handled:
         if not _done(athena, case.id, wait, "ack"):
             _mark(athena, case.id, wait, "ack")

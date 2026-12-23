@@ -101,6 +101,7 @@ REASONS = {
     "not_pending": "The draft isn't waiting for approval any more.",
     "case_closed": "The case is closed.",
     "answered_in_helpdesk": "A teammate already answered the customer in the helpdesk.",
+    "brought_in": "The customer was already waiting when Athena brought this ticket in from the helpdesk.",
     "no_person": "The case has no assignee to send it for.",
     "project_off": "The product doesn't allow auto-send.",
     "not_permitted": "An admin hasn't allowed auto-send for this person.",
@@ -250,6 +251,10 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
 
     if paused(db):  # the run-time off switch (pause/resume below), read every time
         return held("paused")
+    from .helpdesk import brought_in_wait
+
+    if brought_in_wait(case):  # brought in from the helpdesk while already waiting (issue #180): a person sends it
+        return held("brought_in")
     policy = Policy(config)
     if not policy.can_approve(person, draft.required_level, case.product_id) or not scope_for(person).allows_case(case):
         return held("may_not_approve")

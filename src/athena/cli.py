@@ -368,11 +368,26 @@ def cmd_product_import(args: argparse.Namespace) -> None:
 
 def cmd_sync_helpdesk(args: argparse.Namespace) -> None:
     """Round 10: record what Athena missed in the helpdesk (team replies, status, owner), reading only."""
-    from .helpdesk_sync import sync
+    from .helpdesk_sync import bring_in, sync
+
+    if args.mailbox is not None and not args.missing:
+        sys.exit("--mailbox goes with --missing")
 
     async def go() -> None:
         athena = _athena(args)
         try:
+            if args.missing:  # issue #180: open tickets Athena has no case for
+                found = await bring_in(athena, mailbox=args.mailbox, dry_run=args.dry_run, limit=args.limit)
+                verb = "Would bring in" if args.dry_run else "Brought in"
+                for number in found.brought:
+                    print(f"#{number}")
+                print(f"{verb} {len(found.brought)} open tickets"
+                      + (f"; {found.left} left for the next pass (--limit)" if found.left else "")
+                      + (f"; {found.skipped} skipped (no customer message, or no longer open)" if found.skipped else "")
+                      + (f"; {found.errors} couldn't be read" if found.errors else "")
+                      + ("; no mailbox brought in matched --mailbox" if args.mailbox is not None and not found.mailboxes
+                         and not found.errors else "") + ".")
+                return
             result = await sync(athena, open_only=not args.all, dry_run=args.dry_run, limit=args.limit)
         finally:
             for conn in athena.connectors.all():
@@ -383,6 +398,7 @@ def cmd_sync_helpdesk(args: argparse.Namespace) -> None:
             print(change.line())
         print(f"{verb} {result.changed} of {result.checked} cases"
               + (f"; {result.gone} no longer in the helpdesk" if result.gone else "")
+              + (f"; {result.closed} {'would be ' if args.dry_run else ''}closed" if result.closed else "")
               + (f"; {result.errors} couldn't be read" if result.errors else "") + ".")
 
     asyncio.run(go())
@@ -699,6 +715,9 @@ def main(argv: list[str] | None = None) -> None:
     k.add_argument("--all", dest="all", action="store_true", help="every case, closed ones too")
     k.add_argument("--dry-run", action="store_true", help="say what would change, change nothing")
     k.add_argument("--limit", type=int, default=None, help="at most this many conversations")
+    k.add_argument("--missing", action="store_true",
+                   help="bring in the active and pending tickets Athena has no case for (nothing is sent to customers)")
+    k.add_argument("--mailbox", default=None, help="with --missing: only this mailbox id")
     k.set_defaults(fn=cmd_sync_helpdesk)
 
     p = sub.add_parser("backup", help="a consistent copy of the SQLite database, safe while Athena runs (not .env)")

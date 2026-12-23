@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from . import closing, jev_supervisor
 from .db import Case, Customer, Database, DevIssue, Draft, Event, Incident, IncidentResource, Message, Product, ScheduledJob, new_id, now
 from .followups import note_inbound
-from .helpdesk import display_name, parse_time, person_for, status_after
+from .helpdesk import BROUGHT_IN, display_name, parse_time, person_for, status_after
 from .products import ProductStore, product_for_repo
 from .redact import forget_known, redact
 
@@ -347,7 +347,10 @@ class Intake:
         # goes only if nobody has replied by then. Without it, as before: right away (once the event is recorded).
         # A managed inbound webhook (scope_bound) never sends: not even the templated ack, whose destination is a thread the sender named
         at_once = not self.config.feature("owner_sla") or self.acknowledge_now(product_id)  # alone mode: nobody to answer first
-        if created and acknowledge and self.config.policy.auto_acknowledge and at_once and not p.get("scope_bound"):
+        # A ticket brought in from the helpdesk after the fact (issue #180, helpdesk_sync.bring_in) is never acknowledged:
+        # the customer wrote long before Athena saw it, and the team may have answered already.
+        brought_in = isinstance(p.get("case_meta"), dict) and bool(p["case_meta"].get(BROUGHT_IN))
+        if created and acknowledge and self.config.policy.auto_acknowledge and at_once and not p.get("scope_bound") and not brought_in:
             result.then.append(lambda: self.dispatcher.acknowledge(case_id))
         meta = p.get("case_meta") if isinstance(p.get("case_meta"), dict) else {}
         if meta.get("marketplace"):  # a question, a customer's reply, or a review on a listing (AppSumo)

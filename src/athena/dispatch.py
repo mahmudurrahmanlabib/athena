@@ -18,7 +18,7 @@ from .connectors.base import ConnectorSet, Delivery, DeliveryUnknown, SendRefuse
 from .db import Approval, Case, Customer, Database, Draft, Message, Outbound, Product, now
 from .db_inbound import has_reply_channel
 from .db_notices import Notice
-from .helpdesk import ATHENA, freescout_user_id, team_answered
+from .helpdesk import ATHENA, brought_in_wait, freescout_user_id, team_answered
 from .identity import ConfigIdentityProvider, IdentityProvider
 from .policy import Level, Policy
 from .redact import forget_known
@@ -296,6 +296,8 @@ class Dispatcher:
                 return None  # a webhook's case has nowhere to send it
             if (case.meta or {}).get("inbound_endpoint"):
                 return None  # a sender-posted case is never acknowledged on its own: the customer may not even know it exists
+            if brought_in_wait(case):
+                return None  # brought in from the helpdesk while already waiting (issue #180): a person answers it
             customer = s.get(Customer, case.customer_id) if case.customer_id else None
             name = (customer.name or "").split(" ")[0] if customer and customer.name else "there"
             reference = f"#{case.external_number}" if case.external_number else case_id  # what the customer sees in mail

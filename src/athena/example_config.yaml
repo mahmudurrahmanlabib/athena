@@ -316,6 +316,7 @@ connectors:
 #   slack_knowledge_first: true  # Slack/Mattermost: a verified knowledge entry answers before any AI run
 #   slack_teach: true      # Slack/Mattermost: "Teach Athena" under an answer proposes it as knowledge
 #   slack_ask_budget: true  # Slack/Mattermost: bound each person's asks by cost per day too (ask_cost_per_day_usd; needs model_ledger)
+#   helpdesk_open_tickets: true  # FreeScout: bring in tickets open before their mailbox was; close cases whose ticket closed, went or moved
 
 # The tech and vulnerability watch (features.vuln_watch). Stacks, repos and security owners are set per product
 # through PUT /api/techwatch/products/{slug}.
