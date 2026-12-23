@@ -27,6 +27,7 @@ from athena import ai_connections as ai
 from athena.agent_setup import step_state
 from athena.brain import BrainUnavailable
 from athena.db import AgentRun, AuditEvent
+from athena.identity import CLI
 from athena.profile import get_profile
 from athena.providers.base import NullListener, RunRequest, RunResult
 from athena.runtime import Athena
@@ -78,7 +79,7 @@ def athena(tmp_path, monkeypatch, clis) -> Athena:
     ids = {}
     for email, role, name in (("alex@example.com", "admin", "Alex Admin"), ("sam@example.com", "engineer", "Sam Rivera"),
                               ("priya@example.com", "lead", "Priya Shah")):
-        user, temp = a.accounts.create(email=email, role=role, name=name, by="test")  # type: ignore[union-attr]
+        user, temp = a.accounts.create(email=email, role=role, name=name, by=CLI)  # type: ignore[union-attr]
         a.accounts.change_password(user.id, temp, PASSWORD)  # type: ignore[union-attr]
         ids[name.split()[0].lower()] = user.id
     a.ids = ids  # type: ignore[attr-defined]

@@ -75,8 +75,8 @@ In this order, each after its PR is merged and deployed (restart, then `/healthz
 4. `features.eval_cases: true` (#109).
 5. `features.off_hours: true` with `off_hours: {holding_reply: false}` (#98, #103, #104) for one night: check who counts
    as on shift per product, what was queued, and the `athena:auto` entries in the audit log.
-6. `off_hours.holding_reply: true` (#102), once Jev is on. FreeScout through `freescout_mcp` only saves drafts, so its
-   customers get no holding reply; the FreeScout API connector and Crisp do.
+6. `off_hours.holding_reply: true` (#102), once Jev is on. FreeScout through `freescout_mcp` only saves drafts
+   unless `send_replies` is on, so its customers get no holding reply; the FreeScout API connector and Crisp do.
 
 ## AppSumo, through n8n
 

@@ -69,6 +69,7 @@ def signed(payload: dict[str, Any], secret: str = SECRET, ts: int | None = None)
 
 def test_incoming_message_opens_a_case_and_acks_in_the_conversation(setup):
     athena, client, requests = setup
+    athena.config.policy.auto_acknowledge = True
     body, headers = signed(message())
     r = client.post("/webhooks/chat", content=body, headers=headers)
     assert r.status_code == 200 and r.json()["accepted"] == 1

@@ -17,6 +17,7 @@ from sqlalchemy import select
 from athena.config import ConnectorConfig
 from athena.db import AuditEvent, Knowledge, Product
 from athena.db_sources import ProductSource, SourcePage
+from athena.identity import CLI
 from athena.runtime import Athena
 from athena.sources import _sections
 from athena.web.app import create_app
@@ -234,7 +235,7 @@ def athena(tmp_path, monkeypatch) -> Athena:
     a = Athena(make_config(tmp_path, features={"accounts": True, "product_onboarding": True}), client=FakeClient([]))
     a.accounts.hasher = FAST  # type: ignore[union-attr]
     for email, role, name in (("nadia@example.com", "lead", "Nadia Karim"), ("vic@example.com", "viewer", "Vic Viewer")):
-        user, temp = a.accounts.create(email=email, role=role, name=name, by="test")
+        user, temp = a.accounts.create(email=email, role=role, name=name, by=CLI)
         a.accounts.change_password(user.id, temp, GOOD)
     a.products.sync(["Klasio"])
     return a

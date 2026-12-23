@@ -29,10 +29,11 @@ from ..config import McpServerConfig
 from ..config_layer import PROVIDER_KEY_ENV
 from ..connector_forms import CUSTOMER_TYPES, TEAM_TYPES, parse
 from ..db import now
-from ..identity import ROLES, Principal, normalize_role
+from ..identity import ROLES, SETUP, Principal, actor_role, is_admin
 from ..redact import forget_known
 from ..secretbox import SecretBoxError
 from ..setup import KNOWN_MODELS, STEPS, WIZARD, WIZARD_IDS, announce_token
+from ..tool_levels import may_lower
 from ..tooling import ToolContext
 from . import brands, tool_levels
 from .ui import ICONS, SettingsLink, add_settings_link, route_exists
@@ -382,7 +383,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
             domains = parse_domains(data.get("allowed_domains", ""))
             if domains and data.get("email", "").strip().lower().rsplit("@", 1)[-1] not in domains:
                 raise AccountError("your own email must use one of the allowed domains")
-            user, _ = accounts.create(email=data.get("email", ""), name=data.get("name", ""), role="admin", by="setup",
+            user, _ = accounts.create(email=data.get("email", ""), name=data.get("name", ""), role="admin", by=SETUP,
                                       password=data.get("password"), source="setup", must_change=False)
             if domains:
                 accounts.update_settings({"allowed_email_domains": domains}, by=user.id)
@@ -496,10 +497,10 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
                 before = layer.effective().model_dump(mode="json")
                 changed = layer.save_model(provider=provider, name=data.get(f"name__{provider}", data.get("name", "")),
                                            base_url=data.get("base_url", ""),
-                                           api_key=data.get(f"api_key__{provider}", data.get("api_key", "")), by=p.id,
-                                           endpoint_fixed=normalize_role(p.role) != "admin")
-                if athena.db.kv_get("setup", "model"):
-                    athena.db.kv_set("setup", "model", None)  # an older install's wizard model: the override has it now
+                                           api_key=data.get(f"api_key__{provider}", data.get("api_key", "")), by=p.id)
+                # An older install's wizard model: the override has it now. Its key is an Admin's, so only they let go of it.
+                if athena.db.kv_get("setup", "model") and is_admin(athena.identity, p.id):
+                    athena.db.kv_set("setup", "model", None)
                 if changed:
                     setup.record_model_test(None)  # a new model hasn't been tested yet
                     athena.db.audit(athena.config.organization_id, p.id, "setup.model_saved", provider=provider,
@@ -688,6 +689,8 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         for t in infos:
             allowed = cfg is None or cfg.allow is None or t.name in cfg.allow
             level = cfg.levels.get(t.name, cfg.level) if cfg is not None else t.suggested
+            if not allowed and t.hint == "destructive" and t.name not in cfg.levels:  # nobody chose one yet
+                level = t.suggested
             rows.append({**vars(t), "allowed": allowed, "level": level, "was": level, "was_allowed": allowed,
                          "by_hand": t.name in (by_hand or ()), "bulk": False})
         return rows
@@ -771,7 +774,8 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         return render(request, p, "setup_tools.html", "tools", status=status, servers=servers(), runs=runs, preset=preset,
                       presets=MCP_PRESETS, review=review, editing=editing, snippet=snippet, remote_on=athena.remote_mcp is not None,
                       origin_choices=mcp_store.ORIGIN_CHOICES, draft=draft, changes=draft.changes if draft else None,
-                      level_people=[tool_levels.people(reviewers(n)) for n in range(6)], level_reviewers=[reviewers(n) for n in range(6)], **ctx)
+                      level_people=[tool_levels.people(reviewers(n)) for n in range(6)], level_reviewers=[reviewers(n) for n in range(6)],
+                      may_lower=may_lower(actor_role(athena.identity, p.id)), **ctx)
 
     @app.get("/setup/tools", response_class=HTMLResponse, include_in_schema=False)
     async def setup_tools(request: Request, p: Principal = Depends(admin)) -> HTMLResponse:
@@ -806,9 +810,9 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         new = draft.stored()  # the default level was chosen with the URL; the review only sets the tools'
         cfg = cfg.model_copy(update={"allow": new["allow"], "levels": new["levels"]})
         try:
-            setup.mcp.add(cfg, by=p.id, taken=taken(), by_hand=new["by_hand"], lost_reviewer=new["lost_reviewer"])
+            setup.mcp.add(cfg, by=p.id, taken=taken(), tools=infos, by_hand=new["by_hand"], lost_reviewer=new["lost_reviewer"])
         except mcp_store.McpStoreError as e:
-            return go("/setup/tools", str(e))
+            return go("/setup/tools", str(e), review="1")
         setup.mcp.drop_pending(p.id)
         athena.apply_setup()
         setup.mark("tools")
@@ -822,8 +826,13 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
     async def setup_tools_edit(name: str, request: Request, p: Principal = Depends(admin)) -> Response:
         await form(request, p)
         cfg = next((m for m in athena.config.mcp_servers if m.name == name), None)
-        if setup.mcp.get(name) is None or cfg is None or mcp_store.connection(athena, name) is None:
+        conn, stored = mcp_store.connection(athena, name), setup.mcp.get(name)
+        if stored is None or cfg is None or conn is None:
             return go("/setup/tools", f"{name} isn't running or wasn't added here")
+        # One in athena.yaml may run under this name: its hints say nothing about the stored server's tools. With both a
+        # program and an address, the program is what runs.
+        same = not conn.cfg.command and conn.cfg.url == stored["url"]
+        infos = mcp_store.tool_infos(conn.each_tool(), stored["level"], stored["url"]) if same else None
         raw = await request.form()
         origins: list[str] | None | object = ...  # a form without the "Offered to" boxes leaves them as they were
         if raw.get("origins_shown"):
@@ -834,7 +843,7 @@ def install(app: FastAPI, athena: Athena, auth: WebAuth, *, page: Callable[..., 
         if not save:
             return tools_page(request, p, status=422 if draft.error else 200, draft=draft, server=name, origins=origins)
         try:
-            setup.mcp.set_tools(name, **draft.stored(), by=p.id, origins=origins)
+            setup.mcp.set_tools(name, **draft.stored(), by=p.id, origins=origins, tools=infos)
         except mcp_store.McpStoreError as e:
             return go("/setup/tools", str(e), server=name)
         athena.apply_setup()

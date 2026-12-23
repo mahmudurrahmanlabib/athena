@@ -77,6 +77,11 @@ class Connector:
     # True where the helpdesk adds its own signature below every reply (FreeScout): drafts for it end with the closing
     # line and no name (product_voice.py). A connector's `adds_signature` setting overrides its kind.
     adds_signature: ClassVar[bool] = False
+    # False: a send that may have reached the customer (Outbound "unknown") is never tried again, not even when a person
+    # asks: this helpdesk can't say whether it holds the reply already, so a second try could email the customer twice.
+    resends_unknown: ClassVar[bool] = True
+    # True: a reply waits when the helpdesk can't say whether a teammate already answered, also one a person approved.
+    must_confirm_unanswered: ClassVar[bool] = False
 
     def __init__(self, name: str, settings: dict[str, Any], ctx: ConnectorContext):
         self.name = name
@@ -166,6 +171,11 @@ class Connector:
 
     async def deliver(self, d: Delivery) -> str:
         raise NotImplementedError(f"connector '{self.name}' ({self.type}) cannot deliver '{d.kind}'")
+
+    async def after_sent(self, d: Delivery) -> str | None:
+        """Right after `d` was delivered and recorded: anything extra the helpdesk should keep about it. Best effort: the
+        dispatcher audits a failure and the delivery stands. Returns a reference to what was added, or None."""
+        return None
 
     async def notify(self, text: str, *, draft: dict[str, Any] | None = None, case: dict[str, Any] | None = None,
                      kind: str | None = None) -> None:

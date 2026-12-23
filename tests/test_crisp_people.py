@@ -17,6 +17,7 @@ from athena import mcp_store
 from athena.config import McpServerConfig
 from athena.connectors.mcp import McpConnection
 from athena.db import Database
+from athena.identity import CLI
 from athena.mcp_store import McpStore
 from athena.runtime import Athena
 from athena.secretbox import SecretBox
@@ -65,7 +66,7 @@ def admin(tmp_path, monkeypatch):
     monkeypatch.delenv("ATHENA_SETUP_MODEL_KEY", raising=False)
     athena = Athena(make_config(tmp_path, features={"accounts": True, "setup_ui": True}, reviewers=[]), client=FakeClient([]))
     athena.accounts.hasher = FAST
-    athena.accounts.create(email="ada@example.com", name="Ada", role="admin", by="test", password=PW, must_change=False)
+    athena.accounts.create(email="ada@example.com", name="Ada", role="admin", by=CLI, password=PW, must_change=False)
     c = TestClient(create_app(athena, run_loop=False))
     c.__enter__()
     assert c.post("/api/auth/login", json={"email": "ada@example.com", "password": PW}).status_code == 200

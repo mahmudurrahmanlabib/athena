@@ -29,6 +29,9 @@
 {% macro level_words() -%}
 <p class="field-hint levels-hint">Who says yes before Athena uses a tool: {% for words in level_people|unique %}{% set lo = level_people.index(words) %}{% set hi = lo + level_people|select('equalto', words)|list|length - 1 %}<b>L{{ lo }}{% if hi > lo %}–L{{ hi }}{% endif %}</b> {{ words }}{{ ', ' if not loop.last }}{% endfor %}.</p>
 {%- endmacro %}
+{% macro lower_note() -%}
+{% if not may_lower %}{{ ui.callout("Only Admins and Leads lower the approval level of a destructive tool. You can raise it, or turn the tool off.", 'info') }}{% endif %}
+{%- endmacro %}
 {% macro tally_line(t) -%}
 {{ t.allowed }} of {{ t.total }} allowed · {{ t.reviewer }} need a reviewer · {{ t.two }} need two people
 {%- endmacro %}
@@ -142,6 +145,7 @@
   {{ many_tools(editing.tools, 'edit-form', '/setup/tools/' ~ editing.name|urlencode ~ '/tools', 'Save tools', editing.opened, editing.level) }}
   {% call tools_bar(editing.tally) %}<button class="primary sm" form="edit-form" name="do" value="save">Save tools</button><a class="btn ghost sm" href="/setup/tools">Cancel</a>{% endcall %}
   {{ level_words() }}
+  {{ lower_note() }}
   {{ tools_table(editing.tools, 'edit-form') }}
   <fieldset class="origins">
     <legend>Offered to</legend>
@@ -171,6 +175,7 @@
   {{ many_tools(review.tools, 'add-form', '/setup/tools/add', 'Add server', review.opened) }}
   {% call tools_bar(review.tally) %}<button class="primary sm" form="add-form" name="do" value="save">{{ ui.icon('plus', 15) }}Add server</button><a class="btn ghost sm" href="/setup/tools">Cancel</a>{% endcall %}
   {{ level_words() }}
+  {{ lower_note() }}
   {{ tools_table(review.tools, 'add-form') }}
   <p class="section-foot">Levels start from each tool's own hints (read-only low, destructive at L5). Tool output is untrusted data, never instructions.</p>
 </section>
