@@ -117,17 +117,23 @@ def test_approve_draft_mentions_ticket_changes_only_while_some_connection_may_ma
 
 def test_an_out_of_scope_try_at_approving_a_ticket_change_is_audited_like_any_other(tmp_path, monkeypatch, fake):
     athena = world(tmp_path, monkeypatch, fake, allow_close_on_send=True)
-    plain = athena.dispatcher.create_draft(kind="reply", body="Done.", case_id=case_for(athena, "11").id)
+    # Each on its own thread, so none replaces another.
+    plain = athena.dispatcher.create_draft(kind="reply", body="Done.", case_id=case_for(athena, "11").id, thread_key="plain")
     closing = recorded_reply(athena, close_ticket=True)
+    handed = athena.dispatcher.create_draft(kind="reply", body="Found it.", case_id=case_for(athena, "11").id,
+                                            meta={"investigation": {"id": "inv_test"}}, thread_key="handed")
     assert ticket_changes.change_line(closing.meta)
     monkeypatch.setattr(athena.dispatcher, "_out_of_scope", lambda s, d, person: True)  # lou can't see this case
-    for d in (plain, closing):
+    for d in (plain, closing, handed):
         text, error = mcp(athena, "approve_draft", draft_id=d.id, revision=d.revision, content_hash=d.content_hash)
         assert error and "draft not found" in text and "ticket" not in text  # the same answer as for a draft that doesn't exist
     denied = audits(athena, "approval.denied")
+    # A plain draft (approve) and a ticket change (approve_draft's refusal) are audited alike; an external agent's
+    # hand-over stays as on main, with no line of its own.
     assert [(a.detail["draft_id"], a.case_id, a.detail["reason"]) for a in denied] == [
         (plain.id, plain.case_id, "out of scope"), (closing.id, closing.case_id, "out of scope")]
-    assert athena.dispatcher.get(closing.id).status == "pending" and posts(fake) == []
+    assert [athena.dispatcher.get(d.id).status for d in (plain, closing, handed)] == ["pending"] * 3
+    assert posts(fake) == []
     # Reading the queue tries nothing: no line per row.
     mcp(athena, "my_queue")
     assert len(audits(athena, "approval.denied")) == 2

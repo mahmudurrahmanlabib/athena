@@ -372,7 +372,8 @@ async def call_tool(athena: Athena, p: Principal, name: str, args: dict[str, Any
             if d is not None and ticket_changes.change_line(d.meta):
                 # Issue 178: closing the ticket or changing its tags is a person's call, made where they read the whole
                 # card. The agent that drafted it may hold the same token, so it can't approve its own ticket change.
-                athena.dispatcher.may_approve(d.id, p.id)  # someone who couldn't approve it anyway gets the usual answer
+                # Someone who couldn't approve it anyway gets the usual answer, audited as approve audits it.
+                athena.dispatcher.may_approve(d.id, p.id, audit_scope=True)
                 case_id, refused = d.case_id, "changes_ticket"
                 raise DispatchError(f"this draft changes the ticket ({ticket_changes.change_line(d.meta)}), so a person "
                                     f"approves it in Athena: {console_link(athena, d.id)}")
