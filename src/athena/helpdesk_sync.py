@@ -53,6 +53,7 @@ from .helpdesk import (
     CLOSED_BY_CHECK,
     LAST_READ,
     NEWEST_READ,
+    SYNC_NS,
     UNTIMED_READ,
     WROTE_AFTER,
     closed_by_check,
@@ -66,7 +67,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("athena.helpdesk_sync")
 
-NS = "helpdesk_sync"
+NS = SYNC_NS
 DAILY_LIMIT = 300  # conversations read by the daily pass
 BRING_IN_SHARE = 100  # of those, kept for open tickets Athena has no case for yet (issue #180)
 FIRST_RETRY = 3600  # seconds before a failed first bring-in of a mailbox is tried again
@@ -139,6 +140,7 @@ class SyncResult:
     errors: int = 0
     cases: list[CaseChange] = field(default_factory=list)
     careful: bool = False  # features.helpdesk_open_tickets was on for this pass: its counts are part of the summary
+    slowed: bool = False  # FreeScout asked to slow down (a long 429) on some connection, and the pass stopped there
 
     def summary(self) -> dict[str, Any]:
         out = {"checked": self.checked, "changed": self.changed, "gone": self.gone, "errors": self.errors}
@@ -422,6 +424,7 @@ async def sync(athena: Athena, *, open_only: bool = True, dry_run: bool = False,
             result.errors += 1
             slowed = True
         finally:
+            result.slowed = result.slowed or slowed
             if slowed and checked_at is not None:
                 # The case the 429 came on wasn't checked, nor were the "not found" ones left undecided: they keep
                 # their place, so the next pass reads them first.
@@ -965,15 +968,15 @@ def _hold_for_owner(athena: Athena, conn: Any, passed: _Passed, row: dict[str, A
     was = passed.unfinished.get(ref) or {}
     kept = {k: v for k, v in was.items() if k != "next"}
     passed.unfinished[ref] = {**kept, "box": box, "u": row.get("updatedAt"), "at": time.time(), "mark": mark_at, "owner": owner}
-    case_id, changed = None, False
+    case_id = None
     with athena.db.session() as s:
         case = s.scalars(select(Case).where(Case.source == conn.name, Case.thread_ref == ref)
                          .order_by(Case.created_at.desc())).first()
         if case is not None and ((case.meta or {}).get(BROUGHT_IN) or {}).get("at") == mark_at:
             case_id = case.id
             if case.status in OPEN_STATUSES and (case.waiting_since is not None or case.needs_attention):
-                case.waiting_since, case.needs_attention, changed = None, False, True
-    if was.get("told") == owner and not changed:
+                case.waiting_since, case.needs_attention = None, False
+    if was.get("told") == owner:  # once per owner, however often the case came back on the queue meanwhile
         return
     passed.unfinished[ref]["told"] = owner
     athena.db.audit(athena.config.organization_id, conn.name, "case.bring_in_dropped", case_id, ticket=ref, owner=owner,
@@ -982,8 +985,8 @@ def _hold_for_owner(athena: Athena, conn: Any, passed: _Passed, row: dict[str, A
 
 
 def _poll_reach(athena: Athena, conn: Any, box: str) -> list[tuple[str, set[str]]] | None:
-    """Where the mailbox's poll has reached (its cursors: the FreeScout time of the newest change it read, and the
-    tickets changed in that second), while a poll is coming: it runs at least twice in POLL_WAIT and its last run, within
+    """Where the mailbox's poll has reached (its cursor, or the one kept for all mailboxes from when FreeScout listed
+    none: the FreeScout time of the newest change it read, and the tickets changed in that second), while a poll is coming: it runs at least twice in POLL_WAIT and its last run, within
     POLL_WAIT, went fine. None otherwise: nothing is left to a poll that isn't coming (it is off, failing or rare)."""
     if 2 * float(getattr(conn, "poll_seconds", 60) or 60) > POLL_WAIT or not hasattr(conn, "cursor"):
         return None
@@ -993,7 +996,7 @@ def _poll_reach(athena: Athena, conn: Any, box: str) -> list[tuple[str, set[str]
         return None
     state = conn.cursor("mailboxes", {}) or {}
     return [(str(mark["since"]), {str(i) for i in mark.get("ids") or []})
-            for key in (box, "*") if (mark := state.get(key) or {}).get("since")] or None
+            for mark in [state.get(box) or state.get("*") or {}] if mark.get("since")] or None
 
 
 def _left_to_poll(reach: list[tuple[str, set[str]]] | None, row: dict[str, Any]) -> bool:
@@ -1236,9 +1239,15 @@ async def daily(athena: Athena) -> dict[str, Any]:
             # Issue #180: the same cap covers both. Cases first, leaving a share for tickets Athena has no case for yet.
             result = await sync(athena, open_only=True, limit=DAILY_LIMIT - BRING_IN_SHARE)
             last = {"at": started.isoformat() + "Z", "ok": True, **result.summary()}
-            brought = await bring_in(athena, limit=max(DAILY_LIMIT - result.checked, BRING_IN_SHARE))
-            last = _with_bring_in(last, brought, result.errors)
-            _after_bring_in(athena, brought)
+            if result.slowed:
+                # FreeScout asked to slow down: the bring-in waits too, and `tick` starts it a little later. Every
+                # connection's waits, not only the one told to slow down; the retry is one pass for them all.
+                last = {**_with_bring_in(last, BringInResult(), result.errors), "slowed": True}
+                athena.db.kv_set(NS, "bring_in_due", time.time() + BUSY_RETRY)
+            else:
+                brought = await bring_in(athena, limit=max(DAILY_LIMIT - result.checked, BRING_IN_SHARE))
+                last = _with_bring_in(last, brought, result.errors)
+                _after_bring_in(athena, brought)
         else:
             result = await sync(athena, open_only=True, limit=DAILY_LIMIT)
             last = {"at": started.isoformat() + "Z", "ok": True, **result.summary()}
@@ -1282,7 +1291,7 @@ async def bring_in_again(athena: Athena) -> dict[str, Any]:
         athena.db.kv_set(NS, "bring_in_due", time.time() + BUSY_RETRY)
         return BringInResult(errors=1).summary()
     _after_bring_in(athena, brought)
-    last = {k: v for k, v in (athena.db.kv_get(NS, "last") or {}).items() if k != "busy"}
+    last = {k: v for k, v in (athena.db.kv_get(NS, "last") or {}).items() if k not in ("busy", "slowed")}
     athena.db.kv_set(NS, "last", _with_bring_in(last, brought, int(last.get("sync_errors", 0) or 0)))
     return brought.summary()
 

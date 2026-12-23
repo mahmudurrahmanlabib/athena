@@ -25,9 +25,11 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
-from .db import Message
+from .db import KV, Message
 
 if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
+
     from .db import Database
 
 log = logging.getLogger("athena.helpdesk")
@@ -167,6 +169,21 @@ def brought_in_at(case: Any) -> datetime | None:
     """When Athena brought this case's ticket in from the helpdesk (issue #180), or None for any other case."""
     mark = (getattr(case, "meta", None) or {}).get(BROUGHT_IN)
     return parse_time(mark.get("at")) if isinstance(mark, dict) else None
+
+
+SYNC_NS = "helpdesk_sync"  # where the helpdesk check and the bring-in keep what they remember (helpdesk_sync.NS)
+
+
+def held_for_owner(s: Session, connector: str, ref: str | None, case: Any) -> bool:
+    """Whether the bring-in left this brought-in case's ticket to an owner the connection's `assignees` leaves out
+    while the case was still to be finished (helpdesk_sync._hold_for_owner, issue #180). A case intake's retry makes for
+    it then stays off the queue: the ticket is someone else's to answer, until it comes back to someone on the list."""
+    mark = (getattr(case, "meta", None) or {}).get(BROUGHT_IN)
+    if not ref or not isinstance(mark, dict) or not mark.get("at"):
+        return False
+    row = s.get(KV, (SYNC_NS, f"passed:{connector}"))
+    entry = (((row.value if row is not None else None) or {}).get("unfinished") or {}).get(str(ref)) or {}
+    return "owner" in entry and entry.get("mark") == mark["at"]
 
 
 def read_in_before(case: Any, said: datetime | None, external_id: str | None = None) -> bool:

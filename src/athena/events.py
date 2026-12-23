@@ -21,6 +21,7 @@ from .helpdesk import (
     WROTE_AFTER,
     brought_in_at,
     display_name,
+    held_for_owner,
     note_wrote_after,
     parse_time,
     person_for,
@@ -357,6 +358,11 @@ class Intake:
                         # Issue #180: the bring-in read this before its mark, though intake's retry stores it later (no
                         # time from the helpdesk, or a helpdesk clock ahead of Athena's): the wait began before the mark.
                         case.waiting_since = mark_at
+                if created and p.get("bring_in") and held_for_owner(s, ev.source, thread_ref, case):
+                    # Issue #180: before intake's retry made this case, the bring-in left its ticket to an owner the
+                    # connection's `assignees` leaves out. It stays off the queue, as the bring-in left it, and no draft
+                    # is run for it; it is finished if the ticket comes back to someone on the list.
+                    case.waiting_since, case.needs_attention = None, False
                 if p.get("number") not in (None, ""):
                     case.external_number = str(p["number"])[:40]
                 if not created and held is None:
