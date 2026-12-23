@@ -11,6 +11,13 @@
 
 **Upgrading:** Engineers can now verify knowledge, set goals, routines and watched pages, edit the products they work, and add products. To turn it off: Settings → Roles & permissions, the Engineer column. If an Admin changed anything in that column before, those saved choices stay as they are, and one turned on and off again stays off (migration `1801_engineer_permission_choices`). Engineers who already had *Adds and edits products* or *goals* can no longer raise a product's auto-send allowance, lower its approval levels, or change what counts for every product.
 
+### The first reply goes out at once, the next one waits for you
+
+- **First reply** (`features: {first_reply: true}`, off by default): a new ticket or chat nobody owns goes to `first_reply.person`, and the customer hears back in their name. An answer that auto-send clears is the first reply; otherwise a short fixed text goes out and the answer waits for approval. `auto_send: {first_reply_only: true}` keeps every later message for a person.
+- **Alerts on new messages** (`proactive: {new_message_alerts: true}`, off by default): notice kind `new_message` when a customer writes, comes back or replies again. `threads: false` on a chat connector posts each notice as its own message.
+- **Crisp** shows the approver's operator name and photo, records replies teammates send in Crisp, and notices chats they resolve there.
+- **Fixed:** the risk flags step no longer fails when the history mentions a case that was deleted.
+
 ### Athena can look at web pages (#49, phase 1)
 
 - **A browser next to Athena.** The compose profile `browser` runs Chromium in its own container, set up and tested in Settings → Services → Browser. Off until `features: {browser_tools: true}`. Athena's own install needs no browser.

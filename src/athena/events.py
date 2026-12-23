@@ -31,6 +31,7 @@ log = logging.getLogger("athena.intake")
 # first attempt), up to five times in all. After that Health shows it and a person decides.
 MAX_ATTEMPTS = 5
 RETRY_AFTER = timedelta(seconds=60)
+NEW_MESSAGE_AGE = timedelta(hours=24)  # an older message, met while catching up on a backlog, is no news
 # Only an email address is guarded against a silent change (a marketplace reply goes to the post it answers).
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -321,12 +322,15 @@ class Intake:
             note_inbound(case, p.get("headers") if isinstance(p.get("headers"), dict) else None,
                          str((p.get("customer") or {}).get("email") or "") or None, person_counts=held is None)
             # The customer waits from their first message after the team's last reply (helpdesk.py).
+            waits_again = False
             if case.kind == "customer" and case.waiting_since is None and (
                     case.last_outbound_at is None or written > case.last_outbound_at):
                 case.waiting_since = written
+                waits_again = True
             if p.get("number") not in (None, ""):
                 case.external_number = str(p["number"])[:40]
             case_id, product_id = case.id, case.product_id
+            title, product_name = case.title, case.product
             if not created and held is None:
                 # The customer spoke; anything scheduled or drafted before now may no longer fit.
                 for job in s.scalars(select(ScheduledJob).where(ScheduledJob.case_id == case_id, ScheduledJob.status == "pending")):
@@ -355,6 +359,12 @@ class Intake:
             self._community_notice(result, where=where, title=str(p.get("subject") or "new activity"),
                                    author=str((p.get("customer") or {}).get("name") or ""), url=str(p.get("reply_to") or ""),
                                    body=body.rsplit("\n\n[", 1)[0])
+        elif self.config.proactive.new_message_alerts and now() - written <= NEW_MESSAGE_AGE and (created or reopened or waits_again):
+            what = "New" if created else ("Customer came back" if reopened else "Customer replied")
+            excerpt = " ".join(body.split())
+            excerpt = excerpt[:300] + ("…" if len(excerpt) > 300 else "")
+            text = f"📩 {what} · {product_name or 'no product yet'}: {title}" + (f"\n> {excerpt}" if excerpt else "")
+            result.then.append(lambda: self.dispatcher.notify_team(text, case=case_id, kind="new_message"))
         return result
 
     async def _on_voice_call(self, ev: InboundEvent) -> IngestResult:
