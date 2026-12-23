@@ -233,7 +233,9 @@ no change: the reply is sent plain and the audit log has `dispatch.ticket_unread
   - Some customer messages have no FreeScout thread: a survey rating or comment given on the survey page, a review
     opt-out from a channel without message ids, a verified voice caller's note, a call transcript, a voice callback
     request. A call carries the voice system's id, not a FreeScout thread's: Athena counts a customer message as from
-    FreeScout only when it has an id and came in through the case's own connection. FreeScout can't show the others,
+    FreeScout only when its id is a FreeScout thread id (a whole number) and it came in through the case's own
+    connection. An event posted to `/api/events` without a message id is stored under Athena's own event id
+    (`evt_...`), so it counts as from outside FreeScout too. FreeScout can't show the others,
     so they never count as threads read, and the draft keeps which of them its writer was shown whole
     (`ticket_seen_rows`, only when there is one), kept through edits like the rest of the record. A `get_case` answer
     cut before such a message gives no `read_marker` and says "This answer is too long to show every customer message
@@ -242,8 +244,10 @@ no change: the reply is sent plain and the audit log has `dispatch.ticket_unread
     shown, stored after the read or after the draft, skips the close ("the customer sent something outside FreeScout
     (a rating, a review answer, a call or a caller's note) this reply's writer hadn't read"). A draft saved before Athena kept
     this list skips the close on any such message. A message kept under a connection's old name (renamed after it was
-    stored) counts as from outside FreeScout, so its thread is never among those read and the close is skipped. A survey answer or a review opt-out the customer emails
-    in FreeScout keeps its thread id, so it is checked like any other FreeScout message. Only the draft's own case is
+    stored) counts as from outside FreeScout, so its thread is never among those read and the close is skipped. A survey answer
+    or a review opt-out the customer emails in FreeScout is kept without its thread (as Athena reads it: a rating and a
+    comment cut at 2,000 characters), so Athena can't close that ticket: FreeScout has a thread the writer's record
+    doesn't, and a person closes it. Only the draft's own case is
     checked: a message on another Athena case of the same conversation isn't. With `allow_close_on_send` off a draft
     stores no record of what it was read from and nothing is looked at.
   - **A draft that waits for approval before the tool runs** (a product that asks before `draft_reply`): the record

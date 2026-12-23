@@ -557,7 +557,7 @@ def case_read(athena: Athena, case_id: str, *, messages: int = 30
     home = case.connector or case.source
 
     def outside(m: Any) -> bool:  # a customer message the helpdesk has no thread for: Athena's own record is checked
-        return m.direction == "inbound" and (not m.external_id or m.connector != home)
+        return ticket_changes.outside_helpdesk(m.direction, m.external_id, m.connector, home)
 
     rows = [m.id if outside(m) else "" for m in msgs]
     threads = [r for r in older if r.external_id and not outside(r)]

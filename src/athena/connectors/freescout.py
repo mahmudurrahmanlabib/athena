@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
-from sqlalchemy import or_, select
+from sqlalchemy import select
 
 from ..config import McpServerConfig
 from ..db import Case, Draft, Message, Outbound
@@ -355,20 +355,21 @@ def held_threads(db: Any, source: str, thread_ref: str) -> set[str]:
 def unread_rows(db: Any, d: Delivery, home: str) -> str | None:
     """Issue 178, right before a reply closes its ticket: the case holds a customer message FreeScout has no thread for
     that the draft's writer wasn't shown whole (`ticket_seen_rows`). That is one with no id (a survey rating or comment,
-    a review opt-out, a caller's note) or one that didn't come through this connection, `home` (a call transcript, a
-    voice callback request), whose id is another system's. FreeScout's own look can't see those, so Athena's record is
+    a review opt-out, a caller's note), one that didn't come through this connection, `home` (a call transcript, a
+    voice callback request), whose id is another system's, or one whose id isn't a FreeScout thread's (an event posted
+    without a message id): ticket_changes.outside_helpdesk. FreeScout's own look can't see those, so Athena's record is
     checked. In words, or None. A draft without the list was written before Athena kept one: any such message skips
     the close. A message stored under a connection's old name counts as outside too, so it skips the close unless the
     writer was shown it."""
-    from ..ticket_changes import SEEN_ROWS
+    from ..ticket_changes import SEEN_ROWS, outside_helpdesk
 
     read = d.meta.get(SEEN_ROWS)
     shown = {str(x) for x in read} if isinstance(read, list) else set()
     with db.session() as s:
         case_id = select(Draft.case_id).where(Draft.id == d.draft_id).scalar_subquery()
-        held = set(s.scalars(select(Message.id).where(Message.case_id == case_id, Message.direction == "inbound",
-                                                       or_(Message.external_id.is_(None), Message.external_id == "",
-                                                           Message.connector.is_(None), Message.connector != home))))
+        held = {r.id for r in s.execute(select(Message.id, Message.direction, Message.external_id, Message.connector)
+                                        .where(Message.case_id == case_id, Message.direction == "inbound"))
+                if outside_helpdesk(r.direction, r.external_id, r.connector, home)}
     if held - shown:
         return "the customer sent something outside FreeScout (a rating, a review answer, a call or a caller's note) this reply's writer hadn't read"
     return None

@@ -142,6 +142,16 @@ def change_line(meta: dict[str, Any] | None) -> str | None:
     return line({KEY: ticket})
 
 
+def outside_helpdesk(direction: str | None, external_id: Any, connector: str | None, home: str | None) -> bool:
+    """A customer message the helpdesk has no thread for, so a close checks it in Athena's own record (issue 178): one
+    with no id, one another connection brought in (a call transcript carries the voice system's id), or one whose id
+    isn't a FreeScout thread's. FreeScout's thread ids are whole numbers, as both connectors store them from a poll, a
+    webhook or a sync; an event posted with no message id is stored under Athena's own event id ("evt_..."). One rule
+    for the case record and for the check right before the close."""
+    ext = str(external_id or "")
+    return direction == "inbound" and not (ext.isascii() and ext.isdigit() and connector is not None and connector == home)
+
+
 def ran_read(extra: dict[str, Any], case_id: str | None, seen: list[str] | None, rows: list[str] | None = None) -> None:
     """A run was shown these helpdesk threads of a case (its case record, or a get_case answer), and these customer
     messages without one: add them to what the run has read. One record per run (`seen_threads`, `seen_rows`), shared

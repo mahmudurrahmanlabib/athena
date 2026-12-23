@@ -2,7 +2,7 @@
 carries that system's id, not a FreeScout thread: it is checked in Athena before a close, as one without an id is, and
 its id never counts as a thread the writer read. A chat through the run bridge keeps what its get_case showed of those.
 With closing off, a draft stores no record of what it was read from. A survey answer or a review opt-out emailed in
-FreeScout keeps its thread."""
+FreeScout is kept without its thread, as on main, so Athena leaves that ticket for a person to close (review 16)."""
 
 from __future__ import annotations
 
@@ -236,7 +236,8 @@ def test_with_closing_off_a_run_records_nothing_of_what_its_task_showed(tmp_path
 
 
 @pytest.mark.parametrize("answer", ["survey", "opt-out"])
-def test_an_answer_emailed_in_freescout_keeps_its_thread_so_a_reply_that_read_it_closes(tmp_path, monkeypatch, fake, answer):
+def test_an_answer_emailed_in_freescout_is_kept_without_its_thread_so_a_reply_leaves_the_ticket_open(tmp_path, monkeypatch,
+                                                                                                     fake, answer):
     athena, case_id = rest(tmp_path, monkeypatch, fake)
     with athena.db.session() as s:
         case = s.get(Case, case_id)
@@ -253,12 +254,13 @@ def test_an_answer_emailed_in_freescout_keeps_its_thread_so_a_reply_that_read_it
     fake.convs[11]["threads"][-1]["body"] = "4" if answer == "survey" else "stop"
     poll(athena)
     with athena.db.session() as s:
-        got = s.scalars(select(Message).where(Message.case_id == case_id, Message.external_id == str(tid))).one()
-        assert got.direction == "inbound" and got.connector == "freescout"
-        assert got.author == ("customer (survey)" if answer == "survey" else "customer")
+        got = s.scalars(select(Message).where(Message.case_id == case_id, Message.direction == "inbound",
+                                              Message.author == ("customer (survey)" if answer == "survey" else "customer"),
+                                              Message.external_id.is_(None))).one()
+        assert got.connector is None
+        assert s.scalars(select(Message).where(Message.external_id == str(tid))).first() is None
         assert s.get(Case, case_id).status == "resolved"  # claimed: it didn't reopen the case
     assert not draft_reply(athena, close_ticket=True).is_error
     d = last_draft(athena)
-    assert str(tid) in d.meta[ticket_changes.SEEN] and ticket_changes.SEEN_ROWS not in d.meta
-    closes(athena, fake, d)
-
+    assert str(tid) not in d.meta[ticket_changes.SEEN] and d.meta[ticket_changes.SEEN_ROWS] == [got.id]
+    stays_open(athena, fake, d, UNSEEN)  # FreeScout has a thread the writer's record doesn't
