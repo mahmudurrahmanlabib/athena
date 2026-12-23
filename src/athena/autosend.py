@@ -295,11 +295,11 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
     # Never the list exception on its own (knowledge.LIST_ITEM_WORDS): a reply that passes only because its repeated
     # words read as a list waits for a person, who sees the line it carries (knowledge.listed_line).
     store = KnowledgeStore(db, config.organization_id)
-    rules_on = config.feature("product_reply_rules")
-    quoted = store.internal_quote(draft.body, case.id, reply_rules=rules_on)
+    rules_on, lists = config.feature("product_reply_rules"), config.feature("internal_quote_lists")
+    quoted = store.internal_quote(draft.body, case.id, reply_rules=rules_on, strip_tags=lists)
     if quoted is not None:
-        if config.feature("internal_quote_lists") and store.internal_quote(draft.body, case.id, a_person_reads=True,
-                                                                            reply_rules=rules_on) is None:
+        if lists and store.internal_quote(draft.body, case.id, a_person_reads=True, reply_rules=rules_on,
+                                          strip_tags=True) is None:
             return held("internal_list", f"It repeats a list from {quoted.id}.")
         return held("internal_knowledge", f"It repeats {quoted.id}.")
     if (draft.meta or {}).get("internal_list"):

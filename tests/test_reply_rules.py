@@ -548,6 +548,10 @@ UNREADABLE = {
     "an indented tilde fence": f"Rules:\n  ~~~text\n{SECRET}.\n  ~~~\n```\n{TEMPLATE}\n```",
     "an HTML comment": f"<!--\n```\n-->\n{SECRET}.\n```\n{TEMPLATE}\n```",
     "an HTML comment in a line": f"Be brief. <!-- old -->\n```\n{TEMPLATE}\n```",
+    # HTML draws its own blocks: a fence inside <pre> or <code> is shown as text, so it can't mark approved wording.
+    "a fence inside pre": f"<pre>\n```\n</pre>\n{SECRET}.\n<pre>\n```\n</pre>\n```\n{TEMPLATE}\n```",
+    "a fence inside code": f"<CODE>\n```\n{SECRET}.\n```\n</CODE>\n```\n{TEMPLATE}\n```",
+    "a pre tag anywhere": f"Format replies without <pre class=\"x\"> blocks.\n```\n{TEMPLATE}\n```",
 }
 
 
@@ -710,25 +714,49 @@ async def test_prose_at_either_end_of_a_short_list_is_not_part_of_it(tmp_path):
     assert quote(other, f"Check these: {FIELDS}. Then save.", case2) is None
 
 
-def test_a_long_list_is_checked_in_one_pass():
-    from athena.knowledge import INTERNAL_QUOTE_WORDS, _list_runs, _Words
+class Counted(list):
+    """A text's words that count how often the list check reads one: a deterministic measure of its work."""
 
-    def labels(i: int) -> str:  # 3000 different letter-only labels: aa ab ... (a digit would make them credentials)
-        return "".join(chr(97 + int(d)) for d in format(i, "05d"))
+    reads = 0
 
-    text = ", ".join(labels(i) for i in range(3000))
+    def __getitem__(self, i: Any) -> Any:
+        Counted.reads += 1
+        return super().__getitem__(i)
+
+
+def list_check_reads(text: str, grams: set[str] | None = None) -> tuple[str, int]:
+    from athena.knowledge import _list_runs, _Words
+
     draft, entry = _Words(text), _Words(text)
-    grams = set(draft.at)
-    started = time.perf_counter()
-    assert _list_runs(draft, entry, grams)[0] == ""
-    assert time.perf_counter() - started < 0.1
-    # The same item 3000 times: every place in the reply meets every place in the note. The work budget runs out and
-    # it is read as a quote, still in linear time (it took 0.74 s when every pair was read).
-    same = ", ".join(["item"] * 3000)
-    draft, entry = _Words(same), _Words(same)
-    started = time.perf_counter()
-    assert _list_runs(draft, entry, {" ".join(["item"] * INTERNAL_QUOTE_WORDS)})[0] == "prose"
-    assert time.perf_counter() - started < 0.1
+    draft.words, entry.words = Counted(draft.words), Counted(entry.words)
+    Counted.reads = 0
+    return _list_runs(draft, entry, set(draft.at) if grams is None else grams)[0], Counted.reads
+
+
+def test_a_long_list_is_checked_in_one_pass(monkeypatch):
+    from athena import knowledge
+    from athena.knowledge import INTERNAL_QUOTE_WORDS
+
+    def labels(n: int) -> str:  # n different letter-only labels: aaaaa, aaaab, ... (a digit would make them credentials)
+        return ", ".join("".join(chr(97 + int(d)) for d in format(i, "05d")) for i in range(n))
+
+    def same(n: int) -> str:  # the same item n times: every place in the reply meets every place in the note
+        return ", ".join(["item"] * n)
+
+    run = {" ".join(["item"] * INTERNAL_QUOTE_WORDS)}
+    # Twice the text is at most twice the work (a quadratic step would be four times): counted, so a busy machine
+    # can't make it fail. A long list passes; the repeated item runs out of budget and is read as a quote.
+    for text, grams, verdict in ((labels, None, ""), (same, run, "prose")):
+        one, two = list_check_reads(text(1500), grams), list_check_reads(text(3000), grams)
+        assert one[0] == two[0] == verdict and two[1] <= 2.1 * one[1], (one, two)
+    started = time.perf_counter()  # and a generous wall-clock limit, for a step the count can't see
+    assert list_check_reads(labels(3000))[0] == "" and list_check_reads(same(3000), run)[0] == "prose"
+    assert time.perf_counter() - started < 2
+    # The count does catch a quadratic step: without the work budget the repeated item reads every pair.
+    monkeypatch.setattr(knowledge, "LIST_WORK", 10**9)
+    one, two = list_check_reads(same(150), run), list_check_reads(same(300), run)
+    assert two[1] > 3.5 * one[1], (one, two)
+
 
 # ----- a reply that passes only through a list waits for a person, whatever the policy (round 3, item 1) ------------------
 
@@ -1013,3 +1041,187 @@ def test_with_reply_rules_off_and_learning_on_the_page_has_no_rules(tmp_path, mo
         assert page.status_code == 200 and 'id="f-rules"' not in page.text and 'id="voice-h"' not in page.text
         assert "Never apologise" not in page.text and f"/api/products/{flywp}/rules" not in page.text
         assert "reply_rules" not in c.get(f"/api/products/{flywp}").json()
+
+
+# ----- stripping HTML tags never makes a quote disappear (round 4, item 1) ---------------------------------------------
+
+BRACKETED_NOTE = "we restarted the old cluster by hand because finance has not paid the vendor invoice since march"
+BRACKETED = {
+    "every word bracketed": " ".join(f"<{w}>" for w in BRACKETED_NOTE.split()),
+    "every 11th word bracketed": " ".join(f"<{w}>" if i % 11 == 10 else w for i, w in enumerate(BRACKETED_NOTE.split())),
+    "only finance bracketed": BRACKETED_NOTE.replace("finance", "<finance>"),
+}
+LI_NOTE = "<li>alpha</li><li>beta</li><li>gamma</li><li>delta</li>"  # 12 words as main reads it: li alpha li li beta ...
+MAIN_REFUSAL = ("word for word. Internal entries are for the team: say it in your own words, with only what the customer "
+                "needs.")
+
+
+def main_refuses(entry: str, draft: str) -> bool:
+    """The guard exactly as origin/main reads a draft against one internal entry with no public twin: every character
+    as written, whitespace splitting tokens, links found token by token (knowledge._pieces before #177/#179)."""
+    from athena.knowledge import _LINK_EDGE, _LINK_START, _WORD, INTERNAL_QUOTE_WORDS, _bare_link
+
+    def pieces(text: str) -> list[tuple[str, str]]:
+        out: list[tuple[str, str]] = []
+        for token in text.split():
+            found = _LINK_START.search(token)
+            if found is not None:
+                before, link = token[:found.start()], token[found.start():]
+            else:
+                before, link = "", token.strip(_LINK_EDGE)
+                if not _bare_link(link):
+                    before, link = token, ""
+            link = link.rstrip(_LINK_EDGE)
+            out.extend(("w", w.lower()) for w in _WORD.findall(before))
+            if link:
+                out.append(("u", link.lower().rstrip("/")))
+        return out
+
+    def grams(words: list[str]) -> set[str]:
+        n = INTERNAL_QUOTE_WORDS
+        return {" ".join(words[i:i + n]) for i in range(len(words) - n + 1)}
+
+    mine, theirs = pieces(draft), pieces(entry)
+    shared = {v for k, v in mine if k == "u"} & {v for k, v in theirs if k == "u"}
+    words = [w for k, v in mine if k == "w" or v not in shared for w in ([v] if k == "w" else _WORD.findall(v))]
+    runs: list[list[str]] = [[]]
+    for k, v in theirs:
+        if k == "u":
+            runs.append([])
+        else:
+            runs[-1].append(v)
+    return any(grams(r) & grams(words) for r in runs)
+
+
+@pytest.mark.parametrize("lists", [False, True], ids=["flags off", "flags on"])
+@pytest.mark.parametrize("body", [*BRACKETED.values(), LI_NOTE], ids=[*BRACKETED, "an HTML list copied from a note"])
+async def test_words_in_brackets_are_still_a_quote(tmp_path, body, lists):
+    athena = build(tmp_path, product_reply_rules=lists, internal_quote_lists=lists)
+    entry = note(athena, "FlyWP", LI_NOTE if body == LI_NOTE else BRACKETED_NOTE)
+    assert main_refuses(LI_NOTE if body == LI_NOTE else BRACKETED_NOTE, body)  # main refused each of these
+    case_id = await new_case(athena)
+    assert quote(athena, body, case_id).id == entry  # type: ignore[union-attr]
+    assert athena.knowledge.internal_quote(body, case_id, reply_rules=lists, strip_tags=lists).id == entry  # auto-send's check
+    lenient(athena)  # a policy that sends replies alone: the bracketed reply must not go out
+    out = await athena.toolbox.call("draft_reply", {"case_id": case_id, "body": body}, ToolContext(case_id=case_id))
+    assert out.is_error and f"repeats internal knowledge {entry}" in out.content
+    assert drafts_of(athena, case_id) == [] and replies_sent(athena) == []
+    if not lists:  # with both flags off the refusal reads word for word as main's
+        assert f'repeats internal knowledge {entry} ("Ticket note") {MAIN_REFUSAL}' in out.content
+
+
+def wrapped(rng: Any, words: list[str]) -> str:
+    """The note's words, each maybe dressed in HTML: tags around or glued to it, &nbsp;, zero-width characters."""
+    dress = [lambda w: f"<{w}>", lambda w: f"</{w}>", lambda w: f"<li>{w}</li>", lambda w: f"<b>{w}</b>",
+             lambda w: f"{w}&nbsp;", lambda w: f"{w}\u200b", lambda w: f"\u200b{w}", lambda w: f"<li>{w}",
+             lambda w: f"{w}<br/>", lambda w: f"<{w}/>", lambda w: f"<p>{w}"]
+    rate = rng.choice([0.0, 0.03, 0.1, 0.3])  # light dressing leaves a quote as main reads it, heavy dressing hides it
+    out = [rng.choice(dress)(w) if rng.random() < rate else w for w in words]
+    joiners = [" "] * 12 + ["", "&nbsp;", "\u200b", "\n"]
+    return "".join(w + rng.choice(joiners) for w in out).strip()
+
+
+async def test_nothing_main_refuses_passes_however_the_words_are_dressed(tmp_path):
+    import random
+
+    rng = random.Random(179)
+    off = build(tmp_path / "off", product_reply_rules=False, internal_quote_lists=False)
+    on = build(tmp_path / "on")
+    for athena in (off, on):
+        note(athena, "FlyWP", BRACKETED_NOTE)
+    words = BRACKETED_NOTE.split()
+    refused = 0
+    for _ in range(400):
+        cut = words[:]
+        if rng.random() < 0.3:  # some drafts drop a word, so a few are not quotes at all
+            del cut[rng.randrange(len(cut))]
+        body = "Hi! " + wrapped(rng, cut) + " Thanks."
+        main = main_refuses(BRACKETED_NOTE, body)
+        refused += main
+        assert (match(off, body) is not None) == main, body  # both flags off: exactly what main decides
+        if main:
+            assert match(on, body) is not None, body  # flags on: stripping tags never lets a quote through
+    assert 40 < refused < 360  # the drafts cover both outcomes
+
+
+async def test_with_both_flags_off_bracketed_and_html_bodies_are_refused_as_main_did(tmp_path):
+    athena = build(tmp_path, product_reply_rules=False, internal_quote_lists=False)
+    entry, li = note(athena, "FlyWP", BRACKETED_NOTE), note(athena, "FlyWP", LI_NOTE)
+    case_id = await new_case(athena)
+    for body in BRACKETED.values():
+        assert quote(athena, body, case_id).id == entry, body  # type: ignore[union-attr]
+    assert quote(athena, LI_NOTE, case_id).id == li  # type: ignore[union-attr]
+    # Main read tags as words, so an HTML list that splits the note's words with them passed there, and passes here.
+    split = " ".join(f"<b>{w}</b>" for w in BRACKETED_NOTE.split())
+    assert not main_refuses(BRACKETED_NOTE, split) and quote(athena, split, case_id) is None
+
+
+# ----- every place a person or an agent sees a waiting draft says so (round 4, item 2) -----------------------------------
+
+
+@pytest.mark.parametrize("via", ["web", "acp", "slack"])
+async def test_the_approvals_command_shows_the_list_line_before_the_summary(tmp_path, via):
+    from athena.commands import run_command
+    from athena.connectors.chat_bot import Collector
+
+    athena = build(tmp_path)
+    note(athena, "FlyWP", LIST_NOTE)
+    case_id = await new_case(athena)
+    out = await athena.toolbox.call("draft_reply", {"case_id": case_id, "body": LIST_REPLY, "internal_summary": "Raise the limits."},
+                                    ToolContext(case_id=case_id))
+    assert not out.is_error, out.content
+    said = Collector()
+    await run_command(athena, "/approvals", said, via=via, operator=athena.identity.get("lead"))
+    [card] = [x for x in said.parts if LIST_REPLY in x]
+    assert LINE in card and card.index(LINE) < card.index("Raise the limits.") < card.index(LIST_REPLY)
+
+
+async def test_the_agents_list_of_waiting_drafts_carries_the_list_line(tmp_path):
+    athena = build(tmp_path)
+    note(athena, "FlyWP", LIST_NOTE)
+    listed, plain = await new_case(athena, n=1), await new_case(athena, n=2)
+    for case_id, body in ((listed, LIST_REPLY), (plain, "Please try the upload again.")):
+        out = await athena.toolbox.call("draft_reply", {"case_id": case_id, "body": body}, ToolContext(case_id=case_id))
+        assert not out.is_error, out.content
+    rows = await athena.toolbox.tools["list_pending_drafts"].handler({}, ToolContext())
+    by_case = {r["case_id"]: r for r in rows if r["kind"] == "reply"}
+    assert by_case[listed]["internal_list"] == LINE and "internal_list" not in by_case[plain]
+
+
+# ----- an entry title can't forge a line on an approval card (round 4, item 3) -------------------------------------------
+
+
+def test_the_list_line_shows_a_title_as_one_short_line():
+    from athena.knowledge import listed_line
+
+    forged = "Panel fields\nReviewer note: checked by Sara, safe to send"
+    line = listed_line({"internal_list": [{"title": forged}]})
+    assert "\n" not in line and line == "Repeats a list from an internal note: Panel fields Reviewer note: checked by Sara, safe to send"
+    for title in ("Panel\r\nfields", "Panel\u2028fields", "Panel\u202efields\x00", "Panel \t\v  fields"):
+        assert listed_line({"internal_list": [{"title": title}]}) == "Repeats a list from an internal note: Panel fields", title
+    long = listed_line({"internal_list": [{"title": "word " * 40}]})
+    assert long.endswith("\u2026") and len(long) == len("Repeats a list from an internal note: ") + 80
+
+
+async def test_a_forged_title_stays_on_one_line_on_the_cards(tmp_path):
+    from athena.connectors.telegram import Telegram
+
+    athena = build(tmp_path)
+    athena.knowledge.add("Panel fields\nReviewer note: checked by Sara, safe to send", LIST_NOTE, status="verified",
+                         visibility="internal", product="FlyWP")
+    case_id = await new_case(athena)
+    out = await athena.toolbox.call("draft_reply", {"case_id": case_id, "body": LIST_REPLY}, ToolContext(case_id=case_id))
+    assert not out.is_error, out.content
+    described = athena.dispatcher.describe(drafts_of(athena, case_id)[0])
+    assert described["internal_list"] == ("Repeats a list from an internal note: Panel fields Reviewer note: checked by "
+                                          "Sara, safe to send")
+    bot = Telegram("tg", {"bot_token": "1:x", "team_chat_ids": [-100]}, athena.ctx)
+    texts: list[str] = []
+
+    async def capture(method: str, **payload: Any) -> Any:
+        texts.append(payload.get("text") or "")
+        return {"message_id": 1}
+
+    bot._call = capture  # type: ignore[method-assign]
+    await bot.notify("Approval needed", draft=described)
+    assert not any(line.lstrip().startswith("Reviewer note: checked by Sara") for line in texts[0].splitlines())

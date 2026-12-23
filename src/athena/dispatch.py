@@ -73,6 +73,7 @@ NOTICE_KINDS = (
     "incident",          # a monitor went down or came back up (Uptime Kuma, Alertmanager, a marketplace that can't be read)
 )
 IN_FLIGHT_GRACE = timedelta(minutes=10)
+HELPDESK_LIST_SKIP_NS = "helpdesk_list_skip"  # drafts kept out of FreeScout because they repeat a list from an internal note
 # The team notice outbox (db_notices.py). A channel that failed CIRCUIT_AFTER times in a row isn't tried with every new
 # notice (its circuit is open): new notices wait for its next try, which backs off up to an hour.
 NOTIFY_HEALTH_NS = "notify_health"
@@ -255,6 +256,14 @@ class Dispatcher:
             if ((case.meta or {}).get("helpdesk_draft") or {}).get("wait") == wait:
                 return None  # one was saved (or is being saved) for this wait already
             owner, thread_ref, connector = case.assignee, case.thread_ref, case.connector
+        if (draft.meta or {}).get("internal_list"):
+            # It repeats a list from an internal note: someone could send it from FreeScout without the warning a
+            # reviewer sees in Athena, so it stays in Athena (once per draft in the audit log, whatever its revisions).
+            if not self.db.kv_get(HELPDESK_LIST_SKIP_NS, draft.id):
+                self.db.kv_set(HELPDESK_LIST_SKIP_NS, draft.id, True)
+                self.db.audit(self.org_id, "athena", "draft.helpdesk_save_skipped", draft.case_id, draft_id=draft.id,
+                              owner=owner, reason="internal_list")
+            return None
         user = freescout_user_id(self.db, connector or "", owner)
         if user is None or not str(user).isdigit():
             self.db.audit(self.org_id, "athena", "draft.helpdesk_save_skipped", draft.case_id, draft_id=draft.id,
@@ -810,7 +819,7 @@ class Dispatcher:
             "action": d.action, "console_url": f"{self.config.web.public_url.rstrip('/')}/drafts/{d.id}", "case_link": link,
             "investigation": (d.meta or {}).get("investigation"),  # an external agent handed it over (investigations.py)
             # the claim check of this revision, if one ran, held against the product's reply rules as they are now
-            "verification": verification.view(d, verification.current_rules(self.config, self.db, d.case_id)),
+            "verification": verification.view_for(self.config, self.db, d),
         }
         if listed := listed_line(d.meta):  # a reply that repeats a list from an internal note: the reviewer reads it first
             out["internal_list"] = listed

@@ -79,14 +79,16 @@ def rules_of(product: Product | None) -> str:
 # and closers take turns. Any other line with three backticks in a row (a fence in a list item, a four-backtick fence,
 # a closer with text after it, ```code``` in a sentence or inside a block) or a block left open makes the whole text
 # ambiguous: then nothing in it is approved until a person fixes it (CODE_BLOCK_PROBLEM). So does a line that starts
-# with ~~~ (another fence some editors draw as a block) and an HTML comment (<!--), which can hide a fence from the
-# person reading the rules. One or two backticks are ordinary text.
+# with ~~~ (another fence some editors draw as a block), an HTML comment (<!--), which can hide a fence from the
+# person reading the rules, and HTML's own blocks (<pre, <code), which can wrap a fence. One or two backticks are
+# ordinary text.
+_HTML_BLOCK = re.compile(r"<!--|<pre|<code", re.IGNORECASE)
 _FENCE_OPEN = re.compile(r" {0,3}```[^`]*")
 _FENCE_CLOSE = re.compile(r" {0,3}```[ \t]*")
 CODE_BLOCK_PROBLEM = ("A code block in these rules isn't written in a way Athena can read, so no wording in them counts as "
                       "approved for customers. Put ``` alone on the lines before and after each block (a word such as "
-                      "text may follow the opening one), use three backticks nowhere else, and leave out ~~~ fences and "
-                      "<!-- comments.")
+                      "text may follow the opening one), use three backticks nowhere else, and leave out ~~~ fences, "
+                      "<!-- comments and <pre> or <code> tags.")
 
 
 def _code_blocks(rules: str | None) -> list[str] | None:
@@ -94,7 +96,7 @@ def _code_blocks(rules: str | None) -> list[str] | None:
     blocks: list[str] = []
     inside: list[str] | None = None
     lines = (rules or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    if "<!--" in (rules or "") or any(line.lstrip().startswith("~~~") for line in lines):
+    if _HTML_BLOCK.search(rules or "") or any(line.lstrip().startswith("~~~") for line in lines):
         return None
     for line in lines:
         if inside is None and _FENCE_OPEN.fullmatch(line):

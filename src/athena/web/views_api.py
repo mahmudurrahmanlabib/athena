@@ -350,7 +350,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
                               "internal": bool(k and k.visibility == "internal")})
         # Plain lines keep their {text, url}; an external agent's items add where each came from and whether it was checked.
         evidence = [{k: v for k, v in evidence_view(e).items() if k in ("text", "url") or v is not None} for e in (d.evidence or [])]
-        checked = verification.view(d, verification.current_rules(athena.config, athena.db, d.case_id))  # features.draft_verification
+        checked = verification.view_for(athena.config, athena.db, d)  # features.draft_verification
         return {
             "id": d.id, "revision": d.revision, "content_hash": d.content_hash, "kind": d.kind, "kind_words": word,
             "title": title, "status": d.status, "level": level, "level_words": LEVEL_WORDS.get(level, f"Level {level}"),

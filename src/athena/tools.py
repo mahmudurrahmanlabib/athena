@@ -588,6 +588,10 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         how the draft repeats it and the draft's repeated words, so the writer can see what to reword (issue #179).
         Returns the meta the draft is created with (knowledge.reply_check)."""
         found, meta = reply_check(athena.knowledge, athena.config, body, case_id)
+        if found is not None and not (athena.config.feature("internal_quote_lists") or athena.config.feature("product_reply_rules")):
+            quoted = found.entry  # both flags off: the refusal reads as it always has
+            raise ValueError(f"this draft repeats internal knowledge {quoted.id} (\"{quoted.title[:80]}\") word for word. "
+                             "Internal entries are for the team: say it in your own words, with only what the customer needs.")
         if found is not None:
             quoted = found.entry
             advice = ("Internal entries are for the team: say it in your own words, with only what the customer needs."
@@ -732,7 +736,8 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
 
     async def list_drafts(i: dict[str, Any], ctx: ToolContext) -> Any:
         return [{"id": d.id, "case_id": d.case_id, "kind": d.kind, "revision": d.revision, "level": d.required_level,
-                 "created_at": _iso(d.created_at), "body": d.body[:400]} for d in athena.dispatcher.pending(scope=tool_scope(athena, ctx))]
+                 "created_at": _iso(d.created_at), **({"internal_list": x} if (x := listed_line(d.meta)) else {}),
+                 "body": d.body[:400]} for d in athena.dispatcher.pending(scope=tool_scope(athena, ctx))]
 
     evidence = {"type": "array", "items": S, "description": "Concrete, checkable evidence (check output, log line, deploy id, customer confirmation)."}
     return [

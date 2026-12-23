@@ -646,10 +646,16 @@ def current_rules(config: Any, db: Any, case_id: str | None) -> str | None:
         return product_voice.rules_of(s.get(Product, case.product_id) if case is not None and case.product_id else None)
 
 
-def view(draft: Any, rules_now: str | None = None) -> dict[str, Any] | None:
+def view_for(config: Any, db: Any, draft: Any) -> dict[str, Any] | None:
+    """view, as every approval surface shows it on this install (reply rules on or off, as they are now)."""
+    return view(draft, current_rules(config, db, draft.case_id), rules_on=config.feature("product_reply_rules"))
+
+
+def view(draft: Any, rules_now: str | None = None, *, rules_on: bool = True) -> dict[str, Any] | None:
     """The check as the console and the chat app show it, bounded: status, reason in words, counts, warning, claims.
     `rules_now`: the product's reply rules today (current_rules). The check says the rules were kept only when they are
-    still the ones it read; when they changed since, it says so instead (rules_changed). Without them, it says neither."""
+    still the ones it read; when they changed since, it says so instead (rules_changed). Without them, it says neither.
+    With reply rules off (`rules_on` False) it says nothing about rules at all, not even what an earlier check found."""
     found = of(draft)
     if found is None:
         return None
@@ -678,8 +684,8 @@ def view(draft: Any, rules_now: str | None = None) -> dict[str, Any] | None:
         "rules_changed": changed,
         "rule_violations": [{k: str(x.get(k) or "")[:MAX_RULE] for k in ("rule", "quote", "note")}
                             for x in found.get("rule_violations") or [] if isinstance(x, dict)][:MAX_VIOLATIONS]
-        if status == "verified" else [],
-        "rules_warning": str(found.get("rules_warning") or "")[:300] or None if status == "verified" else None,
+        if status == "verified" and rules_on else [],
+        "rules_warning": str(found.get("rules_warning") or "")[:300] or None if status == "verified" and rules_on else None,
     }
 
 

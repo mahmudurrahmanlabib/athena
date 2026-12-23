@@ -62,10 +62,11 @@ def _bare_link(token: str) -> bool:
             and all(_HOST_LABEL.fullmatch(label) for label in labels))
 
 
-def _pieces(text_: str) -> list[tuple[str, str]]:
-    """A text as ("w", word) and ("u", link) pieces in order. A link is lower-cased without its trailing slash."""
+def _pieces(text_: str, plain: bool = False) -> list[tuple[str, str]]:
+    """A text as ("w", word) and ("u", link) pieces in order. A link is lower-cased without its trailing slash.
+    `plain`: bare HTML tags read as spaces (the second reading, see _BARE_TAG); else every character as written."""
     out: list[tuple[str, str]] = []
-    for token in _plain(text_).split():
+    for token in (_plain(text_) if plain else text_).split():
         found = _LINK_START.search(token)
         if found is not None:
             before, link = token[:found.start()], token[found.start():]
@@ -107,10 +108,10 @@ def _grams(words: list[str]) -> set[str]:
     return {" ".join(words[i:i + n]) for i in range(len(words) - n + 1)}
 
 
-def _text_grams(body: str, shared: set[str]) -> set[str]:
+def _text_grams(body: str, shared: set[str], plain: bool = False) -> set[str]:
     """Every run of words in a text the draft may repeat (a public entry, an earlier reply, approved wording): each
     stretch between its links, and its words with the links the draft shares skipped, as the draft's are read."""
-    pieces = _pieces(body)
+    pieces = _pieces(body, plain)
     out: set[str] = set()
     for run in (*_entry_runs(pieces), _draft_words(pieces, shared)):
         out |= _grams(run)
@@ -148,8 +149,11 @@ _SECRET_WORDS = frozenset((
     "auth").split())
 _IN_ITEM = re.compile(r"[ \t]+")
 _ENTRY_SEPARATOR = re.compile(r"[ \t]*[,;|][ \t]*|[ \t]*\r?\n[ \t]*[-*+\u2022][ \t]+")
-# Bare HTML tags (<b>, </code>, <li>, <br/>) are layout, not words: both texts read each as a space, so a reply in HTML
-# and the same reply in markdown are checked alike. A tag with attributes stays text: its words could hide wording.
+# Bare HTML tags (<b>, </code>, <li>, <br/>) are layout, so a reply in HTML and the same reply in markdown should be
+# checked alike. But a "tag" can be any word in brackets ("<finance>"), so stripping them can never be the only reading:
+# every text is first read exactly as written (each tag's name a word), and with features.internal_quote_lists it is
+# read a second time with bare tags as spaces. A reply is refused when either reading finds a quote; each reading's
+# exceptions only ever turn its own refusal into a pass. A tag with attributes stays text in both readings.
 _BARE_TAG = re.compile(r"</?[A-Za-z][A-Za-z0-9]{0,9}[ \t]*/?>")
 # How much work the list check may do, per word of the reply and the entry together. Real lists need about two; a
 # text that repeats itself over and over runs out and is read as a quote, so the check stays linear.
@@ -170,8 +174,8 @@ class _Words:
     """A text's words (lower-cased, and as written), what stands between each word and the next, and where each run of
     INTERNAL_QUOTE_WORDS words starts."""
 
-    def __init__(self, text_: str) -> None:
-        plain = _plain(text_)
+    def __init__(self, text_: str, plain: bool = True) -> None:
+        plain = _plain(text_) if plain else text_
         found = list(_WORD.finditer(plain))
         self.written = [m.group() for m in found]
         self.words = [w.lower() for w in self.written]
@@ -360,8 +364,9 @@ def reply_check(store: KnowledgeStore, config: Any, text_: str, case_id: str | N
     meta to create the draft with. Lists of labels (#179) count only with features.internal_quote_lists, and a reply that
     passes only through one carries meta "internal_list": the dispatcher then makes a person approve it, whatever the
     policy lets run on its own (Dispatcher.needs_person), and every approval card says so."""
-    found, listed = store.check(text_, case_id, a_person_reads=config.feature("internal_quote_lists"),
-                                reply_rules=config.feature("product_reply_rules"))
+    lists = config.feature("internal_quote_lists")
+    found, listed = store.check(text_, case_id, a_person_reads=lists, reply_rules=config.feature("product_reply_rules"),
+                                strip_tags=lists)
     if found is not None or not listed:
         return found, {}
     return None, {"internal_list": [x.meta() for x in listed[:5]]}
@@ -372,8 +377,16 @@ def listed_line(meta: dict[str, Any] | None) -> str:
     listed = [x for x in (meta or {}).get("internal_list") or [] if isinstance(x, dict)]
     if not listed:
         return ""
-    titles = "; ".join(str(x.get("title") or x.get("knowledge_id") or "")[:120] for x in listed)
+    titles = "; ".join(_one_line(str(x.get("title") or x.get("knowledge_id") or "")) for x in listed)
     return f"Repeats a list from an internal note: {titles}"
+
+
+def _one_line(title: str, limit: int = 80) -> str:
+    """An entry title as one short line: a title's line breaks or control characters must not forge another line (a
+    "Reviewer note: …") on an approval card."""
+    title = "".join(" " if unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") else c for c in title)
+    title = " ".join(title.split())
+    return title if len(title) <= limit else title[:limit - 1].rstrip() + "…"
 
 
 class KnowledgeError(ValueError):
@@ -698,9 +711,9 @@ class KnowledgeStore:
         return live.version + 1
 
     def internal_quote(self, text_: str, case_id: str | None = None, *, a_person_reads: bool = False,
-                       reply_rules: bool = False) -> Knowledge | None:
+                       reply_rules: bool = False, strip_tags: bool = False) -> Knowledge | None:
         """The internal entry a customer-facing text repeats word for word, if any (check)."""
-        found = self.check(text_, case_id, a_person_reads=a_person_reads, reply_rules=reply_rules)[0]
+        found = self.check(text_, case_id, a_person_reads=a_person_reads, reply_rules=reply_rules, strip_tags=strip_tags)[0]
         return found.entry if found is not None else None
 
     def internal_match(self, text_: str, case_id: str | None = None, *, a_person_reads: bool = False,
@@ -709,7 +722,7 @@ class KnowledgeStore:
         return self.check(text_, case_id, a_person_reads=a_person_reads, reply_rules=reply_rules)[0]
 
     def check(self, text_: str, case_id: str | None = None, *, a_person_reads: bool = False,
-              reply_rules: bool = False) -> tuple[InternalQuote | None, list[ListedFrom]]:
+              reply_rules: bool = False, strip_tags: bool = False) -> tuple[InternalQuote | None, list[ListedFrom]]:
         """The internal entry a customer-facing text repeats (INTERNAL_QUOTE_WORDS words in a row), with the repeated
         words, or None; and the entries it repeats only as a list of labels. A matched run of words doesn't count when:
         - it is a link the entry also has: linking the same public doc as a ticket note is not quoting it (#88);
@@ -723,8 +736,21 @@ class KnowledgeStore:
         - (with `a_person_reads`) it lies inside a list of short labels in the entry, such as the field names of a
           settings form (#179; see LIST_ITEM_WORDS). Off unless the caller says a person reads this exact text before it
           goes out: reply_check is the one caller that does, and it makes sure of it.
-        Each exception covers only the runs it matches: the rest of the text is still checked."""
-        pieces = _pieces(text_)
+        Each exception covers only the runs it matches: the rest of the text is still checked. The text is read as
+        written, and with `strip_tags` a second time with bare HTML tags as spaces (_BARE_TAG): either reading's quote
+        refuses it."""
+        listed: dict[str, ListedFrom] = {}
+        for plain in (False, True) if strip_tags else (False,):
+            found, more = self._check_reading(text_, case_id, plain, a_person_reads=a_person_reads, reply_rules=reply_rules)
+            if found is not None:
+                return found, []
+            listed.update((x.entry_id, x) for x in more if x.entry_id not in listed)
+        return None, list(listed.values())
+
+    def _check_reading(self, text_: str, case_id: str | None, plain: bool, *, a_person_reads: bool,
+                       reply_rules: bool) -> tuple[InternalQuote | None, list[ListedFrom]]:
+        """check, for one reading of the texts (`plain`: bare HTML tags as spaces; else as written)."""
+        pieces = _pieces(text_, plain)
         links = {value for kind, value in pieces if kind == "u"}
         everything = _grams(_draft_words(pieces, set()))  # no shared link: every link read as words
         if not everything:
@@ -739,7 +765,7 @@ class KnowledgeStore:
             for entry in s.scalars(stmt):
                 learned = qa_parts(entry.body)  # its question is a customer's words: repeating those quotes nothing of ours
                 said = learned[1] if learned else entry.body
-                entry_pieces = _pieces(said)
+                entry_pieces = _pieces(said, plain)
                 shared = links & {value for kind, value in entry_pieces if kind == "u"}
                 grams = _grams(_draft_words(pieces, shared)) if shared else everything
                 quoted = {g for run in _entry_runs(entry_pieces) for g in _grams(run) if g in grams}
@@ -748,16 +774,16 @@ class KnowledgeStore:
                 # Everything below is read only once a reply matched an internal entry, and once per set of shared links.
                 key = frozenset(shared)
                 if (entry.product_id, key) not in public:
-                    public[(entry.product_id, key)] = self._public_grams(s, entry.product_id, shared)
+                    public[(entry.product_id, key)] = self._public_grams(s, entry.product_id, shared, plain)
                 quoted -= public[(entry.product_id, key)]
                 if quoted and case_id:
                     if key not in on_case:
-                        on_case[key] = self._case_grams(s, case_id, shared, reply_rules=reply_rules)
+                        on_case[key] = self._case_grams(s, case_id, shared, plain, reply_rules=reply_rules)
                     quoted -= on_case[key]
                 kind = "prose"
                 if quoted and a_person_reads:  # only now is the entry read for lists: once per matched entry
-                    draft_words = draft_words or _Words(text_)
-                    entry_words = _Words(said)
+                    draft_words = draft_words or _Words(text_, plain)
+                    entry_words = _Words(said, plain)
                     kind, runs = _list_runs(draft_words, entry_words, quoted)
                     if not kind:
                         listed.append(ListedFrom(entry.id, entry.title or "", _labels(entry_words, runs)))
@@ -766,17 +792,17 @@ class KnowledgeStore:
                     return InternalQuote(entry=entry, words=_words_of(quoted, _draft_words(pieces, shared)), kind=kind), listed
         return None, listed
 
-    def _public_grams(self, s: Any, product_id: str | None, shared: set[str]) -> set[str]:
+    def _public_grams(self, s: Any, product_id: str | None, shared: set[str], plain: bool = False) -> set[str]:
         """Every run of words in the product's verified public entries. Read only once a reply matched an internal one."""
         out: set[str] = set()
         for body in s.scalars(select(Knowledge.body).where(
                 Knowledge.org_id == self.org_id, Knowledge.product_id == product_id, Knowledge.status == "verified",
                 Knowledge.customer_id.is_(None), or_(Knowledge.visibility.is_(None), Knowledge.visibility != "internal"))):
             said = qa_parts(body)
-            out |= _text_grams(said[1] if said else body, shared)
+            out |= _text_grams(said[1] if said else body, shared, plain)
         return out
 
-    def _case_grams(self, s: Any, case_id: str, shared: set[str], *, reply_rules: bool = False) -> set[str]:
+    def _case_grams(self, s: Any, case_id: str, shared: set[str], plain: bool = False, *, reply_rules: bool = False) -> set[str]:
         """Runs of words a draft on this case may repeat: the approved wording in its product's reply rules (with
         `reply_rules`), and the replies already sent on it whose text Athena has."""
         case = s.get(Case, case_id)
@@ -786,10 +812,10 @@ class KnowledgeStore:
         product = s.get(Product, case.product_id) if case.product_id and reply_rules else None
         if product is not None:
             for wording in approved_wording(product.reply_rules):
-                out |= _text_grams(wording, shared)
+                out |= _text_grams(wording, shared, plain)
         for body in s.scalars(select(Message.body).where(Message.case_id == case_id, Message.direction == "outbound")):
             if body:
-                out |= _text_grams(body, shared)
+                out |= _text_grams(body, shared, plain)
         return out
 
     def set_status(self, entry_id: str, status: str, actor: str) -> Knowledge | None:

@@ -89,7 +89,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     templates.env.filters["evidence_view"] = evidence_view  # a draft's evidence is plain lines or {claim, source, link, checked}
     # The claim check of a draft's revision, if one ran, held against its product's reply rules as they are now.
     templates.env.filters["listed_line"] = listed_line  # a reply that repeats a list from an internal note (knowledge.py)
-    templates.env.filters["verification_view"] = lambda d: verification.view(d, verification.current_rules(athena.config, athena.db, d.case_id))
+    templates.env.filters["verification_view"] = lambda d: verification.view_for(athena.config, athena.db, d)
 
     @app.middleware("http")
     async def _revalidate_static(request: Request, call_next: Any) -> Response:

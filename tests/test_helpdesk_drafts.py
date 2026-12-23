@@ -150,3 +150,20 @@ def test_a_published_reply_closes_the_loop(tmp_path, monkeypatch, fake):
         assert s.scalar(select(Case.first_response_at).where(Case.id == case.id)) is not None
     [replied] = audits(athena, "case.replied_in_helpdesk")
     assert replied.detail["drafts_set_aside"] == [d.id]
+
+
+def test_a_reply_repeating_an_internal_list_stays_in_athena(tmp_path, monkeypatch, fake):
+    athena = world(tmp_path, monkeypatch, fake, owner=SAM)
+    case = case_for(athena, "11")
+    listed = {"internal_list": [{"entry_id": "k1", "title": "Panel fields", "words": 14}]}
+    d = athena.dispatcher.create_draft(kind="reply", body="Hi! Set these:\n- Max upload\n- Memory limit", case_id=case.id,
+                                       meta=listed)
+    d = asyncio.run(athena.dispatcher.submit(d))
+    # Sent from FreeScout it would skip the warning a reviewer sees in Athena, so it is not saved there.
+    assert thread_posts(fake) == [] and "helpdesk_draft" not in (draft(athena, d.id).meta or {})
+    assert asyncio.run(athena.dispatcher.save_in_helpdesk(draft(athena, d.id))) is None  # asked again: still skipped
+    [skipped] = audits(athena, "draft.helpdesk_save_skipped")  # and audited once
+    assert skipped.detail == {"draft_id": d.id, "owner": "sam", "reason": "internal_list"}
+    # A plain revision for the same wait is saved as usual.
+    draft_reply(athena, "Hi! Clear the export cache under Settings, then try again.")
+    assert [p["text"] for p in thread_posts(fake)] == ["Hi! Clear the export cache under Settings, then try again."]

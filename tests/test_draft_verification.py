@@ -686,3 +686,19 @@ async def test_the_check_and_auto_send_read_rules_with_block_tags_the_same_way(t
     product = athena.products.get(klasio)
     assert found["rules_checked"] is True and found["rules_hash"] == product_voice.rules_hash(product_voice.rules_of(product))
     assert _rules_broken(d, product) == ""  # the tags the check never saw don't read as a change to the rules
+
+
+async def test_with_reply_rules_turned_off_old_rule_findings_are_no_longer_shown(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    athena = build(tmp_path, verifier=[response(text_block(RULED))], products=["Klasio"])
+    d = await draft(athena, await ruled_case(athena))
+    assert "Breaks the team's rules" in verification.card_line(athena.dispatcher.describe(d)["verification"])
+    athena.config.features["product_reply_rules"] = False
+    described = athena.dispatcher.describe(checked(athena, d.id))["verification"]
+    assert described["rule_violations"] == [] and described["rules_warning"] is None
+    assert "rules" not in verification.card_line(described)
+    with TestClient(create_app(athena, run_loop=False)) as c:
+        page = c.get(f"/drafts/{d.id}", auth=("agent", "agent-token")).text
+        [row] = [x for x in c.get("/api/approvals", auth=("agent", "agent-token")).json()["drafts"] if x["id"] == d.id]
+    assert RULE not in page and "Reply rules:" not in page
+    assert row["verification"]["rule_violations"] == [] and not any("reply rules" in w for w in row["warnings"])
