@@ -63,7 +63,7 @@
               <span class="row-meta">{{ kind_labels.get(s.kind, s.kind) }} · {{ s.schedule }} · {{ s.pages }} {{ 'page' if s.pages == 1 else 'pages' }}{% if s.last_synced_at %} · read {{ s.last_synced_at.replace('T', ' ') }} UTC{% endif %}</span>
               {% if s.last_error %}<span class="row-meta" style="color:var(--bad-tx)">{{ s.last_error }}</span>{% endif %}
             </span>
-            <span class="row-end">{{ pj.trust(s.trust) }}{% if s.status == 'failed' %}{{ ui.pill('Failed', 'bad') }}{% elif s.status == 'syncing' %}{{ ui.pill('Reading', 'info') }}{% endif %}</span>
+            <span class="row-end">{{ pj.trust(s.trust) }}{% if s.settings.get('pending_approval') %}{{ ui.pill('Waiting for approval', 'warn') }}{% elif s.status == 'failed' %}{{ ui.pill('Failed', 'bad') }}{% elif s.status == 'syncing' %}{{ ui.pill('Reading', 'info') }}{% endif %}</span>
           </li>
           {% endfor %}
         </ul>

@@ -46,6 +46,7 @@
 {% if done %}{{ ui.callout(done ~ ".", 'ok', role='status') }}{% endif %}
 {% if error %}{{ ui.callout(error ~ ".", 'bad', role='alert') }}{% endif %}
 {% if not editable %}{{ ui.callout("Only Admins change these. You can see what each role may do.", 'info', icon='eye') }}{% endif %}
+{% if not m.per_product %}{{ ui.callout("Per-product access is off (features: team_scope), so nobody is limited to some products. That's why adding knowledge, setting goals and editing products start off for Engineers. Turn one on and every Engineer can use it on every product.", 'warn') }}{% endif %}
 
 <div class="rp-wrap">
 <form method="post" action="/settings/roles" id="rp-form">
@@ -113,7 +114,7 @@
 {% if editable %}
 <form method="post" action="/settings/roles/reset" id="rp-reset" class="rp-actions" data-confirm="Put every role back to its defaults? Leads, Engineers and Viewers get the default permissions and caps again.">
   <input type="hidden" name="token" value="{{ csrf }}">
-  <span class="meta">Defaults: Leads do everything but change an Admin (up to L4), Engineers work and look after their products (up to L3), Viewers see everything and change nothing.</span>
+  <span class="meta">Defaults: Leads do everything but change an Admin (up to L4), Engineers work{{ ' and look after' if m.per_product else '' }} their products (up to L3), Viewers see everything and change nothing.</span>
   <button type="submit" class="danger sm"{% if not m.customized %} disabled{% endif %}>Reset to defaults</button>
 </form>
 {% endif %}

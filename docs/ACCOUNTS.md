@@ -63,13 +63,15 @@ What a Lead, an Engineer and a Viewer may do is set by an Admin in **Settings �
 | Approves customer replies | on | on | off | approving, editing, rejecting drafts and actions, up to the cap |
 | Chats with tools that change things | on | on | off | chat tools and slash commands that change something |
 | Adds and verifies knowledge | on | on | off | additions verified at once; verify, edit, place others' entries |
-| Sets goals, routines and watched pages | on | on | off | goals, routines, tech watch, watched pages |
+| Sets goals, routines and watched pages | on | on | off | goals, routines (including those that message customers without a person approving: the acknowledgment, the survey, and follow-ups when `policy.followups_require_approval` is off), tech watch, watched pages |
 | Adds and edits products | on | on | off | products, their sources, settings and inboxes. Who works them needs Manages People. Turning the auto-send allowance down; only Admins and Leads turn it up |
 | Manages People | on | off | off | invite, roles, products, levels, reset and disable (never an Admin, never above their own role) |
 | Changes Settings and Configuration | on | off | off | Access, Configuration (never the athena.yaml reviewers), retention, Background, setup |
 | Manages connections, services and Health | on | off | off | connections, the team's voice, n8n and monitoring, Health checks. The browser is the exception: only Admins change it or its sites; others with this switch can look and run its test |
 | Changes anything at all | on | on | off | off: read-only, whatever else is on (own password, 2FA and chat still work) |
 | Approval cap | L4 | L3 | L0 | people at a role's cap move with a raised cap; a lower level set for one person stays |
+
+**Turn on `team_scope` before Engineers look after products.** The three Engineer defaults for knowledge, goals and products hold only with `features: {accounts: true, team_scope: true}`. Without `team_scope` nobody is limited to some products, so the three start off for Engineers, and the page says so. If an Admin turns one on there, every Engineer can use it on every product. A saved choice stays when `team_scope` is turned off later, so check the Engineer column first.
 
 Guardrails no setting changes: Admins always have everything (L5); only Admins change permissions; only Admins change, disable, delete or reset an Admin or make someone an Admin, and nobody else changes someone above their own role or gives a role above their own; the athena.yaml reviewers stay Admin-only; only Admins and Leads lower the approval level of a destructive tool, or reduce how many people approve an L5 action, whoever holds `settings`; only Admins and Leads raise a product's auto-send allowance or lower one of its action levels; someone who sees only some products never takes an inbox that works for another product ([FEATURES.md](FEATURES.md), Per-product action levels, and [CONNECTORS.md](CONNECTORS.md), MCP servers); nobody approves above L5; there is always at least one enabled Admin.
 
@@ -86,9 +88,10 @@ With `features: {accounts: true, team_scope: true}`, **access is per person** (P
 - **Engineers look after their own products** (`knowledge`, `goals` and `products`, on by default). What they change stays on the products they work:
   - An inbox can join their product only if no product uses it yet, or it is already on a product they work. Someone narrowed to some inboxes can move only those. An inbox they can't take shows as unavailable, with the reason and without the other product's name. A refused form saves nothing.
   - A product they add is theirs to work. It can't copy a product they don't see, take an inbox another product uses, or borrow the name another product's mailboxes go by.
-  - Knowledge and watched pages need one of their products. What counts for every product (pages without a product, the watch mode, the tech watch hour) and MCP server sources stay with people who see every product. A repository only another product uses can't be added as a source or to the tech watch.
+  - Knowledge and watched pages need one of their products. What counts for every product (pages without a product, the watch mode, the tech watch hour) and MCP server sources stay with people who see every product. A repository only another product uses can't be added as a source or to the tech watch. One no product uses yet waits in Knowledge → Sources until someone who sees every product approves it.
+  - New tickets from an inbox they add follow the product's auto-send setting. An inbox that also serves another product stays where it is: they can't take it off, because they couldn't add it back.
 - An inbox with no product keeps its earlier cases where they are when it joins one. New cases go to that product's people.
-- Without `team_scope` these assignments are still recorded (and used for project switchers and people's mornings), but everyone sees every project's cases.
+- Without `team_scope` these assignments are still recorded (and used for project switchers and people's mornings), but everyone sees every project's cases, and whoever holds `products`, `goals` or `knowledge` changes every product.
 - Cases with no product yet are visible to Engineers too, so someone triages them. To keep them from Engineers, turn off `unassigned_cases_visible` in Settings → Access.
 - **Scope is enforced in the queries and in the gate**, not only hidden in the UI:
   - the JSON API and the console

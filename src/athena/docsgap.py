@@ -23,7 +23,7 @@ from sqlalchemy import select
 
 from . import routines
 from .db import Case, Customer, Draft, Knowledge, Message, Product, now
-from .db_sources import ProductSource
+from .db_sources import ProductSource, approved
 from .evidence import as_list
 from .investigations import evidence_text
 from .issues import _repo_from_url
@@ -163,7 +163,7 @@ class DocsGaps:
                 for src in s.scalars(select(ProductSource).where(ProductSource.product_id == product_id,
                                                                  ProductSource.kind == "github_repo")):
                     st = src.settings or {}
-                    if st.get("docs") and src.url and _repo_from_url(src.url):
+                    if approved(src) and st.get("docs") and src.url and _repo_from_url(src.url):
                         return _repo_from_url(src.url) or "", str(st.get("docs_path") or "").strip("/")
                 p = s.get(Product, product_id)
                 named = (p.settings or {}).get("docs_repo") if p else None

@@ -39,6 +39,7 @@ from .. import permissions, product_reach
 from ..accounts import ROLE_LABELS, AccountError, NotAllowed
 from ..config import Reviewer
 from ..db import Case, Knowledge, Product, now
+from ..db_sources import approved
 from ..dispatch import DispatchError
 from ..identity import actor_role, read_only
 from ..knowledge_coverage import coverage
@@ -62,9 +63,10 @@ from ..projects import (
     save_logo,
 )
 from ..scope import scope_for
-from ..sources import _GH_TREE, MAX_UPLOAD_BYTES, UPLOAD_TYPES, SourceError, hidden_upload
+from ..sources import _GH_TREE, MAX_UPLOAD_BYTES, UPLOAD_TYPES, SourceError, hidden_upload, settings_refusal
 from ..tool_levels import may_lower
 from . import forms, ui
+from .knowledge import is_lead as verifies_knowledge
 from .ui import SettingsLink, add_settings_link
 
 if TYPE_CHECKING:
@@ -222,6 +224,10 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         """Who lets Athena send more on her own: customers get those replies without a person reading them first."""
         return is_admin(r) and may_lower(actor_role(athena.identity, r.id))
 
+    def may_verify(r: Reviewer) -> bool:
+        """Who verifies or rejects what Athena learned: the Knowledge page's rule ("Adds and verifies knowledge")."""
+        return verifies_knowledge(principal(r))
+
     def may_revise(r: Reviewer) -> bool:
         """Who edits a proposal or sends it back (onboarding.revise checks the same)."""
         return is_lead(r) and principal(r).max_level >= Level.PRIVILEGED
@@ -262,17 +268,27 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
                 settings = json.loads(settings or "{}")
             except ValueError as e:
                 raise HTTPException(400, f"settings must be JSON: {e}") from e
+        if not_theirs := settings_refusal(settings, admin=getattr(principal(r), "role", None) == "admin"):
+            raise HTTPException(*not_theirs)
         refused = product_reach.source_refusal(athena, principal(r), kind=str(payload.get("kind") or ""), url=payload.get("url"),
                                                mcp_server=payload.get("mcp_server"))
         if refused:
             raise HTTPException(403, refused)
+        terms = product_reach.source_terms(athena, principal(r), kind=str(payload.get("kind") or ""), url=payload.get("url"),
+                                           schedule=payload.get("schedule") or "nightly", settings=settings)
         try:
             src = athena.sources.add(p.id, kind=str(payload.get("kind") or ""), url=payload.get("url"), mcp_server=payload.get("mcp_server"),
-                                     trust=payload.get("trust") or None, schedule=payload.get("schedule") or "nightly",
-                                     settings=settings, actor=r.id)
+                                     trust=payload.get("trust") or None, actor=r.id, **terms)
         except SourceError as e:
             raise HTTPException(400, str(e)) from e
         return source_rows([src], {})[0]
+
+    def add_reached(product_id: str, me: Any, notices: list[str], *, kind: str, url: str, schedule: str = "nightly") -> None:
+        """A new product's source, waiting for approval when this person can't have Athena read it yet."""
+        src = athena.sources.add(product_id, kind=kind, url=url, actor=me.id,
+                                 **product_reach.source_terms(athena, me, kind=kind, url=url, schedule=schedule))
+        if not approved(src):
+            notices.append(f"{url[:80]}: {product_reach.REPO_WAITS}")
 
     def start(p: Product, r: Reviewer) -> None:
         try:
@@ -291,13 +307,15 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
 
     def inbox_rows(r: Reviewer) -> list[dict[str, Any]]:
         """Every inbox, with why this person can't add it to a product ("" when they can). `title` is its name, left out
-        when that would tell them about a product they can't see; `kept`: attached or not, it isn't theirs to change."""
+        when that would tell them about a product they can't see; `ref` is what a form sends for it."""
         rows, me = inboxes(), principal(r)
         blocked = product_reach.inbox_blocks(athena, me, rows)
         hidden = product_reach.hidden_words(athena, me) if blocked else set()
-        return [{**row, "blocked": blocked.get(row["name"], ""), "kept": blocked.get(row["name"]) == product_reach.INBOX_NOT_YOURS,
-                 "title": "" if row["name"] in blocked and any(w in slugify(row["name"]) for w in hidden) else row["name"]}
-                for row in rows]
+        out = []
+        for row in rows:
+            title = "" if row["name"] in blocked and any(w in slugify(row["name"]) for w in hidden) else row["name"]
+            out.append({**row, "blocked": blocked.get(row["name"], ""), "title": title, "ref": title or f"id:{row['id']}"})
+        return out
 
     def people(r: Reviewer | None = None) -> list[dict[str, Any]]:
         """Everyone; for a form, only when `r` may change who works a product."""
@@ -331,7 +349,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
             st = rec.settings or {}
             where = next((str(st[k]) for k in ("mailbox", "mailbox_id", "website_id", "inbox_id", "url", "base_url", "imap_host")
                           if st.get(k)), "")
-            rows.append({"name": rec.name, "type": rec.type, "brand": brand, "label": label, "product_id": rec.product_id,
+            rows.append({"id": rec.id, "name": rec.name, "type": rec.type, "brand": brand, "label": label, "product_id": rec.product_id,
                          "enabled": rec.enabled, "where": host(where) or where})
         return rows
 
@@ -376,12 +394,14 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         products is refused an inbox that isn't free or theirs, before anything is saved. `product_id` None: a product
         that isn't there yet."""
         rows = inbox_rows(r)
+        by_ref = {x["ref"]: x["name"] for x in rows}  # an inbox shown without its name is sent by its id
+        names = {by_ref.get(n, n) for n in names}
         adding = [x for x in rows if x["name"] in names and (product_id is None or x["product_id"] != product_id)]
         dropping = [x for x in rows if x["name"] not in names and product_id is not None and x["product_id"] == product_id]
         if product_reach.limited(principal(r)):
             if names - {x["name"] for x in rows} or any(x["blocked"] for x in adding):
                 raise NotAllowed(product_reach.INBOX_REFUSED)
-            if any(x["blocked"] == product_reach.INBOX_NOT_YOURS for x in dropping):
+            if any(x["blocked"] for x in dropping):
                 raise NotAllowed(product_reach.INBOX_KEPT)
         return [*((x["name"], product_id) for x in adding), *((x["name"], None) for x in dropping)]
 
@@ -426,7 +446,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
 
     def cards(r: Reviewer) -> list[dict[str, Any]]:
         scope = scope_for(athena.identity.get(r.id))
-        all_inboxes, counts, today = inboxes(), entry_counts(), today_counts()
+        all_inboxes, counts, today = inbox_rows(r), entry_counts(), today_counts()
         return [card(p, all_inboxes=all_inboxes, counts=counts, today=today)
                 for p in sorted(athena.products.all(), key=lambda x: (x.name or x.slug).lower()) if scope.allows(p.id)]
 
@@ -1077,12 +1097,12 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         notices: list[str] = []
         for kind, url, schedule in public:
             try:
-                athena.sources.add(product_id, kind=kind, url=url, schedule=schedule, actor=r.id)
+                add_reached(product_id, me, notices, kind=kind, url=url, schedule=schedule)
             except SourceError as e:
                 notices.append(f"{url[:80]}: {e}")
         if github:
             try:
-                athena.sources.add(product_id, kind="internal_kb", url=github, actor=r.id)
+                add_reached(product_id, me, notices, kind="internal_kb", url=github)
             except SourceError as e:
                 notices.append(str(e))
         if mcp_server:
@@ -1183,7 +1203,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         p = visible(product_id, r)
         setup = in_setup(request, r)
         return page(request, "product_review.html", r, p=p, logo=logo_url(p), is_lead=is_lead(r), is_admin=is_admin(r),
-                    may_people=may_people(r), may_raise=may_raise(r), may_revise=may_revise(r),
+                    may_people=may_people(r), may_raise=may_raise(r), may_revise=may_revise(r), may_verify=may_verify(r),
                     limited=product_reach.limited(principal(r)), state=project_state(athena, p),
                     auto_send=auto_send_mode(p.settings), auto_send_labels=AUTO_SEND_LABELS,
                     severities=SEVERITIES, minutes_label=minutes_label, hours_label=hours_label, ack_fields=ACK_FIELDS,
@@ -1272,8 +1292,8 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         p = visible(product_id, r)
         if verb not in ("verified", "rejected", "proposed"):
             raise HTTPException(404)
-        if not athena.policy.is_reviewer(principal(r)):
-            raise HTTPException(403, "your role can view this but not change it")
+        if not may_verify(r):
+            raise HTTPException(403, "only someone who verifies knowledge can do that")
         with athena.db.session() as s:
             k = s.get(Knowledge, entry_id)
             if k is None or k.product_id != p.id:

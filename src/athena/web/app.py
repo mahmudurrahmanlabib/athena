@@ -558,10 +558,8 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         if not wanted:
             raise HTTPException(422, NO_PRODUCT)
         found = athena.products.find(str(wanted))
-        if found is None:
+        if found is None or not scope_for(athena.identity.get(r.id) or r).allows_knowledge(found.id):
             raise HTTPException(422, f"there's no product “{str(wanted)[:100]}”. Pick one of your products.")
-        if not scope_for(athena.identity.get(r.id) or r).allows_knowledge(found.id):
-            raise HTTPException(403, "that product belongs to another team")
         lead = is_lead(athena.identity.get(r.id) or r)  # a lead's entry is verified; anyone else's waits for a lead
         k = athena.knowledge.add(payload["title"], payload["body"], kind=payload.get("kind", "doc"), source=payload.get("source", ""),
                                  product_id=found.id, version=payload.get("version"),

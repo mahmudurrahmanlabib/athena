@@ -297,7 +297,7 @@ connectors:
 #   mattermost_bot: true   # type: mattermost connector
 #   discord_bot: true      # type: discord connector
 #   accounts: true         # email + password sign-in, Settings → Users and Access, 2FA (docs/ACCOUNTS.md)
-#   team_scope: true       # teams own products; people see their teams' work (needs accounts)
+#   team_scope: true       # recommended with accounts: Engineers see and change only their products; without it, nobody is limited
 #   connector_store: true  # connectors added through /api/connectors, secrets encrypted with ATHENA_SECRET_KEY
 #   product_onboarding: true  # product sources, crawler, internal KB import, onboarding, Products pages (docs/PRODUCTS.md)
 #   marketplace: true      # type: marketplace connector (AppSumo) and the to-post queue

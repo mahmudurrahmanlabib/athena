@@ -65,13 +65,14 @@ class ProductStore:
 
 def product_for_repo(db: Database, repo: str) -> Product | None:
     """The product whose github_repo source is `repo` (owner/name), or None."""
-    from .db_sources import ProductSource
+    from .db_sources import ProductSource, approved
+    from .issues import _repo_from_url
 
     if not repo:
         return None
     with db.session() as s:
         for src in s.scalars(select(ProductSource).where(ProductSource.kind == "github_repo")):
-            if src.url and src.url.rstrip("/").removesuffix(".git").lower().endswith("/" + repo.lower()):
+            if approved(src) and (_repo_from_url(src.url or "") or "").lower() == repo.lower():
                 return s.get(Product, src.product_id)
     return None
 

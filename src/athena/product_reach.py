@@ -2,27 +2,30 @@
 edits products"). Everyone who sees every product (Admins, Leads and Viewers by default) is left alone here.
 
 - An inbox: one that is free, or works for a product they work on. Never one that works for another product, and never
-  one whose connection is set up for another product (a FreeScout mailbox or a repository mapped to it).
+  one whose connection is set up for another product (a FreeScout mailbox, a repository or a marketplace listing mapped to
+  it). One that can't be added can't be taken off either.
 - A new product's name: not one another product has, nor one a connection already sends its tickets to. Tickets and
   mailboxes find their product by name, so a borrowed name would bring another inbox's tickets along.
-- A source: a public address or a GitHub folder. Not an MCP server (it reads for the whole company, other inboxes
-  included) and not a repository another product already uses (its releases would land here instead, or its private docs).
-  The tech watch follows the same rule for the repositories it reads.
+- A source: a public address, or a GitHub repository one of their products already uses. A repository no product uses yet
+  waits until someone who sees every product approves it, because Athena reads it with the company's GitHub access. Not one
+  only other products use (its releases would land here instead, or its private docs), and not an MCP server (it reads for
+  the whole company, other inboxes included). The tech watch has nowhere to wait, so there only the first kind is saved.
 
 The refusals never name the other product: the person can't see it.
 """
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
 from .db_connectors import ConnectorRecord
-from .db_sources import ProductSource
+from .db_sources import ProductSource, approved
 from .freescout_mailboxes import product_for, product_refs
+from .issues import _repo_from_url
 from .products import slugify
 from .scope import scope_for
 
@@ -30,18 +33,22 @@ if TYPE_CHECKING:
     from .db import Product
     from .runtime import Athena
 
-_GITHUB = re.compile(r"https?://(?:www\.)?github\.com/([^/?#]+)/([^/?#]+)", re.I)
+REPO_KINDS = ("github_repo", "internal_kb")  # the sources Athena opens with the company's GitHub access
 
 INBOX_TAKEN = "Works for another product. An Admin or a Lead can move it."
 INBOX_NOT_YOURS = "Not one of the inboxes you work."
 INBOX_REFUSED = "You can only add an inbox that is free or works for one of your products, so nothing was saved. Ask an Admin or a Lead."
-INBOX_KEPT = "You can only change the inboxes you work yourself, so nothing was saved. Ask an Admin or a Lead."
+INBOX_SHARED = "Works for another product too, so an Admin or a Lead changes where it goes."
+INBOX_KEPT = "You can't take off an inbox that you couldn't add back, so nothing was saved. Ask an Admin or a Lead."
 NAME_REFUSED = "That name can't be used for a new product. Pick another one, or ask an Admin or a Lead."
 MODEL_REFUSED = "Start from a product you work on."
 MCP_REFUSED = "An MCP server reads for every product, so only someone who sees every product adds one as a source."
 PAGE_NEEDS_PRODUCT = "Pick the product this page belongs to: one you work on."
 PAGE_FOR_ALL = "This page isn't in a product, so only someone who sees every product changes it."
 REPO_REFUSED = "That repository can't be added here. Ask an Admin or a Lead."
+REPO_WAITS = "Athena reads it once someone who sees every product approves it, in Knowledge → Sources."
+REPO_UNUSED = ("None of your products uses that repository yet. Add it as a source first; once someone who sees every product "
+               "approves it, you can watch it here.")
 
 
 def limited(principal: Any) -> bool:
@@ -51,11 +58,13 @@ def limited(principal: Any) -> bool:
 
 def _named(settings: dict[str, Any]) -> list[str]:
     """The products a connection's settings name, as written: a Crisp or email inbox's `product`, FreeScout's
-    `mailbox_products`, a GitHub connection's `products`."""
+    `mailbox_products`, a GitHub connection's `products`, a marketplace's `listings`."""
     refs: list[Any] = [settings.get("product")]
     for key in ("mailbox_products", "products"):
         value = settings.get(key)
         refs += value.values() if isinstance(value, dict) else value if isinstance(value, list) else []
+    listings = settings.get("listings")
+    refs += [x.get("product") for x in listings if isinstance(x, dict)] if isinstance(listings, list) else []
     return [str(r).strip() for r in refs if isinstance(r, str | int) and str(r).strip()]
 
 
@@ -73,7 +82,7 @@ def connections_name(athena: Athena) -> dict[str, list[str]]:
 
 
 def inbox_blocks(athena: Athena, principal: Any, rows: Iterable[dict[str, Any]]) -> dict[str, str]:
-    """{inbox name: why this person can't add it to a product}. Empty for someone who sees every product."""
+    """{inbox name: why this person can't add it to a product, or take it off one}. Empty for someone who sees every product."""
     scope = scope_for(principal)
     if scope.everything:
         return {}
@@ -83,8 +92,10 @@ def inbox_blocks(athena: Athena, principal: Any, rows: Iterable[dict[str, Any]])
     for row in rows:
         name, owner = row["name"], row["product_id"]
         targets = [product_for(ref, refs) for ref in named.get(name, [])]
-        if (owner and owner not in scope.products) or any(t is None or t.id not in scope.products for t in targets):
+        if owner and owner not in scope.products:
             out[name] = INBOX_TAKEN
+        elif any(t is None or t.id not in scope.products for t in targets):
+            out[name] = INBOX_SHARED if owner else INBOX_TAKEN
         elif narrowed and name not in narrowed:
             out[name] = INBOX_NOT_YOURS
     return out
@@ -131,43 +142,91 @@ def source_refusal(athena: Athena, principal: Any, *, kind: str, url: str | None
         return None
     if mcp_server:
         return MCP_REFUSED
-    repo = _GITHUB.match(url.strip()) if kind in ("github_repo", "internal_kb") and url else None
-    return repos_refusal(athena, principal, [f"{repo[1]}/{repo[2]}"]) if repo else None
+    repo = _repo_of(kind, url)
+    return REPO_REFUSED if repo and _standing(repo, set(scope.products), repo_products(athena)) == "taken" else None
+
+
+def source_waits(athena: Athena, principal: Any, *, kind: str, url: str | None = None) -> bool:
+    """Whether this source waits for someone who sees every product before Athena reads it: a repository that none of this
+    person's products uses yet. An address on GitHub that names no repository waits too."""
+    scope = scope_for(principal)
+    if scope.everything or kind not in REPO_KINDS or not url:
+        return False
+    repo = _repo_of(kind, url)
+    return repo is None or _standing(repo, set(scope.products), repo_products(athena)) != "yours"
+
+
+def source_terms(athena: Athena, principal: Any, *, kind: str, url: str | None = None, schedule: str = "nightly",
+                 settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The schedule and settings to add this source with: as asked, or waiting for approval (Knowledge → Sources)."""
+    if not source_waits(athena, principal, kind=kind, url=url):
+        return {"schedule": schedule, "settings": dict(settings or {})}
+    return {"schedule": "manual", "settings": {**(settings or {}), **proposed(principal.id, schedule)}}
+
+
+def proposed(by: str, schedule: str) -> dict[str, Any]:
+    """The settings of a source nobody has approved yet: Athena reads nothing from it (sources.sync)."""
+    return {"pending_approval": True, "requested_schedule": schedule, "proposed_by": by}
+
+
+def _repo_of(kind: str, url: str | None) -> str | None:
+    return _repo_from_url(url) if kind in REPO_KINDS and url else None
 
 
 def _repo_key(repo: str) -> str:
-    return repo.strip().strip("/").removesuffix(".git").lower()
+    return repo.strip().strip("/").lower().removesuffix(".git")
 
 
-def repo_products(athena: Athena) -> dict[str, set[str | None]]:
-    """{owner/name: the products that use this repository}: as a source, in their tech watch, or in a GitHub connection's
-    settings (None there for a product Athena can't find)."""
+@dataclass
+class RepoUse:
+    reads: set[str | None] = field(default_factory=set)  # products Athena already opens it for (None: one she can't find)
+    names: set[str | None] = field(default_factory=set)  # products with any source at that address, a public page included
+
+
+def repo_products(athena: Athena) -> dict[str, RepoUse]:
+    """{owner/name: the products that use this repository}: as a source, in their tech watch, as their docs repository, or in
+    a GitHub connection's settings. A source that still waits for approval counts for nobody, and a plain web page on GitHub isn't access to the
+    repository, or anyone could give themselves that access by adding one first."""
     products = athena.products.all()
-    out: dict[str, set[str | None]] = {}
+    out: dict[str, RepoUse] = {}
     for p in products:
         for repo in ((p.settings or {}).get("techwatch") or {}).get("repos") or []:
-            out.setdefault(_repo_key(str(repo)), set()).add(p.id)
+            out.setdefault(_repo_key(str(repo)), RepoUse()).reads.add(p.id)
+        if docs := (p.settings or {}).get("docs_repo"):
+            out.setdefault(_repo_key(str(docs)), RepoUse()).reads.add(p.id)
     with athena.db.session() as s:
-        for product_id, url in s.execute(select(ProductSource.product_id, ProductSource.url)):
-            if found := _GITHUB.match((url or "").strip()):
-                out.setdefault(_repo_key(f"{found[1]}/{found[2]}"), set()).add(product_id)
-        settings = [dict(v or {}) for v in s.scalars(select(ConnectorRecord.settings))]
+        for src in s.scalars(select(ProductSource).where(ProductSource.url.is_not(None))):
+            if approved(src) and (repo := _repo_from_url(src.url or "")):
+                use = out.setdefault(_repo_key(repo), RepoUse())
+                (use.reads if src.kind in REPO_KINDS else use.names).add(src.product_id)
+        connections = [(owner, dict(v or {})) for owner, v in s.execute(select(ConnectorRecord.product_id, ConnectorRecord.settings))]
     refs = product_refs(products)
-    for mapping in (d.get("products") for d in [*settings, *(dict(c.settings or {}) for c in athena.config.connectors)]):
+    for owner, st in [*connections, *((None, dict(c.settings or {})) for c in athena.config.connectors)]:
+        mapping = st.get("products")
         for repo, ref in mapping.items() if isinstance(mapping, dict) else ():
             target = product_for(str(ref), refs)
-            out.setdefault(_repo_key(str(repo)), set()).add(target.id if target else None)
+            out.setdefault(_repo_key(str(repo)), RepoUse()).reads.add(target.id if target else None)
+        if owner:  # a GitHub connection that belongs to one product: its own repository, and those whose releases it reads
+            more = st.get("release_repos")
+            for repo in [st.get("repo"), *(more if isinstance(more, list) else [])]:
+                if repo:
+                    out.setdefault(_repo_key(str(repo)), RepoUse()).reads.add(owner)
     return out
 
 
+def _standing(repo: str, mine: set[str], used: dict[str, RepoUse]) -> str:
+    """A repository for someone who works the products `mine`: "yours", "taken" (only other products use it) or "free"."""
+    use = used.get(_repo_key(repo)) or RepoUse()
+    if use.reads & mine:
+        return "yours"
+    return "taken" if (use.reads | use.names) - mine else "free"
+
+
 def repos_refusal(athena: Athena, principal: Any, repos: Iterable[str]) -> str | None:
-    """Why this person can't have Athena read these repositories (owner/name) for a product of theirs, or None. She reads
-    with the company's GitHub access, so one that only other products use stays with them."""
+    """Why this person can't have the tech watch read these repositories (owner/name) for a product of theirs, or None."""
     scope = scope_for(principal)
     if scope.everything:
         return None
     used = repo_products(athena)
-    for owners in (used.get(_repo_key(r)) for r in repos):
-        if owners and not owners & set(scope.products):
-            return REPO_REFUSED
-    return None
+    standings = {_standing(r, set(scope.products), used) for r in repos}
+    return REPO_REFUSED if "taken" in standings else REPO_UNUSED if "free" in standings else None

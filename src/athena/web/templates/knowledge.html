@@ -269,7 +269,7 @@
         <div class="ev-entry-end"><div class="ev-actions">
           {% if is_lead and s.approvable %}
           <form method="post" action="/knowledge/sources/{{ s.src.id }}/approve"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm ok">Approve and sync</button></form>
-          {% elif is_lead and not s.uploads %}
+          {% elif is_lead and not s.uploads and not s.pending %}
           <form method="post" action="/knowledge/sources/{{ s.src.id }}/sync"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm"{% if s.syncing %} disabled{% endif %} aria-label="Sync {{ s.name }} now">{{ 'Syncing…' if s.syncing else 'Sync now' }}</button></form>
           {% endif %}
           {% if is_lead and s.saved %}

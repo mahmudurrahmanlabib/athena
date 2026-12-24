@@ -14,18 +14,20 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from athena import access as access_mod
-from athena import goals, permissions, product_reach
+from athena import goals, permissions, product_reach, routines
 from athena.accounts import NotAllowed
 from athena.automation.levels import LevelNotAllowed
 from athena.config import McpServerConfig
-from athena.db import Case, Knowledge, Product
+from athena.db import AuditEvent, Case, Knowledge, Product
 from athena.db_sources import ProductSource
 from athena.events import InboundEvent
 from athena.identity import CLI
 from athena.permissions import DEFAULTS, PermissionStore
+from athena.products import product_for_repo
 from athena.runtime import Athena
 from athena.scope import scope_for
 from athena.tooling import ToolContext
+from athena.tools import _product_repos
 from athena.web import knowledge as knowledge_page
 from athena.web.app import create_app
 
@@ -173,6 +175,17 @@ def test_a_reset_and_another_roles_choice_dont_hold_the_new_defaults_back(athena
     assert athena.db.kv_get("permissions", "roles") is None
 
 
+@pytest.mark.parametrize("stored", [None, [], {"engineer": None}, {"engineer": {}}, {"engineer": {"perms": None, "cap": 2}}])
+def test_the_upgrade_survives_malformed_records_and_keeps_the_choice(athena, stored):
+    athena.db.audit("test", "ada", "permissions.updated", changes="?")
+    with athena.db.session() as s:
+        s.add(AuditEvent(org_id="test", actor="ada", action="permissions.updated", detail=["?"]))
+    _saved(athena, products=False)
+    athena.db.kv_set("permissions", "roles", stored)
+    assert _after_upgrade(athena) == {"knowledge": True, "goals": True, "products": False}
+    assert permissions.cap("engineer") == (2 if stored and (stored.get("engineer") or {}).get("cap") else 3)
+
+
 def test_the_upgrade_leaves_a_stored_engineer_entry_alone(athena):
     PermissionStore(athena.db).save({"engineer": {"perms": {"settings": True}}}, actor=athena.identity.get("ada"))
     before = athena.db.kv_get("permissions", "roles")
@@ -256,6 +269,46 @@ def test_the_page_shows_a_taken_inbox_as_unavailable_without_naming_the_other_pr
         assert "spare-chat" in page.text and "dokan" not in page.text.lower(), path
         assert not re.search(r'name="inboxes" value="dokan-chat"(?![^>]*disabled)', page.text), path
         assert product_reach.INBOX_TAKEN not in clients("kim").get(path).text, path  # as before for someone who sees every product
+
+
+def _form_values(page: str) -> list[str]:
+    """What a browser sends for the inbox list as it opens: ticked boxes that aren't disabled, and hidden ones."""
+    found = [re.search(r'value="([^"]*)"', x) for x in re.findall(r'<input [^>]*name="inboxes"[^>]*>', page)
+             if 'type="hidden"' in x or (" checked" in x and " disabled" not in x)]
+    return [m[1] for m in found if m]
+
+
+def test_an_inbox_that_also_serves_a_hidden_product_stays_and_the_form_still_saves(athena, clients):
+    klasio, sam = _pid(athena, "klasio"), clients("sam")
+    athena.connector_store.create(type="freescout", name="dokan-desk", by=CLI, settings={"mailbox_products": {"1": "Klasio", "2": "Dokan"}})
+    athena.connector_store.update("dokan-desk", by=CLI, product_id=klasio)
+    page = sam.get(f"/products/{klasio}").text
+    assert "dokan" not in page.lower() and product_reach.INBOX_SHARED in page
+    values = _form_values(page)
+    assert len(values) == 2 and "" not in values
+    assert not _refused(_access(sam, klasio, [*values, "spare-chat"], slack_channel="#klasio"))
+    assert _owner(athena, "dokan-desk") == _owner(athena, "spare-chat") == klasio and _settings(athena, "klasio")["slack_channel"] == "#klasio"
+    r = _access(sam, klasio, ["klasio-chat"])  # they couldn't add it back, so they can't take it off
+    assert _refused(r) and _owner(athena, "dokan-desk") == klasio and _owner(athena, "spare-chat") == klasio
+    assert "dokan" not in sam.get("/products").text.lower()
+    assert not _refused(_access(clients("kim"), klasio, ["klasio-chat"])) and _owner(athena, "dokan-desk") is None
+
+
+def test_a_marketplace_listing_for_another_product_keeps_its_inbox_and_its_name(athena, clients):
+    athena.connector_store.create(type="marketplace", name="appsumo", by=CLI, settings={"listings": [
+        {"site": "appsumo", "url": "https://appsumo.com/products/a/", "product": "Dokan"},
+        {"site": "appsumo", "url": "https://appsumo.com/products/b/", "product": "Billing Desk"}]})
+    assert _refused(_access(clients("sam"), _pid(athena, "klasio"), ["klasio-chat", "appsumo"])) and _owner(athena, "appsumo") is None
+    _post(clients("sam"), "/projects/new", name="Billing Desk")
+    assert not any(p.name == "Billing Desk" for p in athena.products.all())
+
+
+@pytest.mark.parametrize("mode", ["off", "routine"])
+def test_the_inbox_picker_says_new_tickets_follow_the_products_auto_send(athena, clients, mode):
+    _set_auto_send(athena, "klasio", mode)
+    page = clients("sam").get(f"/products/{_pid(athena, 'klasio')}").text
+    assert ("Tickets from an inbox you add follow this product&#39;s auto-send setting (currently" in page
+            or "Tickets from an inbox you add follow this product's auto-send setting (currently" in page) == (mode != "off")
 
 
 # ----- another product, and who works one --------------------------------------------------------------------------------
@@ -440,11 +493,90 @@ def test_an_engineer_cant_read_another_products_repository_into_their_own(athena
     athena.sources.add(_pid(athena, "dokan"), kind="github_repo", url="https://github.com/acme/dokan", actor=CLI)
     sam, klasio = clients("sam"), _pid(athena, "klasio")
     for body in ({"kind": "github_repo", "url": "https://github.com/acme/dokan"},
+                 {"kind": "github_repo", "url": "https://github.com:443/acme/dokan"},
+                 {"kind": "github_repo", "url": "https://me@github.com//acme/dokan.GIT"},
                  {"kind": "internal_kb", "url": "https://github.com/Acme/dokan/tree/main/docs"}):
         assert sam.post(f"/api/products/{klasio}/sources", json=body).status_code == 403
     assert _refused(_post(sam, "/knowledge/sources", how="github", url_github="https://github.com/acme/dokan", product_id=klasio))
     assert _sources(athena) == []
-    assert sam.post(f"/api/products/{klasio}/sources", json={"kind": "github_repo", "url": "https://github.com/acme/klasio"}).status_code == 201
+
+
+def _repo_source(athena: Athena, slug: str, repo: str, kind: str = "github_repo") -> ProductSource:
+    return athena.sources.add(_pid(athena, slug), kind=kind, url=f"https://github.com/{repo}", actor=CLI)
+
+
+def _waits(src: ProductSource) -> bool:
+    return src.settings.get("pending_approval") is True and src.settings["proposed_by"] == "sam" and src.schedule == "manual"
+
+
+def test_a_repository_one_of_their_products_uses_is_read_at_once(athena, clients):
+    _repo_source(athena, "klasio", "acme/klasio")
+    r = clients("sam").post(f"/api/products/{_pid(athena, 'klasio')}/sources",
+                            json={"kind": "internal_kb", "url": "https://github.com/Acme/Klasio/tree/main/docs"})
+    assert r.status_code == 201 and "pending_approval" not in r.json()["settings"] and r.json()["schedule"] == "nightly"
+
+
+async def test_a_repository_no_product_uses_waits_however_it_is_added(athena, clients, monkeypatch):
+    synced: list[str] = []
+
+    async def sync(source_id: str, **kwargs: Any) -> None:
+        synced.append(source_id)
+
+    monkeypatch.setattr(athena.onboarding, "start", lambda *a, **k: None)
+    monkeypatch.setattr(athena.sources, "sync", sync)
+    sam, kim, klasio = clients("sam"), clients("kim"), _pid(athena, "klasio")
+    r = sam.post(f"/api/products/{klasio}/sources", json={"kind": "github_repo", "url": "https://github.com/acme/one", "schedule": "weekly"})
+    assert r.status_code == 201
+    assert not _refused(_post(sam, f"/ui/products/{klasio}/sources", kind="internal_kb", url="https://github.com/acme/two"))
+    assert not _refused(_post(sam, "/knowledge/sources", how="github", url_github="https://github.com/acme/three", product_id=klasio))
+    assert len(_sources(athena)) == 3 and all(_waits(s) for s in _sources(athena)) and synced == []
+    r = _post(sam, "/projects/new", name="Billing", internal_github="https://github.com/acme/four")
+    assert r.status_code == 303 and _waits(_sources(athena, "billing")[0])
+    # nothing uses a waiting repository, and only someone who sees every product approves it
+    assert product_for_repo(athena.db, "acme/one") is None and _product_repos(athena, klasio) == set()
+    one = next(s for s in _sources(athena) if s.url.endswith("/one"))
+    assert _post(sam, f"/knowledge/sources/{one.id}/approve").status_code == 403
+    page = sam.get("/knowledge?tab=sources").text
+    assert "acme/one" in page and "Approve and sync" not in page and "Sync now" not in page
+    assert _post(kim, f"/knowledge/sources/{one.id}/approve").status_code == 303
+    one = athena.sources.get(one.id)
+    assert "pending_approval" not in one.settings and one.schedule == "weekly"
+    assert product_for_repo(athena.db, "acme/one").id == klasio
+
+
+def test_a_web_page_on_github_doesnt_make_its_repository_theirs(athena, clients):
+    api = f"/api/products/{_pid(athena, 'klasio')}/sources"
+    assert clients("sam").post(api, json={"kind": "docs", "url": "https://github.com/acme/secret"}).status_code == 201
+    r = clients("sam").post(api, json={"kind": "github_repo", "url": "https://github.com/acme/secret"})
+    assert r.status_code == 201 and r.json()["settings"]["pending_approval"] is True
+
+
+@pytest.mark.parametrize("where", ["docs_repo", "connection", "releases"])
+def test_a_repository_set_outside_the_sources_counts_as_used(athena, clients, where):
+    dokan = _pid(athena, "dokan")
+    if where == "docs_repo":
+        with athena.db.session() as s:
+            row = s.get(Product, dokan)
+            row.settings = {**(row.settings or {}), "docs_repo": "acme/hidden"}
+    else:
+        athena.connector_store.create(type="github", name="gh", by=CLI, settings={
+            "repo": "acme/hidden" if where == "connection" else "acme/other", "release_repos": ["acme/hidden"]})
+        athena.connector_store.update("gh", by=CLI, product_id=dokan)
+    r = clients("sam").post(f"/api/products/{_pid(athena, 'klasio')}/sources", json={"kind": "github_repo", "url": "https://github.com/acme/hidden"})
+    assert r.status_code == 403 and r.json()["detail"] == product_reach.REPO_REFUSED
+
+
+def test_people_who_see_every_product_add_any_repository_at_once(athena, clients):
+    for who in ("ada", "kim"):
+        r = clients(who).post(f"/api/products/{_pid(athena, 'klasio')}/sources", json={"kind": "github_repo", "url": f"https://github.com/acme/{who}"})
+        assert r.status_code == 201 and "pending_approval" not in r.json()["settings"]
+
+
+def test_an_engineer_cant_send_the_settings_that_skip_approval_or_open_a_public_repository(athena, clients):
+    api = f"/api/products/{_pid(athena, 'klasio')}/sources"
+    for settings, status in (({"store_public": True}, 403), ({"pending_approval": False}, 400)):
+        r = clients("sam").post(api, json={"kind": "internal_kb", "url": "https://github.com/acme/x", "settings": settings})
+        assert r.status_code == status and _sources(athena) == []
 
 
 # ----- goals, routines, watched pages, tech watch -------------------------------------------------------------------------
@@ -510,9 +642,100 @@ def test_an_engineer_cant_have_tech_watch_read_another_products_repository(athen
         r = sam.put(api, json={"repos": [repo]})
         assert r.status_code == 403 and r.json()["detail"] == product_reach.REPO_REFUSED
     assert not _settings(athena, "klasio").get("techwatch")
+    _repo_source(athena, "klasio", "acme/klasio")
     assert not _refused(_post(sam, form, repos="acme/klasio"))
-    assert sam.put(api, json={"repos": ["acme/klasio", "acme/shared"]}).status_code == 200
+    r = sam.put(api, json={"repos": ["acme/klasio", "acme/unused"]})
+    assert r.status_code == 403 and r.json()["detail"] == product_reach.REPO_UNUSED
+    assert clients("kim").put(api, json={"repos": ["acme/klasio", "acme/unused"]}).status_code == 200
+    assert sam.put(api, json={"repos": ["acme/klasio", "acme/unused"]}).status_code == 200  # already theirs now
     assert clients("kim").put(api, json={"repos": ["acme/dokan"]}).status_code == 200  # a Lead sees both
+
+
+async def test_an_engineer_switches_on_routines_that_message_customers(athena, clients):
+    """The owner allowed this on purpose: `goals` covers every routine, those that send without a person approving included."""
+    athena.config.features["csat_survey"] = True
+    athena.config.policy.auto_acknowledge, athena.config.policy.followups_require_approval = True, False
+    klasio, sam, ids = _pid(athena, "klasio"), clients("sam"), ("ack", "csat", "followup_24h")
+
+    def on() -> set[str]:
+        return {r["id"] for r in routines.state(athena, athena.products.get(klasio)) if r["on"]} & set(ids)
+
+    def all_off() -> None:
+        assert sam.put("/api/routines/klasio", json=dict.fromkeys(ids, False)).status_code == 200 and on() == set()
+
+    all_off()
+    assert sam.put("/api/routines/klasio", json=dict.fromkeys(ids, True)).status_code == 200 and on() == set(ids)
+    all_off()
+    assert not _refused(_post(sam, "/routines/klasio", shown=list(ids), on=list(ids))) and on() == set(ids)
+    all_off()
+    assert not _refused(_post(sam, "/routines/klasio/all-on")) and on() == set(ids)
+    all_off()
+    for rid in ids:
+        out = await _tool(athena, "sam", "set_routine", project="Klasio", routine=rid, on=True)
+        assert not out.is_error, out.content
+    assert on() == set(ids)
+
+
+# ----- without per-product access ------------------------------------------------------------------------------------------
+
+
+def test_without_per_product_access_engineers_dont_get_every_product_by_default(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    a = Athena(make_config(tmp_path, products=["Klasio", "Dokan"], features={**FEATURES, "team_scope": False}), client=FakeClient([]))
+    a.accounts.hasher = FAST
+    for email, role in (("ada@example.com", "admin"), ("sam@example.com", "engineer"), ("kim@example.com", "lead")):
+        user, temp = a.accounts.create(email=email, role=role, name=email[:3], by=CLI)
+        a.accounts.change_password(user.id, temp, PW)
+    assert not any(permissions.allows("engineer", k) for k in OWN) and all(permissions.allows("lead", k) for k in OWN)
+    with TestClient(create_app(a, run_loop=False)) as c:
+        c.post("/login", data={"email": "sam@example.com", "password": PW})
+        assert c.put(f"/api/products/{_pid(a, 'dokan')}/project", json={"slack_channel": "#x"}).status_code == 403
+    with TestClient(create_app(a, run_loop=False)) as c:
+        c.post("/login", data={"email": "ada@example.com", "password": PW})
+        page = c.get("/settings/roles").text
+        assert "Per-product access is off" in page and "<small>changed</small>" not in page
+    a.permissions.save({"engineer": {"perms": {"goals": True}}}, actor=a.identity.get("ada"))  # an Admin still may
+    assert permissions.allows("engineer", "goals") and not permissions.allows("engineer", "products")
+    a.permissions.reset(actor=a.identity.get("ada"))
+    assert not permissions.allows("engineer", "goals")
+
+
+# ----- what the review found ------------------------------------------------------------------------------------------------
+
+
+def test_uptime_monitors_need_the_services_permission(tmp_path, monkeypatch):
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    a = Athena(make_config(tmp_path, products=["Klasio"], features={**FEATURES, "companion_services": True}), client=FakeClient([]))
+    a.accounts.hasher = FAST
+    user, temp = a.accounts.create(email="sam@example.com", role="engineer", name="Sam", by=CLI)
+    a.accounts.change_password(user.id, temp, PW)
+    access_mod.set_user_projects(a.db, "sam", [_pid(a, "klasio")], by="test")
+    path = f"/api/products/{_pid(a, 'klasio')}/monitors"
+    with TestClient(create_app(a, run_loop=False)) as c:
+        c.post("/login", data={"email": "sam@example.com", "password": PW})
+        assert c.get(path).status_code == 403
+        assert c.post(path, json={"urls": ["http://n8n:5678/healthz"]}).status_code == 403
+
+
+def test_an_engineer_without_the_knowledge_permission_cant_verify_from_the_product_page(athena, clients):
+    klasio = _pid(athena, "klasio")
+    entry = _entry(athena, klasio, "Mine")
+    path = f"/products/{klasio}/knowledge/{entry}/verified"
+    athena.permissions.save({"engineer": {"perms": {"knowledge": False}}}, actor=athena.identity.get("ada"))
+    assert _post(clients("sam"), path).status_code == 403 and _product_of(athena, entry)[1] == "proposed"
+    assert _post(clients("kim"), path).status_code == 303 and _product_of(athena, entry)[1] == "verified"
+
+
+async def test_an_engineers_chat_doesnt_describe_a_product_they_cant_see(athena):
+    hidden, missing = await _tool(athena, "sam", "get_product", product="Dokan"), await _tool(athena, "sam", "get_product", product="Nope")
+    assert "Known: Klasio." in hidden.content and hidden.content.replace("Dokan", "Nope") == missing.content
+    assert "(no brief yet)" in (await _tool(athena, "sam", "get_product", product="Klasio")).content
+    assert "(no brief yet)" in (await _tool(athena, "kim", "get_product", product="Dokan")).content
+
+
+def test_adding_knowledge_doesnt_tell_whether_a_hidden_product_exists(athena, clients):
+    a, b = (clients("sam").post("/api/knowledge", json={"title": "x", "body": "y", "product": name}) for name in ("dokan", "nope!"))
+    assert a.status_code == b.status_code == 422 and a.json()["detail"].replace("dokan", "nope!") == b.json()["detail"]
 
 
 # ----- the pages open ------------------------------------------------------------------------------------------------------

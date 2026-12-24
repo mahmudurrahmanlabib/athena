@@ -47,7 +47,7 @@
         {% if c.inboxes %}
         <ul class="list">
           {% for i in c.inboxes %}
-          <li class="row">{% if i.brand %}{{ ui.brand_tile(i.brand, 28) }}{% else %}{{ ui.tile('inbox', 'sm') }}{% endif %}<span class="row-main"><span class="row-title">{{ i.label }}</span><span class="row-meta">{{ i.name }}{% if i.where %} · {{ i.where }}{% endif %}</span></span>{% if not i.enabled %}<span class="row-end">{{ ui.pill('Off', 'muted') }}</span>{% endif %}</li>
+          <li class="row">{% if i.brand %}{{ ui.brand_tile(i.brand, 28) }}{% else %}{{ ui.tile('inbox', 'sm') }}{% endif %}<span class="row-main"><span class="row-title">{{ i.label }}</span><span class="row-meta">{{ i.title or i.blocked }}{% if i.where %} · {{ i.where }}{% endif %}</span></span>{% if not i.enabled %}<span class="row-end">{{ ui.pill('Off', 'muted') }}</span>{% endif %}</li>
           {% endfor %}
         </ul>
         {% else %}

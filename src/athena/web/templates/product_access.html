@@ -38,6 +38,7 @@
       {% if offer %}<ul class="list fx-checklist">{% for i in offer|sort(attribute='name') %}{{ pj.inbox_pick(i, i.product_id == p.id) }}{% endfor %}</ul>
       {% if mine %}<p class="pj-meta">Ticking an inbox that works for another of your products moves it here. New tickets follow it.</p>{% endif %}
       {% else %}<p class="pj-muted">No free inbox. Inboxes in other products stay there.</p>{% endif %}
+      {% if mode != 'off' %}<p class="pj-meta">Tickets from an inbox you add follow this product's auto-send setting (currently {{ auto_send_labels[mode][0] }}).</p>{% endif %}
       <p class="pj-meta">Each person connects their own Crisp operator account during their setup.</p>
     </div>
     <div class="fx-channel fx-channel-flat">

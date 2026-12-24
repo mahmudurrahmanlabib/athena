@@ -4,7 +4,8 @@ permissions. The defaults:
 - Admin:    everything; approves up to L5. Fixed: no setting changes what an Admin may do.
 - Lead:     everything but an Admin's account; approves up to L4.
 - Engineer: only the products an Admin or Lead assigned; works their cases, looks after those products (knowledge,
-  goals, sources, settings, inboxes); approves up to L3 there.
+  goals, sources, settings, inboxes); approves up to L3 there. Where nobody is limited to some products (team_scope
+  off), looking after products starts off instead: it would reach every product (UNSCOPED).
 - Viewer:   sees everything, changes nothing.
 
 Every check asks here, never a role name: `allows(person, "people")`, `cap(role)`, `opens(person, path)`.
@@ -90,7 +91,8 @@ PERMISSIONS: tuple[Permission, ...] = (
                "What they add is verified at once; they verify, edit, place and retire others’ entries. Off: what they "
                "add waits as a proposal.", True, True, False),
     Permission("goals", "Looking after Athena", "Sets goals, routines and watched pages",
-               "A product’s goals, routines and tech watch, and the pages Athena watches.", True, True, False),
+               "A product’s goals, routines and tech watch, and the pages Athena watches. That includes switching on routines "
+               "that message customers without a person approving, like the instant acknowledgment and the survey.", True, True, False),
     Permission("products", "Looking after Athena", "Adds and edits products",
                "Adds products and changes their sources, settings and inboxes. Who works them needs Manages People. "
                "Only Admins and Leads let Athena send more on her own; anyone with this can turn it down.", True, True, False),
@@ -161,16 +163,16 @@ def defaults() -> dict[str, RoleConfig]:
 
 
 DEFAULTS = defaults()
-# Without accounts nobody is limited to some products and there is no page to turn a permission off, so a reviewer in
-# athena.yaml below L4 doesn't get what an Engineer has on their own products.
+# Without per-product access (features: accounts and team_scope) an Engineer isn't limited to some products: these three
+# would let them change every product. So they are off there until an Admin turns them on.
 _OWN_PRODUCTS = ("knowledge", "goals", "products")
-WITHOUT_ACCOUNTS = {**DEFAULTS, "engineer": RoleConfig({**DEFAULTS["engineer"].perms, **dict.fromkeys(_OWN_PRODUCTS, False)},
+UNSCOPED = {**DEFAULTS, "engineer": RoleConfig({**DEFAULTS["engineer"].perms, **dict.fromkeys(_OWN_PRODUCTS, False)},
                                                        DEFAULT_CAPS["engineer"])}
 
 
-def parse(raw: Any) -> dict[str, RoleConfig]:
+def parse(raw: Any, base: Mapping[str, RoleConfig] | None = None) -> dict[str, RoleConfig]:
     """A stored configuration, with defaults for whatever is missing (or not a role, a permission or a level)."""
-    out = defaults()
+    out = dict(base or DEFAULTS)
     if not isinstance(raw, dict):
         return out
     for role in CONFIGURABLE:
@@ -193,9 +195,10 @@ def parse(raw: Any) -> dict[str, RoleConfig]:
 class PermissionStore:
     """The configuration in the database (kv permissions/roles). Saving is an Admin's only, and audited."""
 
-    def __init__(self, db: Any, org_id: str = "default"):
+    def __init__(self, db: Any, org_id: str = "default", *, per_product: bool = True):
         self.db = db
         self.org_id = org_id
+        self.base = DEFAULTS if per_product else UNSCOPED  # per_product: Engineers see only their products (team_scope)
         # The role someone has right now; the runtime sets it to ask the accounts (identity.actor_role). A page's
         # Principal says what they were when its request started.
         self.role_of: Callable[[Any], str | None] = _role_of
@@ -205,7 +208,7 @@ class PermissionStore:
             raise PermissionsError("Only Admins change permissions", 403)
 
     def read(self) -> dict[str, RoleConfig]:
-        return parse(self.db.kv_get(NS, KEY))
+        return parse(self.db.kv_get(NS, KEY), self.base)
 
     def save(self, wanted: Mapping[str, Mapping[str, Any]], *, actor: Any) -> list[dict[str, Any]]:
         """Apply {role: {"perms": {key: bool}, "cap": int}} (only what's given changes). Returns what changed, one
@@ -241,11 +244,11 @@ class PermissionStore:
     def reset(self, *, actor: Any) -> list[dict[str, Any]]:
         """Back to the defaults. Audited, with what changed."""
         self._only_admins(actor)
-        return self._write(defaults(), self.read(), actor=actor, action="permissions.reset")
+        return self._write(dict(self.base), self.read(), actor=actor, action="permissions.reset")
 
     def _write(self, after: dict[str, RoleConfig], before: dict[str, RoleConfig], *, actor: Any, action: str) -> list[dict[str, Any]]:
         changed = diff(before, after)
-        stored = {r: after[r].as_dict() for r in CONFIGURABLE if after[r] != DEFAULTS[r]}
+        stored = {r: after[r].as_dict() for r in CONFIGURABLE if after[r] != self.base[r]}
         self.db.kv_set(NS, KEY, stored)
         moved = {}
         for role in CONFIGURABLE:
@@ -303,7 +306,7 @@ _lock = threading.Lock()
 
 
 def use(store: PermissionStore | None) -> None:
-    """Install the store (one Athena per process sets it at startup, as scope.use), or None without accounts (WITHOUT_ACCOUNTS)."""
+    """Install the store (one Athena per process sets it at startup, as scope.use), or None without accounts (UNSCOPED)."""
     global _store, _cache
     with _lock:
         _store, _cache = store, None
@@ -319,14 +322,14 @@ def current() -> dict[str, RoleConfig]:
     global _cache
     store, cached = _store, _cache
     if store is None:
-        return WITHOUT_ACCOUNTS
+        return UNSCOPED
     if cached is not None and time.monotonic() - cached[0] < TTL:
         return cached[1]
     try:
         config = store.read()
     except Exception:  # never fail a request over it: the last configuration read, else no more than was sure before
         log.exception("reading the permissions failed")
-        config = cached[1] if cached is not None else WITHOUT_ACCOUNTS
+        config = cached[1] if cached is not None else UNSCOPED
     _cache = (time.monotonic(), config)
     return config
 
@@ -387,8 +390,13 @@ def cap(who: Any) -> int:
     return current()[role].cap if allows(role, "approve") else 0
 
 
+def base() -> Mapping[str, RoleConfig]:
+    """The defaults on this install: DEFAULTS, or UNSCOPED where nobody is limited to some products."""
+    return _store.base if _store is not None else UNSCOPED
+
+
 def is_default(role: str) -> bool:
-    """Whether this role's permissions and cap are still the defaults (an Admin's always are)."""
+    """Whether this role is as DEFAULTS has it, which is what the written words about roles describe (an Admin's always is)."""
     role = _role_of(role)
     return role not in CONFIGURABLE or current()[role] == DEFAULTS[role]
 

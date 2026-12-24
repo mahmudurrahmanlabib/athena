@@ -840,11 +840,11 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
     def project_repo(product_id: str) -> tuple[str | None, str]:
         """(source id, owner/repo) of a project's github_repo source."""
-        from ..db_sources import ProductSource
+        from ..db_sources import ProductSource, approved
 
         with athena.db.session() as s:
-            src = s.scalars(select(ProductSource).where(ProductSource.product_id == product_id,
-                                                        ProductSource.kind == "github_repo")).first()
+            src = next((x for x in s.scalars(select(ProductSource).where(
+                ProductSource.product_id == product_id, ProductSource.kind == "github_repo")) if approved(x)), None)
         if src is None or not src.url:
             return None, ""
         path = urlparse(src.url).path.strip("/").split("/")

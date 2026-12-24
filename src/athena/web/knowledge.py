@@ -321,19 +321,20 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         out = []
         for src in srcs:
             st = src.settings or {}
-            if src.kind in ("github_repo", "marketplace"):
+            pending = bool(st.get("pending_approval"))
+            if src.kind in ("github_repo", "marketplace") and not pending:  # nothing to read; listed only to be approved
                 continue
             if st.get("uploads"):
                 name, where = "Uploaded files", "Files people uploaded"
             elif src.mcp_server:
                 name, where = f"{src.mcp_server} (MCP)", f"MCP · {st.get('tool', '')}"
             else:
-                name = dict(SITE_KINDS).get(src.kind, "GitHub repository" if src.kind == "internal_kb" else src.kind.capitalize())
+                name = {**dict(SITE_KINDS), "internal_kb": "GitHub repository", "github_repo": "Repo for issues"}.get(
+                    src.kind, src.kind.capitalize())
                 where = re.sub(r"^https?://(www\.)?", "", src.url or "")
-            pending = bool(st.get("pending_approval"))
             n = pages.get(src.id, 0)
             if pending:
-                last = f"Proposed by {name_of(st.get('proposed_by', ''))} · waiting for a lead"
+                last = f"Proposed by {name_of(st.get('proposed_by', ''))} · waiting for approval"
             elif src.status == "syncing":
                 last = "Syncing now…"
             elif src.last_error:
@@ -344,12 +345,17 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 last = "Not synced yet"
             out.append({"src": src, "name": name, "where": where, "product": products.get(src.product_id), "internal": src.trust == "internal",
                         "schedule": dict(SCHEDULES).get(st.get("requested_schedule") or src.schedule, src.schedule), "pages": n,
-                        "approvable": pending and not product_reach.source_refusal(athena, me, kind=src.kind, url=src.url, mcp_server=src.mcp_server),
+                        "approvable": pending and approval_refusal(me, src) is None,
                         "uploads": bool(st.get("uploads")), "pending": pending, "last": last, "failed": bool(src.last_error) and not pending,
                         "syncing": src.status == "syncing", "github": _is_github(src), "exclude": ", ".join(st.get("exclude") or []),
                         "store": bool(st.get("store")), "store_folder": st.get("store_folder") or "athena",
                         "store_public": bool(st.get("store_public")), "saved": saved_view(src)})
         return out
+
+    def approval_refusal(me: Principal, src: ProductSource) -> str | None:
+        """Why this person can't approve a proposed source, or None: they could have added it to be read at once."""
+        return product_reach.source_refusal(athena, me, kind=src.kind, url=src.url, mcp_server=src.mcp_server) or (
+            product_reach.REPO_WAITS if product_reach.source_waits(athena, me, kind=src.kind, url=src.url) else None)
 
     def saved_view(src: ProductSource) -> dict[str, Any] | None:
         """What the last save to GitHub did, for a source that saves knowledge there (feature: knowledge_repo)."""
@@ -472,9 +478,12 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             refused = product_reach.source_refusal(athena, athena.identity.get(p.id) or p, kind=kind, url=url, mcp_server=server)
             if refused and not server:
                 raise ValueError(refused)
-            verified = is_lead(p) and not refused  # an MCP server reads for every product: someone who sees them all approves it
+            waits = product_reach.source_waits(athena, athena.identity.get(p.id) or p, kind=kind, url=url)
+            # an MCP server reads for every product, a repository none of theirs uses yet with the company's GitHub access:
+            # someone who sees every product approves either
+            verified = is_lead(p) and not refused and not waits
             if not verified:
-                settings.update({"pending_approval": True, "requested_schedule": schedule, "proposed_by": p.id})
+                settings.update(product_reach.proposed(p.id, schedule))
             src = athena.sources.add(product.id, kind=kind, url=url, mcp_server=server, schedule=schedule if verified else "manual",
                                      settings=settings, actor=p.id)
         except (ValueError, SourceError) as e:
@@ -483,7 +492,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             spawn(athena.sources.sync(src.id, actor=p.id))
             msg = f"Added it to {product.name}. The first sync is running."
         else:
-            msg = f"Proposed it for {product.name}. {'Someone who sees every product' if refused else 'A lead'} approves it before the first sync."
+            msg = f"Proposed it for {product.name}. {'Someone who sees every product' if refused or waits else 'A lead'} approves it before the first sync."
         return RedirectResponse(back(tab="sources", done=msg), status_code=303)
 
     # Registered before source_action, whose "/{verb}" would otherwise take this path.
@@ -528,8 +537,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         if verb == "export":
             return await send_to_github(src, p)
         if verb == "approve":
-            refused = product_reach.source_refusal(athena, athena.identity.get(p.id) or p, kind=src.kind, url=src.url,
-                                                   mcp_server=src.mcp_server)
+            refused = approval_refusal(athena.identity.get(p.id) or p, src)
             if refused:
                 raise HTTPException(403, refused)
             settings = dict(src.settings or {})

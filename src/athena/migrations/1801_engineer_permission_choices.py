@@ -24,16 +24,20 @@ def upgrade(engine: Engine) -> None:
             if action == "permissions.reset":  # "back to the defaults", whatever they are
                 off.clear()
                 continue
-            for change in (detail or {}).get("changes") or []:
+            changes = detail.get("changes") if isinstance(detail, dict) else None
+            for change in changes if isinstance(changes, list) else []:
                 if isinstance(change, dict) and change.get("role") == "engineer" and change.get("permission") in KEYS:
                     (off.discard if change.get("to") else off.add)(change["permission"])
         if not off:
             return
         row = s.get(KV, ("permissions", "roles"))
-        stored = dict(row.value or {}) if row is not None else {}
-        if "engineer" in stored:
+        stored = dict(row.value) if row is not None and isinstance(row.value, dict) else {}
+        entry = stored.get("engineer") if isinstance(stored.get("engineer"), dict) else {}
+        perms = entry.get("perms") if isinstance(entry.get("perms"), dict) else {}
+        missing = {k: False for k in sorted(off) if k not in perms}
+        if not missing:
             return
-        value = {**stored, "engineer": {"perms": dict.fromkeys(sorted(off), False)}}
+        value = {**stored, "engineer": {**entry, "perms": {**perms, **missing}}}
         if row is not None:
             row.value = value
         else:

@@ -403,13 +403,13 @@ def _known_repos(athena: Athena, connector: str) -> set[str]:
 
 def _product_repos(athena: Athena, product_id: str | None = None) -> set[str]:
     """The github_repo sources of one product, or of every product."""
-    from .db_sources import ProductSource
+    from .db_sources import ProductSource, approved
     from .issues import _repo_from_url
-    query = select(ProductSource.url).where(ProductSource.kind == "github_repo")
+    query = select(ProductSource).where(ProductSource.kind == "github_repo")
     if product_id:
         query = query.where(ProductSource.product_id == product_id)
     with athena.db.session() as s:
-        return {r for r in (_repo_from_url(u) for u in s.scalars(query) if u) if r}
+        return {r for r in (_repo_from_url(x.url) for x in s.scalars(query) if x.url and approved(x)) if r}
 
 
 def _case_row(athena: Athena, case_id: str) -> Case | None:

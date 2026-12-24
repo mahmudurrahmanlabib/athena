@@ -343,14 +343,15 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             return product
 
         @app.get("/api/products/{product_id}/monitors", tags=["services"])
-        async def api_proposed_monitors(product_id: str, p: Principal = Depends(watcher)) -> dict[str, Any]:
+        async def api_proposed_monitors(product_id: str, p: Principal = Depends(service_admin)) -> dict[str, Any]:
             """Monitors Athena proposes for the product's website, docs, app and status URLs."""
             product = product_or_404(p, product_id)
             return {"connected": kuma.connected(), "monitors": proposed_monitors(athena.db, product)}
 
         @app.post("/api/products/{product_id}/monitors", tags=["services"], status_code=202)
-        async def api_request_monitors(product_id: str, payload: dict[str, Any], p: Principal = Depends(watcher)) -> dict[str, Any]:
-            """{urls: [...]} from the proposal. Queued as an L2 action draft: policy or a reviewer decides, then Kuma."""
+        async def api_request_monitors(product_id: str, payload: dict[str, Any],
+                                       p: Principal = Depends(service_admin)) -> dict[str, Any]:
+            """Whoever manages services, as in Settings → Services: Uptime Kuma asks from inside the network. {urls: [...]} from the proposal. Queued as an L2 action draft: policy or a reviewer decides, then Kuma."""
             product_or_404(p, product_id)
             try:
                 draft = await kuma.request(product_id, [str(u) for u in payload.get("urls") or []], by=p.id)
@@ -515,7 +516,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                         conn.save_cursor(f"checked:{pg['url']}", 0)
                 for ev in await conn.poll():
                     result = await athena.ingest(ev)
-                    changed += 0 if result.deduped else 1
+                    changed += 0 if result.deduped or ev.payload.get("url") not in mine else 1
             athena.db.audit(athena.config.organization_id, p.id, "watch.checked_now", pages=len(mine), changed=changed)
             return go(home, done=f"checked {len(mine)} page{'s' if len(mine) != 1 else ''}, {changed} changed",
                       anchor="#pages")
