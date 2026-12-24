@@ -192,6 +192,26 @@ async def through(port: int, raw: bytes) -> bytes:
     return data
 
 
+async def test_a_confined_page_reaches_its_sites_only_and_never_over_plain_http(site: Site) -> None:
+    site.html("/", "hello")
+
+    def get(host: str) -> bytes:
+        return f"GET {site.url(host)} HTTP/1.1\r\nHost: x\r\n\r\n".encode()
+
+    p = await proxy.PolicyProxy(OPEN, max_bytes=10_000).start()
+    try:
+        assert b"hello" in await through(p.port, get("b.example.test"))
+        p.confine(("a.example.test",))
+        assert b"403" in await through(p.port, get("b.example.test")) and b"hello" in await through(p.port, get("a.example.test"))
+        p.confine(("a.example.test",), tls_only=True)
+        assert b"403" in await through(p.port, get("a.example.test")) and "no plain http" in p.blocked[-1]["reason"]
+        p.confine(("b.example.test",))  # it only narrows
+        assert b"403" in await through(p.port, get("b.example.test"))
+    finally:
+        await p.close()
+    assert site.hits == ["GET b.example.test/", "GET a.example.test/"]
+
+
 async def test_the_proxy_connects_to_the_address_it_checked(site: Site, monkeypatch: pytest.MonkeyPatch) -> None:
     """DNS rebinding: a name that turns internal after the check. It is looked up once, and the address is what's dialled."""
     asked: list[str] = []

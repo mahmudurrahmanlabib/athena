@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -59,9 +60,17 @@ COVER = "which => { " + _FIELDS + "for (const i of which) fields[i]?.style.setPr
 SIGNED_IN = """() => [...document.querySelectorAll('a[href], button, [role=button], [role=menuitem], input[type=submit], form[action]')].some(el =>
   /\\b(log|sign)[ _-]?(out|off)\\b/i.test([el.textContent.slice(0, 200), el.value, el.getAttribute('href'), el.getAttribute('action'), el.getAttribute('aria-label')].join(' ')))"""
 
+# The page after the form, when it doesn't show that somebody is signed in: does it lead back to the form, or say it went wrong?
+TURNED_AWAY = """form => { const path = u => { try { const x = new URL(u, location.href); return x.origin + x.pathname; } catch (e) { return ''; } };
+  const text = document.body ? document.body.innerText : '';
+  return path(location.href) !== path(form) && new URL(form).pathname !== '/' && [...document.querySelectorAll('a[href]')].some(a => path(a.href) === path(form))
+    || text.length < 1500 && /\\b(invalid|incorrect|wrong|not recogni[sz]ed|(do|does)(n.t| not) match|(login|log.?in|sign.?in|authentication) failed|locked|too many)\\b/i.test(text); }"""
+
 _SEARCH = re.compile(r"search|^q$|^query$", re.I)
 _USER = re.compile(r"user|e-?mail|log-?in|account|identifier|\bphone\b", re.I)
 _CODE = re.compile(r"(?<![a-z])t?otp|otp(?![a-z])|otp.?(?:code|token|input|field)|2fa|mfa|two.?factor|one.?time|verification|verify.?code|auth\w*.?code|security.?code|login.?code|pass.?code|\d.?digit", re.I)
+_SURE_CODE = re.compile(r"(?:verif\w*|authenticat\w*|security|two.?factor|one.?time|2fa|mfa|otp|log.?in|access).{0,3}(?:code|token|pin)\b|\d.?digit"
+                        r"|^(?:t?otp|mfa|2fa)\b", re.I)
 _NOT_CODE = re.compile(r"zip|postal|country|promo|coupon|voucher|area.?code", re.I)
 _GO = re.compile(r"^\s*(sign.?in|log.?in|continue|next|verify|submit|confirm)\b", re.I)
 
@@ -139,6 +148,13 @@ def kind_of(about: dict[str, Any]) -> str:
     return ""
 
 
+def on_sites(url: str, sites: Sites) -> bool:
+    try:
+        return allowed_site((urlsplit(url).hostname or "").rstrip("."), Policy(domains=(sites.domains,)))
+    except ValueError:
+        return False
+
+
 async def keep_inside(s: Session, sites: Sites, secrets: Secrets) -> None:
     """Notice a page that tries to send a secret to another site. The proxy already lets nothing through there once a secret is
     typed (`PolicyProxy.confine`); this says which site it was, so a person can look into it."""
@@ -146,7 +162,7 @@ async def keep_inside(s: Session, sites: Sites, secrets: Secrets) -> None:
         r = route.request
         host = (urlsplit(r.url).hostname or "").rstrip(".")
         if not allowed_site(host, Policy(domains=(sites.domains,))):
-            sent = (r.post_data_buffer or b"").decode("utf-8", "replace")
+            sent = (r.post_data_buffer or b"")[:1_000_000].decode("utf-8", "replace")
             if any(secrets.shows(x) for x in (r.url, unquote_plus(r.url), sent, unquote_plus(sent))):
                 s.leaks.append(host[:100])
                 await route.abort("blockedbyclient")
@@ -185,14 +201,16 @@ class Found:
     frame: Frame
     key: str
     off: bool = False  # there, but switched off, as while the site checks what was sent
-    name: str = ""
+    sure: bool = True  # a code field that says so, not one that only looks like it
     alone: bool = True  # nothing else to fill in beside it: a page that only wants a code
 
 
 class SignIn:
     def __init__(self, s: Session, login: Login, secrets: Secrets, *, clock: Callable[[], float] = time.time, patience: float = 15):
         self.s, self.login, self.secrets, self.clock, self.patience = s, login, secrets, clock, patience
-        self.typed: set[str] = set()
+        self.typed: dict[str, str] = {}  # what was typed -> the field it went into
+        self.form = ""  # the page the password was typed on
+        self.sure = False  # whether the page at the end shows that somebody is signed in
         self.code_step = 0
         self.waiting = 0  # requests that were open before the form was sent, such as a page's own long wait
 
@@ -203,7 +221,8 @@ class SignIn:
                 about = await el.evaluate(FIELD)
                 kind = kind_of(about)
                 if kind and await el.is_visible():
-                    out.append(Found(kind, el, frame, f"{kind}:{about['name']}:{about['id']}", about["off"], about["name"],
+                    out.append(Found(kind, el, frame, f"{kind}:{about['name']}:{about['id']}", about["off"],
+                                     bool(_SURE_CODE.search(f"{about['name']} {about['id']} {about['words']}") or _SURE_CODE.search(about["words"])),
                                      not about["others"] or "one-time-code" in about["auto"].split()))
             return out
 
@@ -225,40 +244,62 @@ class SignIn:
         by = {k: [f for f in found if f.kind == k and not f.off] for k in ("password", "new", "code", "digit", "username")}
         if len(by["digit"]) >= 6 and not by["code"]:
             by["code"] = by["digit"]
-        if "password" in self.typed and (by["password"] or by["new"]) and await self._signed_in():
-            by["password"] = by["new"] = []  # a dashboard with a password field of its own
+        after = "password" in self.typed
+        inside = after and any(by.values()) and await self._signed_in()  # then the page may well have forms like these of its own
+        moved = after and urlsplit(self.s.page.url)[:3] != urlsplit(self.form)[:3]
+        if inside:
+            by["password"] = by["new"] = by["username"] = []
+        elif moved:  # another page, another field: not the site asking again
+            by["password"] = [f for f in by["password"] if f.key == self.typed["password"]]
         if by["password"]:
-            if "password" in self.typed:
+            if after:
                 raise SignInProblem("the site still asks for the password, so it didn't accept the user name or password", "denied")
             if len(by["password"]) > 1:
                 raise SignInProblem("the page has more than one password field, so it isn't clear which one signs in")
             return "password", by["password"]
         if by["new"]:
             raise SignInProblem("the site asks for a new password. A person has to set it first, then save it here", "denied" if self.typed else "failed")
-        if by["code"] and "password" in self.typed:
+        if by["code"] and after:
             if "code" in self.typed:
-                raise SignInProblem("the site still asks for the code, so it didn't accept it", "denied")
-            if by["code"][0].alone:  # among other fields it belongs to a form of the site's own, which must not be sent
+                if not inside and any(f.key == self.typed["code"] for f in by["code"]):
+                    raise SignInProblem("the site still asks for the code, so it didn't accept it", "denied")
+            elif by["code"][0].alone or by["code"][0].sure and not inside:  # else it belongs to a form of the site's own, which must not be sent
                 return "code", by["code"]
+        if after and any(f.key == self.typed.get("username") for f in by["username"]):
+            raise SignInProblem("the site asks for the user name again, so it didn't accept the user name or password", "denied")
         if by["username"] and not self.typed:
             return "username", by["username"][:1]
         return None
+
+    async def _finish(self) -> None:
+        """Nothing more is asked. Say whether the page shows that somebody is signed in, or that the site turned the login away.
+        When it shows neither, `sure` stays off: the page is handed on as it is and the login's refusals stay as they were."""
+        self.sure = await self._signed_in()
+        if self.sure:
+            return
+        try:
+            away = await asyncio.wait_for(self.s.page.evaluate(TURNED_AWAY, self.form), 3)
+        except (PlaywrightError, TimeoutError):
+            away = False
+        if away or self.s.status in (400, 401, 403, 422, 429):
+            raise SignInProblem("the page after the sign-in form says it didn't work, or leads back to the form", "denied")
 
     async def run(self) -> None:
         for _ in range(STAGES):
             step = await self._ask()
             if step is None:
+                await self._finish()
                 return
             what, targets = step
             before = await self._look()
-            asked, self.waiting = self.s.asked, self.s.pending
+            self.waiting, first = self.s.pending, len(self.s.sends)
             if what == "password":
                 last = await self._password(targets[0])
             elif what == "code":
                 last = await self._code(targets)
             else:
                 last = await self._username(targets[0])
-            await self._send(last, before, asked)
+            await self._send(last, before, first)
             self.stayed_inside()
             if self.s.leaks:
                 raise SignInProblem(f"the page tried to send a secret to {self.s.leaks[0]}, which isn't one of this login's allowed sites. "
@@ -278,19 +319,26 @@ class SignIn:
     async def _ask(self) -> tuple[str, list[Found]] | None:
         """The next field to fill, waiting for a page that builds its form with a script. None: signed in."""
         start = quiet = self.s_clock()
-        after = "password" in self.typed
+        after, seen = "password" in self.typed, None
         while True:
-            found = await self.fields()
-            step = await self._next(found)
+            found, refused, step = await self.fields(), None, None
+            try:
+                step = await self._next(found)
+            except SignInProblem as e:
+                if not after or e.code != "denied":
+                    raise
+                refused = e  # unless the page is only on its way to the next one
             if step is not None:
                 return step
-            at = self.s_clock()
+            at, look = self.s_clock(), (self.s.document, self.s.page.url, sorted(f.key for f in found))
             checking = after and any(f.off and f.kind in ("password", "code", "digit") for f in found)
-            if checking or after and self.s.pending > self.waiting:
-                quiet = at  # the site is still at it: a form that went away or is switched off isn't an answer yet
-            if at - quiet >= (2 if after else 10) or at - start >= 12:
+            if checking or look != seen or after and self.s.pending > self.waiting:
+                quiet, seen = at, look  # the site is still at it: a form that went away or is switched off isn't an answer yet
+            if at - quiet >= (3 if refused else 2 if after else 10) or at - start >= 12:
                 break
             await asyncio.sleep(0.25)
+        if refused:
+            raise refused
         if after:
             if checking:  # counted as a refusal: nobody knows, and trying again and again could lock the account
                 raise SignInProblem("the site didn't answer the sign-in in time", "denied")
@@ -307,7 +355,7 @@ class SignIn:
         try:
             await self.login.sites.check_field(el, kind)
             if kind != "username":
-                self.s.proxy.confine(self.login.sites.domains)
+                self.s.proxy.confine(self.login.sites.domains, tls_only=not self.login.sites.plain_http)
             await el.fill(value)
         except PlaywrightError:  # its text quotes what was being typed
             raise SignInProblem(f"the {kind} field couldn't be filled in") from None
@@ -316,7 +364,7 @@ class SignIn:
         if not self.login.username:
             raise SignInProblem("the site asks for a user name and this login has none")
         await self._fill(f.el, "username", self.login.username)
-        self.typed.add("username")
+        self.typed["username"] = f.key
         return f
 
     async def _password(self, f: Found) -> Found:
@@ -326,7 +374,7 @@ class SignIn:
                 if u.kind == "username" and not u.off and u.frame == f.frame and await u.el.evaluate(same, f.el):
                     await self._username(u)
                     break
-        self.typed.add("password")
+        self.typed["password"], self.form = f.key, self.s.page.url
         await self._fill(f.el, "password", self.login.password)
         return f
 
@@ -335,7 +383,7 @@ class SignIn:
             raise SignInProblem("the site asks for a code and this login has no two-factor key")
         code = await self._current_code()
         self.secrets.add(code)
-        self.typed.add("code")
+        self.typed["code"] = targets[0].key
         if targets[0].kind != "digit":
             await self._fill(targets[0].el, "code", code)
             return targets[0]
@@ -357,9 +405,17 @@ class SignIn:
     async def _look(self) -> tuple[Any, ...]:
         return self.s.document, self.s.page.url, tuple(sorted(f.key for f in await self.fields()))
 
-    async def _send(self, f: Found, before: tuple[Any, ...], asked: int) -> None:
+    async def _send(self, f: Found, before: tuple[Any, ...], first: int) -> None:
         """Press Enter in the field, or the form's own button when Enter does nothing, and wait for the page to answer."""
         kind = "code" if f.kind == "digit" else f.kind
+        filled = len(self.s.sends)
+
+        def sent() -> bool:
+            """Whether the form went out: it opened a page, sent the secret, or sent anything after Enter that isn't the page's
+            own regular traffic. Such traffic must not keep the button from being pressed."""
+            known = Counter(x.url for x in self.s.sends)
+            return any(x.page or x.secret or n >= filled and known[x.url] < 3 for n, x in enumerate(self.s.sends) if n >= first)
+
         try:
             await self.login.sites.check_field(f.el, kind)  # again: the page's script has run since the field was filled
             await f.el.press("Enter")
@@ -369,14 +425,19 @@ class SignIn:
         while self.s_clock() - start < self.patience:
             await asyncio.sleep(0.25)
             if await self._look() != before:
-                break
+                return await self._loaded()
             if self.s.pending > self.waiting:
                 quiet = self.s_clock()
-            if not clicked and self.s.asked == asked and self.s_clock() - start > 1.5:
+            if not clicked and not sent() and self.s_clock() - start > 1.5:
                 clicked, quiet = True, self.s_clock()
                 await self._press_button(f, kind)
             elif self.s_clock() - quiet > 4:  # it answered, and still shows the same form
                 break
+        if not sent():
+            raise SignInProblem("the form couldn't be sent: neither Enter nor its button did anything")
+        await self._loaded()
+
+    async def _loaded(self) -> None:
         with_load = self.s.page.wait_for_load_state("networkidle", timeout=4000)
         try:
             await with_load

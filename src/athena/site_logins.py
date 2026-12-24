@@ -257,15 +257,16 @@ class SiteLogins:
         first = max(totp.counter(), self.get(row.id).code_step + 1)
         return [[n, totp.code_at(seed, n)] for n in range(first, totp.counter() + CODES_AHEAD)]
 
-    def used(self, login_id: str, *, step: int = 0, problem: str = "", refused: bool = False) -> None:
-        """How a sign-in went. A few refusals in a row pause the login, so the site doesn't lock the account."""
+    def used(self, login_id: str, *, step: int = 0, problem: str = "", refused: bool = False, sure: bool = True) -> None:
+        """How a sign-in went. A few refusals in a row pause the login, so the site doesn't lock the account. `sure`: only a page
+        that shows somebody is signed in clears them; one that shows neither changes nothing."""
         with self.db.session() as s:
             row = s.get(SiteLogin, login_id)
             if row is None:
                 return
             row.last_used_at, row.last_problem = now(), problem[:500]
             row.code_step = max(row.code_step, step)
-            row.refusals = row.refusals + 1 if refused else row.refusals if problem else 0
+            row.refusals = row.refusals + 1 if refused else row.refusals if problem or not sure else 0
 
     def rotate_key(self) -> int:
         """Encrypt every login under the first server key (`athena secret-key --rotate`)."""

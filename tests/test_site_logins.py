@@ -241,6 +241,17 @@ async def test_a_login_the_site_keeps_refusing_is_paused(athena: Athena, service
     assert athena.site_logins.get(row.id).refusals == 0 and calls
 
 
+async def test_an_unclear_answer_neither_counts_nor_clears_the_refusals(athena: Athena, service: Service) -> None:  # noqa: F811
+    row = add(athena)
+    athena.site_logins.used(row.id, problem="no", refused=True)
+    service.do_sign_in = lambda b: service.page(signed_in=False)  # type: ignore[attr-defined]
+    out = await ask(athena, "browser_login", run_ctx(), site="Hosting")
+    assert not out.is_error and "doesn't show whether it worked" in out.content and athena.site_logins.get(row.id).refusals == 1
+    assert audits(athena)[-1].detail["sure"] is False
+    ok, words = await athena.browser.try_login(row, by="cto")
+    assert ok and "doesn't say whether it worked" in words and athena.site_logins.get(row.id).refusals == 0  # an Admin looked
+
+
 async def test_runs_at_the_same_time_stop_together_when_a_login_is_refused(athena: Athena, service: Service) -> None:  # noqa: F811
     row, tried = add(athena), []
 

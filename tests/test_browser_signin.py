@@ -228,6 +228,75 @@ async def test_a_form_on_the_page_after_signing_in_is_left_alone(site: Site, mak
     assert "Dashboard" in got["snapshot"] and got["code_step"] == 0 and not [h for h in site.hits if "/apply" in h]
 
 
+BUTTON_ONLY = """<input id=user placeholder=Email><input id=pw type=password><button type=button onclick="fetch('/login', {method: 'POST',
+  body: new URLSearchParams({email: user.value, password: pw.value})}).then(r => { location = r.url })">Log in</button><script>EXTRA</script>"""
+
+
+@pytest.mark.parametrize("extra", ["", "setInterval(() => fetch('/poll'), 1000)", "setInterval(() => fetch('/poll', {method: 'POST'}), 300)",
+                                   "pw.addEventListener('input', () => fetch('/track'))",
+                                   "pw.addEventListener('input', () => fetch('http://cdn.example.test:' + location.port + '/t', {method: 'POST'}).catch(() => 0))"])
+async def test_a_form_only_its_button_sends_works_whatever_else_the_page_asks_for(site: Site, make: Any, extra: str) -> None:  # noqa: F811
+    bank = Bank(site, code=False)
+    site.html("/", BUTTON_ONLY.replace("EXTRA", extra))
+    site.html("/poll", "x")
+    got = await make().sign_in(RUN, login(site, codes=[]), INSIDE)
+    assert "Dashboard" in got["snapshot"] and len(bank.posts) == 1
+
+
+async def test_a_form_nothing_sends_is_no_refusal(site: Site, make: Any) -> None:  # noqa: F811
+    site.html("/", BUTTON_ONLY.replace("fetch(", "void ("))
+    assert (await refused(make().sign_in(RUN, login(site, codes=[]), INSIDE))).startswith("failed")
+
+
+@pytest.mark.parametrize("again", ["<p>Invalid user name or password.</p>", "<p>Benutzername oder Passwort ist falsch.</p><a href=/sign-in>Zurueck</a>",
+                                   "<form action=/pw><input name=user aria-label='User name'><button>Next</button></form>", 401])
+async def test_a_refusal_without_a_password_field_is_still_one(site: Site, make: Any, again: Any) -> None:  # noqa: F811
+    bank = Bank(site, code=False)
+    site.html("/sign-in", "<form action=/pw><input name=user aria-label='User name'><button>Next</button></form>")
+    site.html("/pw", f"<form method=post action=/login><input type=hidden name=email value='{USER}'><input type=password name=password></form><a href=/sign-in>Back</a>"
+              if again != 401 and "Zurueck" not in str(again) else LOGIN.format(action="/login", extra=""))
+    if "Zurueck" in str(again):
+        site.html("/sign-in", LOGIN.format(action="/login", extra=""))
+    site.html("/again", str(again))
+    if again == 401:
+        site.pages["/again"] = (401, {}, "<p>Nein.</p>")
+    said = await refused(make().sign_in(RUN, login(site, path="/sign-in", password="not the password", codes=[]), INSIDE))
+    assert said.startswith("denied") and len(bank.posts) == 1
+
+
+@pytest.mark.parametrize(("home", "sure"), [(HOME, False), (HOME + "<a href=/logout>Log out</a>", True), (HOME + "<button aria-label='Sign out'>x</button>", True)])
+async def test_it_says_when_the_page_does_not_show_whether_it_worked(site: Site, make: Any, home: str, sure: bool) -> None:  # noqa: F811
+    Bank(site, code=False, home=home)
+    assert (await make().sign_in(RUN, login(site, codes=[]), INSIDE))["signed_in"] is sure
+
+
+@pytest.mark.parametrize("page", [
+    CODE.replace("<button>", "<label>Device name <input name=device value=Chrome></label><button>"),
+    CODE.replace("<button>", "<select name=method><option>App<option>SMS</select><button>"),
+    "<input id=otp aria-label='Verification code'><button onclick=\"fetch('/code', {method: 'POST', body: new URLSearchParams({otp: otp.value})})"
+    ".then(r => { location = r.url })\">Verify</button><select aria-label=Language><option>English<option>Deutsch</select>"])
+async def test_a_code_field_with_other_fields_beside_it_is_filled_in(site: Site, make: Any, page: str) -> None:  # noqa: F811
+    bank = Bank(site)
+    site.html("/second", page)
+    got = await make().sign_in(RUN, login(site), INSIDE)
+    assert "Dashboard" in got["snapshot"] and len(bank.posts) == 2 and got["code_step"]
+
+
+async def test_a_page_on_its_way_to_the_next_one_is_not_a_refusal(site: Site, make: Any) -> None:  # noqa: F811
+    Bank(site, code=False)
+    site.html("/", """<form><input id=user type=email aria-label=Email><input id=pw type=password><button>Go</button></form><script>
+      document.querySelector('form').onsubmit = async e => { e.preventDefault(); await fetch('/login', {method: 'POST', body: new URLSearchParams({email: user.value,
+        password: pw.value})}); history.pushState({}, '', '/dashboard'); setTimeout(() => { document.body.innerHTML = '<h1>Dashboard</h1><a href=/x>Log out</a>' }, 1000) }</script>""")
+    got = await make().sign_in(RUN, login(site, codes=[]), INSIDE)
+    assert "Dashboard" in got["snapshot"] and got["signed_in"] is True
+
+
+async def test_a_dashboards_own_password_field_is_not_a_refusal(site: Site, make: Any) -> None:  # noqa: F811
+    Bank(site, code=False, home=HOME + "<button aria-label='Account menu'>SJ</button><form action=/apply><label>API password <input type=password name=apipw></label></form>")
+    got = await make().sign_in(RUN, login(site, codes=[]), INSIDE)
+    assert "Dashboard" in got["snapshot"] and got["signed_in"] is False and not [h for h in site.hits if "/apply" in h]
+
+
 # ----- where a secret may not go ---------------------------------------------------------------------------------------------
 
 
@@ -500,3 +569,14 @@ def test_a_secret_is_found_however_it_is_written_and_forgotten_after_an_hour() -
     at[0] = 3601
     known.sweep()
     assert not known.shows(PASSWORD)
+
+
+@pytest.mark.parametrize("secret", [PASSWORD, "\\ab!c\\\\d", "\\\\x y\\z", "a b c d", "%25%25%25"])
+def test_a_page_cannot_make_looking_for_a_secret_slow(secret: str) -> None:
+    known = Secrets(time.monotonic)
+    known.add(secret)
+    assert known.clean(f"x={secret}&y") == "x=[hidden]&y" and known.clean("x=" + json.dumps(secret)[1:-1] + "&y") == "x=[hidden]&y"
+    start = time.monotonic()
+    for unit in ("\\", "%", "%25", "&#0", "&amp;", " ", "a ", "\\u00"):
+        known.clean((unit * 200_000)[:200_000])
+    assert time.monotonic() - start < 5  # each is a few hundredths of a second; it once took minutes

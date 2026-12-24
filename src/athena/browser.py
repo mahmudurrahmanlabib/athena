@@ -582,7 +582,7 @@ class Browser:
                     raise  # it never got as far as the site
                 store.used(row.id, step=totp.counter() if secrets.get("totp") else 0, problem=hide_secrets(str(e)), refused=e.code == "denied")
                 raise
-            store.used(row.id, step=int(data.pop("code_step", 0) or 0))
+            store.used(row.id, step=int(data.pop("code_step", 0) or 0), sure=test or data.get("signed_in") is not False)
             return data
 
     async def login(self, i: dict[str, Any], ctx: ToolContext) -> Any:
@@ -606,8 +606,11 @@ class Browser:
             event = {"unsafe": "sign_in_refused", "refused": "sign_in_refused"}.get(e.code, "sign_in_failed")
             self._audit(ctx, event, case_id, site=row.name, reason=hide_secrets(str(e))[:300])
             raise
-        self._audit(ctx, "signed_in", case_id, site=row.name)
-        return self._page(data, done=f"Signed in to {row.name}. Until this run ends, only these sites open, also for what a page loads: {', '.join(self.signed[ctx.run_id])}.")
+        self._audit(ctx, "signed_in", case_id, site=row.name, **({} if data.get("signed_in") is not False else {"sure": False}))
+        sure = data.pop("signed_in", True) is not False
+        did = f"Signed in to {row.name}." if sure else (f"Sent the login to {row.name} and the form is gone, but the page doesn't show whether it "
+                                                        "worked. Read it first; if it says no, don't try again.")
+        return self._page(data, done=f"{did} Until this run ends, only these sites open, also for what a page loads: {', '.join(self.signed[ctx.run_id])}.")
 
     def _login_words(self, i: dict[str, Any], ctx: ToolContext) -> str:
         try:
@@ -622,6 +625,9 @@ class Browser:
         try:
             data = await self._sign_in(row, run_id, self.policy(row.product_id), test=True)
             ok, words = True, f"Athena signed in to {row.name}."
+            if data.get("signed_in") is False:
+                words = (f"Athena sent the login and {row.name} no longer shows the form, but the page doesn't say whether it worked. "
+                         f"Its title is “{_line(data.get('title'), 80)}”.")
             away = sorted({str(b.get("target") or "").rpartition(":")[0] for b in data.get("blocked") or [] if isinstance(b, dict)} - {""})
             if away:
                 words += (f" The page after it also wanted to load something from {', '.join(_line(a, 80) for a in away[:5])}. If Athena can't read that "

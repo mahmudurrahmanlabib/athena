@@ -26,7 +26,7 @@ from playwright.async_api import Error as PlaywrightError
 from .netguard import Policy, Refused, check_url
 from .proxy import PolicyProxy
 from .scrub import Secrets
-from .signin import COVER, SHOWN, Login, SignIn, SignInProblem, Sites, keep_inside
+from .signin import COVER, SHOWN, Login, SignIn, SignInProblem, Sites, keep_inside, on_sites
 
 log = logging.getLogger("athena.browser")
 
@@ -87,6 +87,13 @@ class Limits:
     height: int = 6000
 
 
+@dataclass(frozen=True)
+class Sent:
+    url: str
+    page: bool  # it opened a page
+    secret: bool  # it carried what was typed
+
+
 @dataclass
 class Session:
     run: str
@@ -108,8 +115,9 @@ class Session:
     detached: bool = False
     closed: bool = False
     closing: asyncio.Task[None] | None = None
-    asked: int = 0  # requests made, and those not answered yet
-    pending: int = 0
+    pending: int = 0  # requests not answered yet
+    status: int = 0  # what the page itself was answered with
+    sends: list[Sent] = field(default_factory=list)  # what a page with a stored secret sent to the login's sites
     leaks: list[str] = field(default_factory=list)  # sites a secret was stopped from going to
     guarded: Sites | None = None
 
@@ -260,7 +268,7 @@ class Sessions:
             async def close() -> None:
                 with contextlib.suppress(Exception):
                     await page.wait_for_load_state("commit", timeout=2000)  # its address is only known once it opens
-                s.notes.append(f"The page tried to open another window ({self.secrets.clean(page.url)[:300]}); it was closed.")
+                s.notes.append(f"The page tried to open another window ({self.secrets.clean(page.url, 300)}); it was closed.")
                 with contextlib.suppress(Exception):
                     await page.close()
 
@@ -272,13 +280,19 @@ class Sessions:
                 s.document += 1
 
         def on_request(r: Request) -> None:
-            s.asked += 1
             s.pending += 1
+            opens = r.is_navigation_request()
+            if s.guarded is not None and len(s.sends) < 5000 and (opens or r.method != "GET") and on_sites(r.url, s.guarded):
+                body = (r.post_data_buffer or b"")[:100_000].decode("utf-8", "replace")
+                s.sends.append(Sent(r.url, opens, self.secrets.shows(body)))
             if not r.url.startswith(("data:", "blob:")):
-                s.network.append({"id": id(r), "method": r.method, "url": self.secrets.clean(r.url)[:1000], "type": r.resource_type,
+                s.network.append({"id": id(r), "method": r.method, "url": self.secrets.clean(r.url, 1000), "type": r.resource_type,
                                   "request_headers": self._shown(r.headers)})
 
         def on_response(r: Response) -> None:
+            with contextlib.suppress(PlaywrightError):  # a window that just opened has no frame yet
+                if r.request.is_navigation_request() and r.frame == s.page.main_frame:
+                    s.status = r.status
             for row in reversed(s.network):
                 if row["id"] == id(r.request):
                     row.update(status=r.status, response_headers=self._shown(r.headers))
@@ -300,13 +314,13 @@ class Sessions:
         s.context.on("requestfinished", on_done)
         s.context.on("requestfailed", on_failed)
         s.page.on("framenavigated", on_navigated)
-        s.page.on("console", lambda m: s.console.append({"type": m.type, "text": self.secrets.clean(m.text)[:1000]}))
-        s.page.on("pageerror", lambda e: s.console.append({"type": "exception", "text": self.secrets.clean(str(e))[:1000]}))
+        s.page.on("console", lambda m: s.console.append({"type": m.type, "text": self.secrets.clean(m.text, 1000)}))
+        s.page.on("pageerror", lambda e: s.console.append({"type": "exception", "text": self.secrets.clean(str(e), 1000)}))
         s.page.on("dialog", lambda d: self._later(self._dismiss(s, d)))
         s.page.on("download", lambda d: s.notes.append("The page tried to download a file; downloads are off."))
 
     def _shown(self, headers: dict[str, str]) -> dict[str, str]:
-        return shown({n: self.secrets.clean(v) for n, v in headers.items()})
+        return shown({n: self.secrets.clean(v, 200) for n, v in headers.items()})
 
     def _later(self, work: Awaitable[Any]) -> None:
         task = asyncio.ensure_future(work)
@@ -314,7 +328,7 @@ class Sessions:
         task.add_done_callback(self._background.discard)
 
     async def _dismiss(self, s: Session, dialog: Any) -> None:
-        s.notes.append(f"The page showed a {dialog.type} box, which was dismissed: {self.secrets.clean(dialog.message)[:300]}")
+        s.notes.append(f"The page showed a {dialog.type} box, which was dismissed: {self.secrets.clean(dialog.message, 300)}")
         with contextlib.suppress(Exception):
             await dialog.dismiss()
 
@@ -387,7 +401,7 @@ class Sessions:
         return self.secrets.clean(await s.page.aria_snapshot(mode="ai"))  # it reads out what fields hold, password fields too
 
     async def _state(self, s: Session, *, snapshot: bool = True) -> dict[str, Any]:
-        out: dict[str, Any] = {"url": s.page.url, "title": self.secrets.clean(await s.page.title())[:300]}
+        out: dict[str, Any] = {"url": s.page.url, "title": self.secrets.clean(await s.page.title(), 300)}
         if snapshot:
             out["snapshot"] = cut(await self._snapshot(s), self.limits.text)
         if s.notes:
@@ -474,7 +488,7 @@ class Sessions:
                     work.stayed_inside()
                 except SignInProblem as e:
                     raise Problem(str(e), e.code) from None
-                state = {**await self._state(s), "code_step": work.code_step}
+                state = {**await self._state(s), "code_step": work.code_step, "signed_in": work.sure}
                 done = True
                 return state
         finally:
@@ -709,7 +723,7 @@ class Sessions:
                 if sites is not None and (secret or {}).get("kind") != "username":  # a user name is no secret
                     self.secrets.add(text)
                     await self._guard(s, sites)
-                    s.proxy.confine(sites.domains)
+                    s.proxy.confine(sites.domains, tls_only=not sites.plain_http)
                 s.proxy.reset()
                 s.proxy.blocked.clear()
                 done = True

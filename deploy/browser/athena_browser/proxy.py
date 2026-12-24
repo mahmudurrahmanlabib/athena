@@ -23,6 +23,7 @@ class PolicyProxy:
     """One listener for one browser context. `policy=None` refuses everything (for the browser's own background traffic)."""
 
     def __init__(self, policy: Policy | None, *, max_bytes: int, max_connections: int = 100):
+        self.tls_only = False
         self.policy, self.max_bytes, self.max_connections = policy, max_bytes, max_connections
         self.bytes = 0
         self.over = False
@@ -46,9 +47,11 @@ class PolicyProxy:
         """A new page: its size is counted from zero."""
         self.bytes, self.over = 0, False
 
-    def confine(self, domains: tuple[str, ...]) -> None:
+    def confine(self, domains: tuple[str, ...], *, tls_only: bool = False) -> None:
         """From now on nothing on this page reaches any site but these: not a script, a redirect, a WebSocket or a worker, and
-        connections already open to other sites are cut. It only ever narrows, and lasts as long as the page."""
+        connections already open to other sites are cut. `tls_only`: nor over plain http, where anyone on the way could read it.
+        It only ever narrows, and lasts as long as the page."""
+        self.tls_only = self.tls_only or tls_only
         if self.policy is None or domains in self.policy.domains:
             return
         self.policy = replace(self.policy, domains=(*self.policy.domains, domains))
@@ -131,6 +134,8 @@ class PolicyProxy:
             host, port = parts.hostname, str(parts.port or 80)
             path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
             where = f"{host}:{port}"
+            if self.tls_only:
+                return await self._refuse(writer, where, "no plain http after a stored password was typed")
         if not port.isdigit():
             raise ValueError("bad port")
         if task := asyncio.current_task():
