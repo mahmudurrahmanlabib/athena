@@ -78,6 +78,48 @@ async def test_stalled_case_alerts_once_per_day(athena, channel):
     assert sum(case_id in t and "Stalled" in t for t, _ in channel.notices) == 1
 
 
+async def test_a_draft_waiting_for_approval_is_not_redrafted_by_the_stall_check(athena, channel):
+    case_id = (await athena.ingest(message_event())).case_id
+    draft = athena.dispatcher.create_draft(kind="reply", body="Try a restart.", case_id=case_id)
+    with athena.db.session() as s:
+        s.get(Case, case_id).needs_attention = False  # as the run that wrote the draft leaves it
+        s.get(Case, case_id).last_activity_at = s.get(Draft, draft.id).created_at
+    start = now().replace(hour=1, minute=0) + timedelta(days=2)
+    for day in range(3):
+        for minutes in (0, 5):
+            await athena.supervisor.tick(start + timedelta(days=day, minutes=minutes))
+            with athena.db.session() as s:
+                assert not s.get(Case, case_id).needs_attention  # nothing for a run to pick up
+    with athena.db.session() as s:
+        assert s.get(Draft, draft.id).status == "pending"
+    said = [t for t, _ in channel.notices if case_id in t]
+    assert sum("A draft is waiting" in t for t in said) == 3  # one a day, not one a tick
+    assert not any("Stalled" in t for t in said)
+
+
+async def test_a_draft_older_than_the_customers_last_message_does_not_hold_the_stall_check(athena, channel):
+    case_id = (await athena.ingest(message_event())).case_id
+    athena.dispatcher.create_draft(kind="reply", body="Try a restart.", case_id=case_id)
+    with athena.db.session() as s:
+        case = s.get(Case, case_id)
+        case.needs_attention, case.last_inbound_at = False, now() + timedelta(minutes=5)
+    await athena.supervisor.tick(now() + timedelta(hours=30))
+    with athena.db.session() as s:
+        assert s.get(Case, case_id).needs_attention
+    assert any("Stalled" in t and case_id in t for t, _ in channel.notices)
+
+
+async def test_a_rejected_draft_does_not_hold_the_stall_check(athena):
+    case_id = (await athena.ingest(message_event())).case_id
+    draft = athena.dispatcher.create_draft(kind="reply", body="Try a restart.", case_id=case_id)
+    with athena.db.session() as s:
+        s.get(Draft, draft.id).status = "rejected"
+        s.get(Case, case_id).needs_attention = False
+    await athena.supervisor.tick(now() + timedelta(hours=30))
+    with athena.db.session() as s:
+        assert s.get(Case, case_id).needs_attention
+
+
 async def test_first_response_sla_alert(tmp_path):
     from athena.runtime import Athena
 
