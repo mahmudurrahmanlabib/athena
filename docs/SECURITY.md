@@ -19,6 +19,11 @@
   - Every connection a page makes (redirects, frames, pop-ups, WebSockets, workers, downloads) goes through a filtering proxy in that container. It looks a name up once, checks the address with the same rules as diagnostics, and connects to the address it checked, so a name can't point somewhere else in between. The list of allowed sites is checked in the same place.
   - Reading is L1. Clicking, typing and choosing are L4: the approval holds one page, and nothing happens if that page, or what its form would send, changed or is gone. The picture shows the element, and the card's text can't be edited.
   - Each run has its own browser context with no cookies from any other run.
+  - **Site logins** (Settings → Site logins, Admins only) are encrypted with `ATHENA_SECRET_KEY`; no page or API returns them, not even in part. The browser service gets the password and the codes for the next minutes in the one call that signs in, never the two-factor key, and only inside the network or over https.
+  - Before a password or code is typed, and again before the form is sent, the service checks the kind of field, the address of its frame and of every frame around it, and where the form sends to: all on the login's allowed sites, over https. A failed check types nothing, closes the page and is in the audit log (`browser.sign_in_refused`).
+  - From the moment a password or code is typed until that page closes, the proxy lets the page reach the login's allowed sites only: no redirect, script, WebSocket or worker gets anything out to another one, and connections already open to other sites are cut. Only https goes through from then on, unless private addresses are allowed. The rest of the run is held to the same sites. A sign-in that is redirected to another site fails and is audited.
+  - A browser service older than Athena is never given a secret to type: those steps have names it doesn't know.
+  - What was typed is taken out of everything the service answers, also percent-encoded, escaped or in base64. In screenshots password fields show dots, a field that holds a typed secret is covered, and no picture is taken while the secret can be read anywhere else on the page.
   - Only Admins turn `browser_tools` on or off, and change where the browser runs and which sites it may open. Turning on `diagnostics_allow_private_targets` in Settings is for Admins too, for the browser and for diagnostics.
 - **CLI model providers** (`claude-code`, `codex`) get only Athena's MCP server, which applies the same gate.
   - Claude Code runs with every built-in tool disabled.
@@ -50,4 +55,6 @@
 - Redaction is pattern-based. Never route raw secrets through support channels.
 - The browser reads pages other people write. A hostile page could try to talk Athena into opening an address that carries case details. Listing the allowed sites is what stops that, so set the list.
 - A screenshot can show personal data, and redaction can't read a picture.
+- A signed-in run reads what the account can read, and opening an address can change something on a badly built site. Use accounts that can only read. The browser reaches no other site for that run afterwards, but Athena's other tools still work, so what she read can end up in a draft or a note: people approve what reaches a customer. Auto-send never sends a reply on a case once a run that signed in to a site was about it or wrote to it (reason `signed_in`).
+- An allowed site is trusted with the password. If its own page shows the password in a way Athena doesn't recognise (reversed, drawn as a picture), Athena can't hide it.
 - With `diagnostics_allow_private_targets` on, the browser can reach your internal services too, Athena's own console included.

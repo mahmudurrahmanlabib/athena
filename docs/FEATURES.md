@@ -185,7 +185,8 @@ expression, optionally in one folder or for one file pattern) and `read_file` (n
   whose product has no checkout has no code to read. Other runs read the product they name, else their chat's, else
   every checkout they may.
 - **A person checks the reply.** Once a run has read code for a case, auto-send never sends that case's draft on its
-  own (reason `read_code`): code is internal, and a person reads what the reply says first.
+  own (reason `read_code`): code is internal, and a person reads what the reply says first. The same holds once a run
+  has signed in to a site for the case (reason `signed_in`).
 - **ripgrep when it's there.** `code_search` uses `rg` when the server has it (it also skips what `.gitignore`
   ignores). Without it, a plain Python search with the same rules looks for plain text only: a regular expression
   is refused, so one can't tie the server up.

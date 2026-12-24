@@ -1,0 +1,26 @@
+{% extends "settings_layout.html" %}{% set tab = 'site-logins' %}
+{% import "_ui.html" as ui %}
+{#- Settings → Site logins (Admins). web/site_logins.py: rows (host, who, two_factor, paused, readable, last_*), browser_on, saved. -#}
+{% block title %}Site logins{% endblock %}
+{% block content %}
+{{ ui.page_head("Site logins", "Accounts Athena may sign in with to look at a site. She asks for one by name. The password is typed for her, so no AI ever sees it.") }}
+{% if saved %}{{ ui.callout(saved, 'ok', role='status') }}{% endif %}
+{% if not browser_on %}{% call ui.callout(tone='warn', title="The browser is off") %}<span>Logins can be saved now, but Athena only uses them once the browser runs: <a href="/settings/services/browser">set up the browser</a>.</span>{% endcall %}{% endif %}
+{% if rows %}
+<section class="section">
+  <div class="list">
+    {% for r in rows %}
+    {% call ui.row(r.name, r.host ~ ' · ' ~ r.who ~ (' · two-factor' if r.two_factor else ''), href='/settings/site-logins/' ~ r.id, icon='key') %}
+      {% if not r.readable %}{{ ui.pill('Enter it again', 'bad', dot=true) }}{% elif r.paused %}{{ ui.pill('Paused', 'bad', dot=true) }}{% elif r.last_problem %}{{ ui.pill("Didn't work", 'warn', dot=true) }}{% elif r.last_used_at %}{{ ui.pill('Works', 'ok', dot=true) }}{% else %}{{ ui.pill('Not tested', 'muted') }}{% endif %}{{ ui.icon('chevron-right', 16) }}
+    {% endcall %}
+    {% endfor %}
+  </div>
+  <p class="cluster"><a class="btn primary" href="/settings/site-logins/new">{{ ui.icon('plus', 16) }}Add a login</a></p>
+</section>
+{% else %}
+{{ ui.empty("No logins yet", "Add an account Athena can use to check a dashboard or see what a signed-in customer sees. One that can only read is best.", "key", "/settings/site-logins/new", "Add a login") }}
+{% endif %}
+{% call ui.dev_details() %}
+<p class="note mb-0">Tool: <code>browser_login</code> (L2). API: <code>GET</code> and <code>POST /api/site-logins</code>, <code>PATCH</code> and <code>DELETE /api/site-logins/{id}</code>, <code>POST /api/site-logins/{id}/test</code>. See docs/CONNECTORS.md (Browser).</p>
+{% endcall %}
+{% endblock %}

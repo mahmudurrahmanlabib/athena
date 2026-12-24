@@ -179,7 +179,7 @@ jobs:
       - run: docker compose --profile browser down
       - run: pip install -r requirements.lock && pip install -r deploy/browser/requirements.lock && pip install --no-deps -e ".[dev]"
       - run: playwright install --with-deps --only-shell chromium
-      - run: pytest -q -n 2 tests/test_browser_service.py tests/test_browser_tools.py
+      - run: pytest -q -n 2 tests/test_browser_service.py tests/test_browser_signin.py tests/test_browser_tools.py tests/test_site_logins.py
         env:
           REQUIRE_BROWSER: "1"
           BROWSER_SANDBOX: "0"  # the runner itself doesn't allow Chromium's sandbox; the step above checked it in the container

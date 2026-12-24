@@ -100,6 +100,7 @@ with `./install.sh --with browser`. On an install you already have:
    restart too, because they join the browser's network and read the secret.
 4. Settings → Services → **Browser**: choose **Bundled**, list the sites Athena may open, save, and press
    **Test the browser**. The test starts Chromium and opens no site.
+5. Optional: Settings → **Site logins** adds accounts Athena may sign in with ([CONNECTORS.md](CONNECTORS.md#site-logins)).
 
 The container has no published port, a read-only disk, no Linux capabilities and none of Athena's other secrets. It
 keeps nothing: screenshots go to Athena, under `data_dir`, so back that folder up with the database.

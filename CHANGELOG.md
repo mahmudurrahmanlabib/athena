@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Athena can sign in to a site without seeing the password (#49, phase 2)
+
+- **Settings → Site logins** (Admins): a site's address, user name, password, two-factor key and the sites the password may be typed on. Encrypted, never shown again, not even in part, by a page or the API (`/api/site-logins`). New table `site_logins` (migration `1703_site_logins`). A login is for all of Athena's work, one product, or one person and a team they share it with; Athena's own work never uses a person's.
+- **`browser_login` (L2)** signs in by name, two-factor code included, and reads the page that follows. No password, key or code is in what the AI writes or reads, in the logs or in the audit log. From the moment the password is typed until the run ends, the browser reaches only that login's sites: redirects, scripts, WebSockets and what a page loads included. **Test sign-in** names other sites the page wanted.
+- **A secret goes only where it belongs:** a password or code field, in a page, frame and form that are all on the login's allowed sites, over https. Anything else types nothing and is audited. Three refusals in a row pause a login before the site locks the account.
+- **`browser_type`** takes `{{secret:NAME.password}}`, `.code` and `.username` for sign-in forms `browser_login` doesn't know; the card names the secret and never shows it.
+- **Auto-send waits:** once a run signed in to a site for a case, a person reads that case's replies before they go out (reason `signed_in`).
+- **Update the browser container together with Athena:** an older one refuses to sign in or type a stored secret.
+
 ### Only an Admin lets knowledge into a public repository
 
 - **Fixed:** a Lead could add a source with `store_public` through `POST /api/products/{id}/sources` or the product page's *Settings (JSON)*, although Knowledge → Sources keeps that choice for Admins. Both now refuse it, and nobody can send the settings Athena writes herself (`pending_approval`, `requested_schedule`, `proposed_by`, `uploads`). Sources that already have `store_public` keep it: an Admin can check them in Knowledge → Sources.
@@ -20,7 +29,6 @@
 - **She reads on her own (L1):** `browser_navigate`, `browser_snapshot`, `browser_screenshot`, `browser_wait_for`, `browser_console`, `browser_network`, `browser_close`. **Clicking, typing and choosing wait for approval (L4)**, on the page the reviewer saw or not at all. The card's text can't be edited, because the change wouldn't reach the page.
 - **Safe addresses only.** Only http and https; private addresses are refused unless `diagnostics_allow_private_targets` is on; an optional list of allowed sites, for the install and for each product. **Changed:** only Admins can turn `diagnostics_allow_private_targets` on in Settings; Leads could before. The same goes for `browser_tools`.
 - **Screenshots stay with the case:** on the case page and the approval card, citable as evidence (`att_…`), only for people who may see the case, never sent to a customer. New table `attachments` (migration `1701_attachments`).
-- Not yet: signing in to a site (phase 2).
 
 ### Discord: customers' questions become cases, answers go in their thread (#63)
 

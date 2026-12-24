@@ -454,6 +454,11 @@ class Accounts:
                 if owned:
                     raise AccountError(f"{user_id} owns the connection{'s' if len(owned) > 1 else ''} {', '.join(owned)}: "
                                        f"share it with the team or remove it first (Settings → Connections)")
+            if "site_logins" in tables:
+                owned = [r[0] for r in s.execute(text("select name from site_logins where owner_user_id = :u"), {"u": user_id})]
+                if owned:
+                    raise AccountError(f"{user_id} owns the site login{'s' if len(owned) > 1 else ''} {', '.join(owned)}: "
+                                       f"give it to someone else or delete it first (Settings → Site logins)")
             if u.role == "admin" and not u.disabled:
                 self._keep_an_admin(s, u.id)
             for table, column in _OWN_ROWS:

@@ -192,6 +192,28 @@ async def through(port: int, raw: bytes) -> bytes:
     return data
 
 
+async def test_a_confined_page_reaches_its_sites_only_and_never_over_plain_http(site: Site) -> None:
+    site.html("/", "hello")
+
+    def get(host: str) -> bytes:
+        return f"GET {site.url(host)} HTTP/1.1\r\nHost: x\r\n\r\n".encode()
+
+    p = await proxy.PolicyProxy(OPEN, max_bytes=10_000).start()
+    try:
+        assert b"hello" in await through(p.port, get("b.example.test"))
+        p.confine(("a.example.test",))
+        assert b"403" in await through(p.port, get("b.example.test")) and b"hello" in await through(p.port, get("a.example.test"))
+        p.confine(("a.example.test",), tls_only=True)
+        assert b"403" in await through(p.port, get("a.example.test")) and "no plain http" in p.blocked[-1]["reason"]
+        tunnel = f"CONNECT a.example.test:{site.port} HTTP/1.1\r\n\r\n".encode()
+        assert b"hello" not in await through(p.port, tunnel + b"GET / HTTP/1.1\r\nHost: a.example.test\r\n\r\n")  # plain text in a tunnel
+        p.confine(("b.example.test",))  # it only narrows
+        assert b"403" in await through(p.port, get("b.example.test"))
+    finally:
+        await p.close()
+    assert site.hits == ["GET b.example.test/", "GET a.example.test/"]
+
+
 async def test_the_proxy_connects_to_the_address_it_checked(site: Site, monkeypatch: pytest.MonkeyPatch) -> None:
     """DNS rebinding: a name that turns internal after the check. It is looked up once, and the address is what's dialled."""
     asked: list[str] = []
@@ -476,7 +498,7 @@ async def test_an_approved_click_runs_once_on_the_page_that_was_shown(site: Site
     site.html("/save", "<h1>Saved</h1>")
     s = make()
     shown = (await s.navigate(RUN, site.url("a.example.test"), OPEN))["snapshot"]
-    assert "refused: passwords" in await refused(s.prepare(RUN, ref_of(shown, 'textbox "Pass"'), "type"))
+    assert "refused: nothing can be typed into a password field" in await refused(s.prepare(RUN, ref_of(shown, 'textbox "Pass"'), "type"))
     held, png = await s.prepare(RUN, ref_of(shown, 'button "Save"'), "click")
     assert held["element"] == 'button "Save"' and held["goes_to"].endswith("/save") and png.startswith(b"\x89PNG")
     assert (await refused(s.snapshot(RUN))) == f"held: {held['hold']}" == await refused(s.navigate(RUN, site.url("a.example.test"), OPEN))

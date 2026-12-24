@@ -45,6 +45,7 @@ from . import overview as overview_web
 from . import posting as posting_web
 from . import products as products_web
 from . import releases as releases_web
+from . import site_logins as site_logins_page
 from . import storage as storage_page
 from .auth import CheckOnArrival, WebAuth
 from .automation_api import automation_router
@@ -195,6 +196,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     storage_page.install(app, athena, auth=auth, page=page, check_csrf=check_csrf)  # Settings → Storage (Admins)
     backups_page.install(app, athena, auth=auth, page=page, check_csrf=check_csrf)  # Settings → Backups (Admins)
     companions.install(app, athena, page=page, require=auth.require, check_csrf=check_csrf)  # Phase 3 §4 (flags inside)
+    site_logins_page.install(app, athena, auth=auth, page=page, check_csrf=check_csrf)  # Settings → Site logins (Admins)
     connections.install(app, athena, page=page, require=auth.require, check_csrf=check_csrf)  # Settings → Connections
     agent_web.install(app, athena, page=page, require=auth.require, check_csrf=check_csrf)  # /welcome, /morning, C1, C2
 

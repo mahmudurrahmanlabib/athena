@@ -131,6 +131,8 @@ class Toolbox:
         athena = self.athena
         # The case the call is about: the one in its input, else the chat's. Its product's levels apply (PRD R18).
         case_id = tool_input["case_id"] if isinstance(tool_input.get("case_id"), str) and tool_input["case_id"] else ctx.case_id
+        if athena.browser is not None and name in CASE_TOOLS:  # it may write there what a signed-in page said
+            athena.browser.works_on(ctx.run_id, case_id)
         level = athena.levels.for_tool(tool, case_id)  # the product's override, never below the floor
         if ctx.origin in DRAFT_ORIGINS and not draft_run_may(tool):
             return ToolOutcome(f"{name} isn't available in a draft run, which only investigates and writes a draft with "

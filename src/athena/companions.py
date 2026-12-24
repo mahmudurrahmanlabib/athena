@@ -408,13 +408,18 @@ class Kuma:
 def wire(athena: Athena) -> None:
     """Set up what Phase 3 §4 adds to a running Athena, each part behind its flag."""
     cfg = athena.config
-    athena.services = athena.kuma = athena.watches = athena.browser = None
+    athena.services = athena.kuma = athena.watches = athena.browser = athena.site_logins = None
     if cfg.feature("companion_services"):
         athena.services = Services(athena.db, cfg.organization_id, athena.secret_box)
         athena.kuma = Kuma(athena, athena.services)
         athena.toolbox.register(athena.kuma.tool())
         athena.toolbox.register(athena.kuma.status_tool())
         if cfg.feature(BROWSER_FEATURE):
+            from .site_logins import SiteLogins
+
+            athena.site_logins = SiteLogins(athena.db, cfg.organization_id, athena.secret_box,
+                                            private_ok=lambda: athena.config.diagnostics_allow_private_targets is True)
+            athena.site_logins.remember_all()
             athena.browser = Browser(athena, athena.services)
             for tool in athena.browser.tools():
                 athena.toolbox.register(tool)

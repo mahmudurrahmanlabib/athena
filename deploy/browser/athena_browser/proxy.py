@@ -8,9 +8,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections import deque
+from dataclasses import replace
 from urllib.parse import urlsplit
 
-from .netguard import Policy, Refused, resolve
+from .netguard import Policy, Refused, allowed_site, clean_host, resolve
 
 MAX_HEAD = 64 * 1024
 IDLE = 60.0
@@ -22,6 +23,7 @@ class PolicyProxy:
     """One listener for one browser context. `policy=None` refuses everything (for the browser's own background traffic)."""
 
     def __init__(self, policy: Policy | None, *, max_bytes: int, max_connections: int = 100):
+        self.tls_only = False
         self.policy, self.max_bytes, self.max_connections = policy, max_bytes, max_connections
         self.bytes = 0
         self.over = False
@@ -29,6 +31,7 @@ class PolicyProxy:
         self.port = 0
         self._server: asyncio.Server | None = None
         self._tasks: set[asyncio.Task[None]] = set()
+        self._to: dict[asyncio.Task[None], str] = {}  # each connection and the site it goes to
 
     async def start(self) -> PolicyProxy:
         self._server = await asyncio.start_server(self._accept, "127.0.0.1", 0, limit=MAX_HEAD)
@@ -43,6 +46,18 @@ class PolicyProxy:
     def reset(self) -> None:
         """A new page: its size is counted from zero."""
         self.bytes, self.over = 0, False
+
+    def confine(self, domains: tuple[str, ...], *, tls_only: bool = False) -> None:
+        """From now on nothing on this page reaches any site but these: not a script, a redirect, a WebSocket or a worker, and
+        connections already open to other sites are cut. `tls_only`: nor over plain http, where anyone on the way could read it.
+        It only ever narrows, and lasts as long as the page."""
+        self.tls_only = self.tls_only or tls_only
+        if self.policy is None or domains in self.policy.domains:
+            return
+        self.policy = replace(self.policy, domains=(*self.policy.domains, domains))
+        for task, host in list(self._to.items()):
+            if not allowed_site(host, self.policy):
+                task.cancel()
 
     async def close(self) -> None:
         if self._server is not None:
@@ -67,6 +82,7 @@ class PolicyProxy:
             pass
         finally:
             self._tasks.discard(task)
+            self._to.pop(task, None)
             with contextlib.suppress(Exception):
                 writer.close()
 
@@ -118,8 +134,13 @@ class PolicyProxy:
             host, port = parts.hostname, str(parts.port or 80)
             path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
             where = f"{host}:{port}"
+            if self.tls_only:
+                return await self._refuse(writer, where, "no plain http after a stored password was typed")
         if not port.isdigit():
             raise ValueError("bad port")
+        if task := asyncio.current_task():
+            with contextlib.suppress(Refused):  # `resolve` refuses such a name below
+                self._to[task] = clean_host(host)
         try:
             up_reader, up_writer = await self._connect(host, int(port))
         except Refused as e:
@@ -130,6 +151,14 @@ class PolicyProxy:
             if method == "CONNECT":  # https and every WebSocket: the bytes pass through as they are
                 writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
                 await writer.drain()
+                if self.tls_only:  # a tunnel can carry plain text too: only one that starts as TLS goes on
+                    start = await asyncio.wait_for(reader.read(65536), IDLE)
+                    if start[:1] != b"\x16":
+                        return self._block(where, "nothing but https after a stored password was typed")
+                    if self._too_much(len(start)):
+                        return
+                    up_writer.write(start)
+                    await up_writer.drain()
                 await self._both(reader, writer, up_reader, up_writer)
             else:
                 await self._forward(method, path, parts.netloc, headers, reader, writer, up_reader, up_writer)

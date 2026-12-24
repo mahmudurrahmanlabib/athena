@@ -198,3 +198,4 @@ html[data-theme="light"] .cb-hero .brand-tile { box-shadow: 0 12px 28px -16px rg
 .bk-list .row { flex-wrap: wrap; }
 .bk-list .row-main { flex: 1 1 220px; }
 .bk-list .row-meta { white-space: normal; overflow-wrap: anywhere; }
+.sl-form:not(:has(input[name="use"][value="product"]:checked)) .sl-product, .sl-form:not(:has(input[name="use"][value="person"]:checked)) .sl-person { display: none; }
