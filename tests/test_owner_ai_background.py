@@ -636,3 +636,121 @@ async def test_a_reviewers_change_is_drafted_even_while_another_draft_waits(tmp_
     assert await athena._dispatch_work() == 1  # but a reviewer asked for a change
     await finish(athena)
     assert clis.runs() == [SAM_TOKEN] and athena.db.kv_get("background", "waiting_on")["draft_waits"] == 0
+
+
+async def test_a_flag_on_a_ticket_whose_draft_waits_still_gets_the_draft_it_asks_for(tmp_path, clis):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    case_id = await ticket(athena, 1, owner="sam")
+    old = a_waiting_draft(athena, case_id, "Sorry about that! Try clearing the cache.")
+    await athena.riskflags.raise_flag(case_id, "legal", reason="They say their lawyer will write to us.",
+                                      evidence=["my lawyer will hear about this"], source="person", actor="alex")
+    assert flagged(athena, case_id) and notes(athena, case_id)[-1].endswith(" to approve.")  # the flag's note promises a draft
+    assert await athena._dispatch_work() == 1  # and one is written: the flag is news the waiting draft never read
+    await finish(athena)
+    assert clis.runs() == [SAM_TOKEN] and athena.db.kv_get("background", "waiting_on")["draft_waits"] == 0
+    assert athena.dispatcher.get(old.id).status == "pending"  # the fake CLI wrote nothing in its place
+
+
+async def test_the_result_of_an_approved_action_is_news_for_a_ticket_whose_draft_waits(tmp_path, clis):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    case_id = await ticket(athena, 1, owner="sam")
+    a_waiting_draft(athena, case_id)
+    action = athena.dispatcher.create_draft(kind="action", body="Run `add_note`", case_id=case_id, required_level=4,
+                                            action={"tool": "add_note", "input": {"case_id": case_id, "note": "Cache cleared."}})
+    assert await athena._dispatch_work() == 0  # proposing it raised nothing
+    done = await athena.dispatcher.approve(action.id, "alex", revision=action.revision, content_hash=action.content_hash)
+    assert done.status == "sent" and flagged(athena, case_id)  # it ran, and its result is on the ticket
+    assert await athena._dispatch_work() == 1
+    await finish(athena)
+    assert clis.runs() == [SAM_TOKEN]
+
+
+@pytest.mark.parametrize("kind, body, extra", [
+    ("ack", "Thanks, Sam has your message.", {"required_level": 3}),
+    ("action", "Run `restart_site`", {"required_level": 4, "action": {"tool": "restart_site", "input": {}}})])
+async def test_rejecting_something_that_is_not_the_answer_does_not_rewrite_the_answer_that_waits(tmp_path, clis, kind, body, extra):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    case_id = await ticket(athena, 1, owner="sam")
+    reply = a_waiting_draft(athena, case_id)
+    late = athena.dispatcher.create_draft(kind=kind, body=body, case_id=case_id, **extra)  # made after the answer
+    await athena.dispatcher.reject(late.id, "alex", note="Rejected from Telegram")  # the real answer already waits for Sam
+    assert flagged(athena, case_id) and rework.pending(athena, case_id) is None  # no run is asked to rework "the reply"
+    assert await athena._dispatch_work() == 0 and clis.runs() == []
+    assert athena.db.kv_get("background", "waiting_on")["draft_waits"] == 1 and not flagged(athena, case_id)
+    assert athena.dispatcher.get(reply.id).status == "pending"
+
+
+def last_task(athena: Athena, case_id: str) -> str:
+    with athena.db.session() as s:
+        return s.scalars(select(AgentRun).where(AgentRun.case_id == case_id).order_by(AgentRun.started_at.desc())).first().task
+
+
+def told_no_draft(athena: Athena) -> list[str]:
+    return [text for text, _ in athena.connectors.get("desk").notices if text.startswith("No new draft")]  # type: ignore[union-attr]
+
+
+async def test_a_reviewers_change_gets_its_run_on_a_ticket_whose_earlier_run_wrote_nothing(tmp_path, clis):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    case_id = await ticket(athena, 1, owner="sam")
+    assert await athena._dispatch_work() == 1  # the fake CLI answers in words and drafts nothing
+    await finish(athena)
+    flag_again(athena, case_id)
+    assert await athena._dispatch_work() == 0 and athena.db.kv_get("background", "waiting_on")["no_draft_this_wait"] == 1
+    asked = athena.dispatcher.create_draft(kind="reply", body="Try clearing the cache.", case_id=case_id)  # Sam asked for it in a chat
+    await athena.dispatcher.reject(asked.id, "sam", note="Say which cache.")
+    assert await athena._dispatch_work() == 1  # no run has been given Sam's words yet: they get one
+    await finish(athena)
+    assert "<reviewer_instruction>\nSay which cache.\n</reviewer_instruction>" in last_task(athena, case_id)
+    assert clis.runs() == [SAM_TOKEN, SAM_TOKEN]
+    flag_again(athena, case_id)  # that run wrote nothing either: one try for each instruction, then the ticket waits
+    assert await athena._dispatch_work() == 0 and athena.db.kv_get("background", "waiting_on")["no_draft_this_wait"] == 1
+    assert clis.runs() == [SAM_TOKEN, SAM_TOKEN] and not flagged(athena, case_id)
+
+
+async def test_a_reject_that_leads_to_no_new_draft_is_not_left_unsaid(tmp_path, clis):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    case_id = await ticket(athena, 1, owner="sam")
+    draft = a_waiting_draft(athena, case_id)
+    await athena.dispatcher.reject(draft.id, "sam", note="Rejected from Telegram")  # the button's own words: no reason given
+    assert await athena._dispatch_work() == 1
+    await finish(athena)
+    assert "Sam Rivera rejected draft r1 (reply) without giving a reason." in last_task(athena, case_id)
+    said = (f'No new draft on {case_id} "Help" after Sam Rivera\'s reject. Athena\'s run ended without writing one. '
+            "It said: Hello from Claude Code, token ending sam-good")
+    assert told_no_draft(athena) == [said]  # Sam is not left waiting for a rewrite that isn't coming
+    flag_again(athena, case_id)
+    assert await athena._dispatch_work() == 0 and athena.db.kv_get("background", "waiting_on")["no_draft_this_wait"] == 1
+    assert told_no_draft(athena) == [said] and rework.pending(athena, case_id) is not None  # kept for when the customer writes
+
+
+async def test_a_customer_who_writes_while_their_draft_is_being_written_gets_another(tmp_path, clis, monkeypatch):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    case_id = await ticket(athena, 1, owner="sam")
+    read: list[str] = []
+
+    async def run(task: str, *, ctx: ToolContext, **_: Any) -> RunResult:
+        if not read:  # the first run has read the ticket; now the customer adds something
+            await athena.ingest(message_event("It also fails on my phone.", thread="t1", key="m1-more"))
+        read.append(task)
+        out = await athena.toolbox.call("draft_reply", {"case_id": case_id, "body": f"Draft {len(read)}."}, ctx)
+        assert not out.is_error, out.content
+        return RunResult(text="", stop_reason="end_turn")
+
+    monkeypatch.setattr(athena.brain, "run", run)
+    assert await athena._dispatch_work() == 1
+    await finish(athena)
+    assert flagged(athena, case_id)  # the draft never read their last message: it does not count as the answer that waits
+    assert await athena._dispatch_work() == 1 and athena.db.kv_get("background", "waiting_on")["draft_waits"] == 0
+    await finish(athena)
+    assert "It also fails on my phone." in read[1] and "It also fails on my phone." not in read[0]
+    with athena.db.session() as s:
+        drafts = {d.body: d.status for d in s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.kind == "reply"))}
+    assert drafts == {"Draft 1.": "superseded", "Draft 2.": "pending"} and not flagged(athena, case_id)
+    flag_again(athena, case_id)
+    assert await athena._dispatch_work() == 0 and athena.db.kv_get("background", "waiting_on")["draft_waits"] == 1

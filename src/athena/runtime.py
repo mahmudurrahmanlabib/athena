@@ -580,10 +580,12 @@ class Athena:
         paused, over their daily cap) stays queued without a notice; kv("background", "waiting_on") counts them for
         Health and the weekly message. A ticket whose background run already ended without a draft in this wait isn't
         run again until the customer writes (no_draft_this_wait): the risk flag and the stall watchdog raise it again
-        and again, and the run would only repeat itself. Neither is a ticket whose draft already waits for a person
-        while nothing changed (draft_waits): it is drafted again when the customer writes or a reviewer asks for a
-        change (rework.py), not because a flag raised it. One run per person at a time, so a backlog can't spend
-        someone's plan in a minute. Incidents and other work have no owner here: they wait for a person."""
+        and again, and the run would only repeat itself. Only a reviewer's change that no run has been given yet gets
+        one more run there (rework.untried). A ticket whose draft already waits for a person isn't run again either
+        while nothing has happened on it since (draft_waits): it is drafted again when the customer writes, a reviewer
+        asks for a change or something is added to the ticket (rework.nothing_new), not because a long wait raised
+        it. One run per person at a time, so a backlog can't spend someone's plan in a minute. Incidents and other
+        work have no owner here: they wait for a person."""
         waiting_on: dict[str, Any] = {"no_owner": 0, "owner_cant_see": {}, "no_draft_this_wait": 0, "draft_waits": 0,
                                       "owner_has_no_ai": {}, "owner_switched_off": {}, "owner_paused": {}, "over_cap": {}}
         started = 0
@@ -591,7 +593,7 @@ class Athena:
         for case in cases:
             if case.kind != "customer" or case.waiting_since is None:
                 continue  # only a waiting ticket gets a draft on someone's plan
-            if self.db.kv_get(NO_DRAFT_NS, case.id) == _this_wait(case):
+            if self.db.kv_get(NO_DRAFT_NS, case.id) == _this_wait(case) and not rework.untried(self, case.id):
                 waiting_on["no_draft_this_wait"] += 1
                 tried.append(case.id)
                 continue
@@ -830,7 +832,8 @@ class Athena:
             if self.triage.follow(case_id, route):
                 return None  # marked spam or no reply needed: no Brain run, a person closes it
             if route.kind == "kb" and route.knowledge_id:
-                adapted = await self.kb_answers.draft(case_id, route.knowledge_id)
+                # an adapted answer reads no reviewer's note: with one pending, the full run takes the ticket (rework.py)
+                adapted = None if asked is not None else await self.kb_answers.draft(case_id, route.knowledge_id)
                 if adapted is not None:
                     with self.db.session() as s:
                         s.add(Message(case_id=case_id, direction="internal", author="athena", body=adapted.text))
@@ -843,7 +846,7 @@ class Athena:
         routed = self._route(run_ctx, "draft", case_id, deep_triage=route is not None and route.model == "deep")
         result = await self._guarded_run(f"case:{case_id}", task, run_ctx, listener=listener, case_id=case_id, model_id=routed)
         self.triage.after_run(case_id, started)
-        rework.after_run(self, case_id, asked)  # used once a draft was written from it; else it waits for the next try
+        await rework.after_run(self, case_id, asked, result)  # a draft from it uses it up; else it is kept and the team is told once
         if result is not None:
             with self.db.session() as s:
                 case = s.get(Case, case_id)
@@ -948,6 +951,8 @@ class Athena:
                 case = s.get(Case, case_id)
                 if drafted and case is not None:
                     case.needs_attention = False  # a draft waits for a person now; new activity raises the flag again
+            if drafted and case is not None and _this_wait(case) != wait:  # the customer wrote while it was being written
+                rework.set_aside(self, case_id, before, ctx.actor)
             # A background run that ended without a draft isn't repeated for this wait (_start_on_owners); a draft clears that.
             if background and not drafted:
                 self.db.kv_set(NO_DRAFT_NS, case_id, wait)
@@ -966,7 +971,7 @@ class Athena:
         elif not background:  # a background run that failed is retried by _guarded_run's own counting, quietly
             await self._draft_failed(case_id, person, "the run stopped before it finished. The case stays flagged for the next try.",
                                      listener)
-        rework.after_run(self, case_id, asked)  # used once a draft was written from it; else it waits for the next try
+        await rework.after_run(self, case_id, asked, result)  # a draft from it uses it up; else it is kept and the team is told once
         return result
 
     def investigation_tools(self, ctx: ToolContext) -> list[str]:

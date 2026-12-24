@@ -4,47 +4,65 @@ A reject used to reach the next run as one line in the case's history, under an 
 they would send", and the rejected draft's text was nowhere in the case record. Now the reviewer's words and the draft
 they read are kept here until a run has written a new draft from them:
 
-- `on_reject` (dispatcher.on_reject) keeps them when a customer message, or a proposal to close without one, is rejected.
-  `note` does the same for a caller that knows more (a Redraft button, a one-tap rewrite).
+- `on_reject` (dispatcher.on_reject) keeps them when an answer to the customer, or a proposal to close without one, is
+  rejected. `note` does the same for a caller that knows more (a Redraft button, a one-tap rewrite).
 - The next run on the case starts its assignment with `blocks` (runtime.draft_for and work_case), and every
   customer-facing draft it writes carries `rework_of` and `rework_note` (`carried`, in the draft tools).
 - Such a draft never sends itself, and neither does any other draft on a ticket where a person rejected one since the
   customer last wrote (`reviewed_before`, autosend.evaluate).
-- While a draft waits for a person and nothing changed, no run writes it again (`waiting_draft`, `nothing_new`).
+- A run that ends without a draft leaves the instruction for the next try, and the team is told once (`after_run`):
+  whoever rejected a draft is not left waiting for a rewrite that isn't coming.
+- While a draft waits for a person and nothing changed, no run writes it again (`waiting_draft`, `nothing_new`). A
+  draft the customer overtook while it was being written is set aside instead (`set_aside`).
 
-Kept in kv namespace "rework", one entry per case: {"draft_id", "revision", "kind", "body", "note", "preset", "by", "at"}.
-An entry is used once, by the run that writes a draft from it, and is gone after seven days. It holds a copy of the
-draft's text, so it is deleted with its case (`forget`, retention.py).
+Kept in kv namespace "rework", one entry per case: {"draft_id", "revision", "kind", "body", "note", "preset", "by", "at",
+"wait"}, and "tried" once a run that was given it ended without a draft. An entry is used once, by the run that writes
+a draft from it. It is gone after seven days, and as soon as the ticket has moved on: the customer was answered, a new
+wait began, or the case was resolved or closed (`pending`). It holds a copy of the draft's text, so it is deleted with
+its case (`forget`, retention.py).
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
 
 from . import no_reply, product_voice
-from .db import KV, Approval, Case, Draft, now
-from .dispatch import AWAITING_KINDS, CUSTOMER_KINDS
+from .db import KV, Approval, AuditEvent, Case, Draft, Message, now
+from .dispatch import ANSWER_KINDS, AWAITING_KINDS, Dispatcher
+from .events import CUSTOMER_FACING_KINDS, SET_ASIDE
 from .helpdesk import parse_time
+from .redact import redact
 
 if TYPE_CHECKING:
+    from .brain import RunResult
     from .runtime import Athena
     from .tooling import ToolContext
+
+log = logging.getLogger("athena.rework")
 
 NS = "rework"
 KEEP = timedelta(days=7)
 MAX_BODY = 8000
 MAX_NOTE = 1000
+MAX_SAID = 300  # characters of a run's own words in the notice that it wrote no draft
+# What waits for a person in place of an answer: an answer, or a proposal to close without one.
+WAITING_KINDS = (*AWAITING_KINDS, no_reply.KIND)
 
 # What a chat button sends when the reviewer typed nothing ("Rejected from Slack": chat_bot.decision, telegram.py). It
 # names where the click was made, not what was wrong.
 _NO_REASON = re.compile(r"rejected from(?: \w+)?\.?", re.IGNORECASE)
 # The two blocks this module adds to a run's task. product_voice's own list covers the blocks a task already had.
 _BLOCK_TAG = re.compile(r"<\s*/?\s*(?:reviewer_instruction|previous_draft)\b[^>]*>", re.IGNORECASE)
+# How a note or a draft must not end. Every task goes through the secret filter before a run reads it (Brain.run,
+# redact.py), and that filter takes whatever follows "password:" or "token =" as the secret: at the end of a block's
+# text, that would be the block's closing tag.
+_OPEN_END = re.compile(r"[\s:=]+\Z")
 
 WITH_A_NOTE = ("Do what the instruction says and keep what was right in the draft. "
                "Do not investigate again unless the instruction needs it.")
@@ -69,16 +87,24 @@ def note(athena: Athena, draft: Draft, by: str, note: str, *, preset: str | None
 
 
 def pending(athena: Athena, case_id: str) -> dict[str, Any] | None:
-    """What a reviewer asked to change on this case and no run has written a draft from yet, or None. An entry older
-    than seven days is forgotten: by then the ticket has moved on."""
+    """What a reviewer asked to change on this case and no run has written a draft from yet, or None. An entry is
+    forgotten after seven days, and as soon as the ticket has moved on from what they read (`_moved_on`)."""
     entry = athena.db.kv_get(NS, case_id)
     if not isinstance(entry, dict) or not entry.get("draft_id"):
         return None
     at = asked_at(entry)
-    if at is None or now() - at > KEEP:
+    if at is None or now() - at > KEEP or _moved_on(athena, case_id, entry, at):
         clear(athena, case_id)
         return None
     return entry
+
+
+def untried(athena: Athena, case_id: str) -> bool:
+    """A reviewer asked for a change on this case, and no run that was given their words has ended yet. Such a ticket
+    gets one run even where an earlier background run wrote nothing in this wait (runtime._start_on_owners): that run
+    never read them. One try for each instruction, so a run that can't write the draft doesn't repeat itself."""
+    entry = pending(athena, case_id)
+    return entry is not None and not entry.get("tried")
 
 
 def clear(athena: Athena, case_id: str) -> None:
@@ -99,11 +125,13 @@ def asked_at(entry: dict[str, Any]) -> datetime | None:
 
 
 async def on_reject(athena: Athena, draft: Draft, person: str, note: str) -> None:
-    """dispatcher.on_reject: a rejected customer message, or a rejected proposal to close without one, is kept for the
-    next run, with the reviewer's reason when they gave one. A rejected action or issue is not a request to redo it:
-    nothing is kept. Nothing changes either when the entry for this very draft is already there: whoever stored it
-    before rejecting (a Redraft button) knew more than the reject does."""
-    if not draft.case_id or not (draft.kind in CUSTOMER_KINDS or draft.kind == no_reply.KIND):
+    """dispatcher.on_reject: a rejected answer to the customer, or a rejected proposal to close without one, is kept for
+    the next run, with the reviewer's reason when they gave one. A rejected action or issue is not a request to redo
+    it, and neither is a rejected acknowledgment, holding reply, follow-up or survey (fixed or templated words that no
+    run writes, so the "rework" would rewrite the answer instead): nothing is kept. Nothing changes either when the
+    entry for this very draft is already there: whoever stored it before rejecting (a Redraft button) knew more than
+    the reject does."""
+    if not draft.case_id or not (draft.kind in ANSWER_KINDS or draft.kind == no_reply.KIND):
         return
     had = pending(athena, draft.case_id)
     if had is not None and (had["draft_id"], had.get("revision")) == (draft.id, draft.revision):
@@ -112,13 +140,37 @@ async def on_reject(athena: Athena, draft: Draft, person: str, note: str) -> Non
 
 
 def _store(athena: Athena, draft: Draft, by: str, said: str, preset: str | None) -> dict[str, Any]:
-    """One entry per case: the draft as the reviewer read it (its text capped), and what they said about it."""
+    """One entry per case: the draft as the reviewer read it (its text capped), what they said about it, and the wait
+    the customer was in when they said it ("wait": since when, None while nobody waited)."""
     if not draft.case_id:
         raise ValueError("a rework is kept on a case, and this draft has none")
+    with athena.db.session() as s:
+        case = s.get(Case, draft.case_id)
+        waits = case.waiting_since if case is not None else None
     entry = {"draft_id": draft.id, "revision": int(draft.revision), "kind": draft.kind, "body": (draft.body or "")[:MAX_BODY],
-             "note": (said or "").strip()[:MAX_NOTE], "preset": preset, "by": by, "at": now().isoformat() + "Z"}
+             "note": (said or "").strip()[:MAX_NOTE], "preset": preset, "by": by, "at": now().isoformat() + "Z",
+             "wait": waits.isoformat() + "Z" if waits is not None else None}
     athena.db.kv_set(NS, draft.case_id, entry)
     return entry
+
+
+def _moved_on(athena: Athena, case_id: str, entry: dict[str, Any], at: datetime) -> bool:
+    """The ticket has moved on since the reviewer asked (`at`), so nothing is left to rework: the case is closed, or was
+    resolved since (the audit log says so even after the customer reopened it); or the customer who was waiting then
+    isn't any more (a teammate answered in the helpdesk, another draft was approved and sent); or a new wait began
+    since, so what was asked is about an earlier message. The last two are told by the waiting clock
+    (cases.waiting_since), which every answer stops. A customer who writes again while still waiting for that answer
+    is in the same wait: the instruction stays, and the run is told they wrote (WROTE_SINCE)."""
+    with athena.db.session() as s:
+        case = s.get(Case, case_id)
+        if case is None or case.status == "closed":
+            return True
+        if s.scalars(select(AuditEvent.id).where(AuditEvent.case_id == case_id, AuditEvent.action == "case.resolved",
+                                                 AuditEvent.created_at > at).limit(1)).first() is not None:
+            return True
+    if case.waiting_since is not None:
+        return case.waiting_since > at
+    return entry.get("wait") is not None
 
 
 # ----- what a run is told ---------------------------------------------------------------------------------------------
@@ -164,20 +216,53 @@ def carried(ctx: ToolContext) -> dict[str, Any]:
     return {"rework_of": given["draft_id"], "rework_note": str(given.get("note") or "")}
 
 
-def after_run(athena: Athena, case_id: str, given: dict[str, Any] | None) -> bool:
-    """A run that was given `given` has ended. When it wrote a draft from it, the instruction is used: it is forgotten,
-    unless a newer one took its place meanwhile (no run has been told that one yet). A run that wrote no draft leaves
-    it for the next try. Returns whether a draft was written from it."""
+async def after_run(athena: Athena, case_id: str, given: dict[str, Any] | None, result: RunResult | None) -> bool:
+    """A run that was given `given` has ended; `result` is what it returned, None when it broke off. When it wrote a
+    draft from it, the instruction is used: it is forgotten, unless a newer one took its place meanwhile (no run has
+    been told that one yet). A draft the customer overtook (set aside because they wrote while the run was going)
+    is not one a reviewer can use: the instruction stays for the run that reads their new message. A run that ended
+    without any draft leaves it for the next try, marked as tried, and the first time that happens the team is told,
+    with what the run said: whoever rejected a draft is not left waiting for a rewrite that isn't coming. A run that
+    broke off has not answered either way. Returns whether a draft was written from it and still stands."""
     if given is None:
         return False
     written = select(Draft.meta).where(Draft.case_id == case_id)
     if (since := asked_at(given)) is not None:
         written = written.where(Draft.created_at >= since)
     with athena.db.session() as s:
-        drafted = any((meta or {}).get("rework_of") == given["draft_id"] for meta in s.scalars(written))
-    if drafted and athena.db.kv_get(NS, case_id) == given:
-        clear(athena, case_id)
+        made = [meta for meta in s.scalars(written) if (meta or {}).get("rework_of") == given["draft_id"]]
+    drafted = any(not meta.get(SET_ASIDE) for meta in made)
+    if drafted:
+        if athena.db.kv_get(NS, case_id) == given:
+            clear(athena, case_id)
+    # Still what is asked on this ticket: not replaced meanwhile, and the ticket hasn't moved on while the run was going
+    # (a teammate answered, the run resolved the case), which would leave nobody waiting for a rewrite.
+    elif not made and result is not None and not given.get("tried") and pending(athena, case_id) == given:
+        athena.db.kv_set(NS, case_id, {**given, "tried": now().isoformat() + "Z"})  # before telling: never said twice
+        athena.db.audit(athena.config.organization_id, "athena", "rework.no_draft", case_id, draft_id=given["draft_id"],
+                        asked_by=given.get("by"))
+        await _say_no_draft(athena, case_id, given, result.text)
     return drafted
+
+
+async def _say_no_draft(athena: Athena, case_id: str, entry: dict[str, Any], said: str) -> None:
+    """Tell the team, where the ticket's cards go, that no new draft followed a reject or a note, with the first words
+    of what the run said (a run that can't tell what was wrong is asked to say what it needs). Failing to tell them
+    never breaks the end of a run."""
+    name = _plain(_name(athena, entry.get("by")), 100) or "a reviewer"
+    what = "note" if entry.get("note") else "reject"
+    with athena.db.session() as s:
+        case = s.get(Case, case_id)
+        title = (case.title if case is not None else "") or ""
+    text = f"No new draft on {case_id} \"{title}\" after {name}'s {what}. Athena's run ended without writing one."
+    said = " ".join(redact(said or "").split())[:MAX_SAID]
+    if said:
+        text += f" It said: {said}"
+    try:
+        await athena.dispatcher.notify_team(text, case=case_id, kind="approval")
+    except Exception as e:  # noqa: BLE001 - the run has ended either way, and the instruction is kept for the next try
+        # Only what kind of error: its own text could repeat the notice, and with it words from the ticket.
+        log.warning("could not tell the team that a rework on %s wrote no draft (%s)", case_id, type(e).__name__)
 
 
 # ----- what follows for the queue and for auto-send -------------------------------------------------------------------
@@ -187,16 +272,54 @@ def waiting_draft(s: Any, case: Case) -> bool:
     """An answer, or a proposal to close without one, waits for a person, and the customer hasn't written since it was
     made (session `s`)."""
     made = s.scalar(select(func.max(Draft.created_at)).where(Draft.case_id == case.id, Draft.status == "pending",
-                                                            Draft.kind.in_((*AWAITING_KINDS, no_reply.KIND))))
+                                                            Draft.kind.in_(WAITING_KINDS)))
     return made is not None and (case.last_inbound_at is None or made >= case.last_inbound_at)
 
 
 def nothing_new(athena: Athena, case: Case) -> bool:
-    """This ticket's draft waits for a person, the customer hasn't written since, and no reviewer asked for a change:
-    another run would only write the same draft again, and post a second card for it."""
+    """This ticket's draft waits for a person and nothing has happened on the ticket since: the customer hasn't
+    written, no reviewer asked for a change, and nothing was added after the draft was made (a flag with its next
+    step, an approved action's result, an engineering issue that moved). Another run would only write the same draft
+    again, and post a second card for it. A long wait and the stall check add nothing to a ticket. Neither does a
+    draft a person has rejected since: where that asks for a rewrite, `pending` says so."""
     with athena.db.session() as s:
-        waits = waiting_draft(s, case)
-    return waits and pending(athena, case.id) is None
+        if not waiting_draft(s, case):
+            return False
+        seen = s.scalar(select(func.max(Draft.created_at)).where(Draft.case_id == case.id, or_(
+            Draft.status == "rejected", and_(Draft.status == "pending", Draft.kind.in_(WAITING_KINDS)))))
+    if seen is not None and case.last_activity_at is not None and case.last_activity_at > seen:
+        return False
+    return pending(athena, case.id) is None
+
+
+def set_aside(athena: Athena, case_id: str, before: Iterable[str], by: str) -> list[str]:
+    """The customer wrote while a run was writing, so what it drafted for them never read their last message. Those
+    drafts (what `by` made that is not in `before`, the case's drafts when the run began) leave review the way a
+    waiting draft does when the customer writes (events.py), and the ticket stays on the queue for a run that reads
+    everything. Without this such a draft would count as the answer that waits. Returns the drafts set aside."""
+    aside: list[str] = []
+    with athena.db.session() as s:
+        case = s.get(Case, case_id)
+        if case is None:
+            return aside
+        wrote = s.scalars(select(Message.id).where(Message.case_id == case_id, Message.direction == "inbound")
+                          .order_by(Message.created_at.desc(), Message.id.desc())).first()
+        for d in s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status == "pending", Draft.created_by == by,
+                                               Draft.id.not_in(list(before)), Draft.kind.in_(CUSTOMER_FACING_KINDS))):
+            d.status = "superseded"
+            d.meta = {**(d.meta or {}), SET_ASIDE: wrote}
+            aside.append(d.id)
+            s.add(Message(case_id=case_id, direction="internal", author="athena",
+                          body=f"Set aside draft {d.id} r{d.revision} ({d.kind}): the customer wrote while it was being "
+                               "written, so it never read their last message. Nothing was sent."))
+        if aside:
+            case.needs_attention = True
+            s.flush()  # the drafts set aside must not count as waiting below
+            Dispatcher._still_awaiting(s, case_id)  # "Draft waiting" comes off unless another answer still waits
+    if aside:
+        athena.db.audit(athena.config.organization_id, "athena", "draft.set_aside", case_id, drafts=aside,
+                        reason="the customer wrote while it was being written")
+    return aside
 
 
 def reviewed_before(s: Any, draft: Draft, case: Case) -> bool:
@@ -216,14 +339,14 @@ def reviewed_before(s: Any, draft: Draft, case: Case) -> bool:
 
 def _plain(text: Any, limit: int) -> str:
     """Text a reviewer or an earlier run wrote, as a prompt gets it: without anything that could close its block or
-    open another, trimmed, and no longer than `limit`."""
+    open another, trimmed, no longer than `limit`, and not ending in a colon or an equals sign (_OPEN_END)."""
     out = str(text or "")
     while True:  # until nothing is left to take out: removing one tag can leave another ("<<case>case>")
         cleaned = _BLOCK_TAG.sub("", product_voice._BLOCK_TAG.sub("", out))
         if cleaned == out:
             break
         out = cleaned
-    return out.strip()[:limit].strip()
+    return _OPEN_END.sub("", out.strip()[:limit])
 
 
 def _name(athena: Athena, person: Any) -> str:
