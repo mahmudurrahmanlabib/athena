@@ -4048,9 +4048,12 @@ def test_the_tick_rules_leave_a_quiet_brought_in_ticket_alone_and_write_no_audit
     fake.convs[11]["updatedAt"] = fake.stamp()
     poll(athena)
     assert not brought_in_quiet(cases_by_ref(athena)["11"])
+    athena.config.risk_flags.long_wait_hours = 10_000  # the long-wait rule out of the way: the flag must be this rule's
     asyncio.run(athena.riskflags.tick())
     with athena.db.session() as s:
-        assert [f.type for f in s.scalars(select(CaseFlag).where(CaseFlag.case_id == case_id))] == ["at_risk"]
+        flags = [(f.type, f.reason) for f in s.scalars(select(CaseFlag).where(CaseFlag.case_id == case_id))]
+    assert len(flags) == 1 and flags[0][0] == "at_risk"
+    assert ("reopened" if rule == "reopens" else "rated their case") in flags[0][1]
 
 
 @pytest.mark.parametrize("then", ["active", "pending"])

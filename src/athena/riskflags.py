@@ -48,8 +48,8 @@ NEXT_STEPS = {
              "answering.",
 }
 SEVERITY_RANK = {"sev1": 0, "sev2": 1, "sev3": 2, "sev4": 3}
-# The long-wait rule's reason starts with this. Its flags clear themselves and are announced once per tick, not each.
 QUIET_CHUNK = 500  # case ids per query when the rules ask which are quiet brought-in tickets (bind limits)
+# The long-wait rule's reason starts with this. Its flags clear themselves and are announced once per tick, not each.
 LONG_WAIT = "The customer has waited"
 
 
