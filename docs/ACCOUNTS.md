@@ -67,7 +67,7 @@ What a Lead, an Engineer and a Viewer may do is set by an Admin in **Settings â†
 | Adds and edits products | on | off | off | products, their sources, settings, mailboxes, who works them, auto-send allowance |
 | Manages People | on | off | off | invite, roles, products, levels, reset and disable (never an Admin, never above their own role) |
 | Changes Settings and Configuration | on | off | off | Access, Configuration (never the athena.yaml reviewers), retention, Background, setup |
-| Manages connections, services and Health | on | off | off | connections, the team's voice, n8n and monitoring, Health checks. The browser is the exception: only Admins change it or its sites; others with this switch can look and run its test |
+| Manages connections, services and Health | on | off | off | connections, the team's voice, n8n and monitoring, Health checks. The browser is the exception: only Admins change it or its sites; others with this switch can look and run its test. Site logins are for Admins only |
 | Changes anything at all | on | on | off | off: read-only, whatever else is on (own password, 2FA and chat still work) |
 | Approval cap | L4 | L3 | L0 | people at a role's cap move with a raised cap; a lower level set for one person stays |
 

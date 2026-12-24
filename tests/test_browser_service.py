@@ -476,7 +476,7 @@ async def test_an_approved_click_runs_once_on_the_page_that_was_shown(site: Site
     site.html("/save", "<h1>Saved</h1>")
     s = make()
     shown = (await s.navigate(RUN, site.url("a.example.test"), OPEN))["snapshot"]
-    assert "refused: passwords" in await refused(s.prepare(RUN, ref_of(shown, 'textbox "Pass"'), "type"))
+    assert "refused: nothing can be typed into a password field" in await refused(s.prepare(RUN, ref_of(shown, 'textbox "Pass"'), "type"))
     held, png = await s.prepare(RUN, ref_of(shown, 'button "Save"'), "click")
     assert held["element"] == 'button "Save"' and held["goes_to"].endswith("/save") and png.startswith(b"\x89PNG")
     assert (await refused(s.snapshot(RUN))) == f"held: {held['hold']}" == await refused(s.navigate(RUN, site.url("a.example.test"), OPEN))

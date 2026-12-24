@@ -1,0 +1,63 @@
+{% extends "settings_layout.html" %}{% set tab = 'site-logins' %}
+{% import "_ui.html" as ui %}
+{#- One site login: add it, or change, test and delete it. web/site_logins.py: row (none for a new one), v (what the form shows),
+    use (all | product | person), people, teams, products, problem, tested, saved, private_ok. The fields of "who" show only for
+    the choice that is picked, with CSS :has() (companions.css: .sl-form), so the page needs no script. -#}
+{% block title %}{{ row.name if row else 'Add a site login' }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/companions.css?v={{ static_v() }}">{% endblock %}
+{% block content %}
+<p><a href="/settings/site-logins">← Site logins</a></p>
+{{ ui.page_head(row.name if row else "Add a login", "Athena opens the sign-in page, types the login and reads what comes next. An account that can only read is best: once signed in, she can open any page it can.") }}
+{% if problem %}{{ ui.callout(problem, 'bad', role='alert') }}{% elif tested %}{{ ui.callout(tested[1], 'ok' if tested[0] else 'bad', role='status', title='It works' if tested[0] else "It didn't work") }}{% elif saved %}{{ ui.callout(saved, 'ok', role='status') }}{% endif %}
+{% if row and not row.readable %}{{ ui.callout("Athena can't read the stored password any more, because the server key changed. Enter it again, with the two-factor key if there is one.", 'bad', title="Enter the password again") }}
+{% elif row and row.paused and not tested %}{{ ui.callout("The site refused this login several times in a row, so Athena stopped before the account gets locked. Correct it and save, or test it: a sign-in that works starts it again.", 'warn', title="Paused") }}
+{% elif row and row.last_problem and not tested %}{{ ui.callout(row.last_problem, 'warn', title="The last sign-in didn't work") }}{% endif %}
+
+<form method="post" action="/settings/site-logins{{ '/' ~ row.id if row }}" class="card stack sl-form" autocomplete="off">
+  <input type="hidden" name="token" value="{{ csrf }}">
+  {{ ui.field("Name", "name", v.name or '', required=true, placeholder="Hosting dashboard", hint="What you and Athena call it.", autocomplete="off", attrs='maxlength="60"') }}
+  {{ ui.field("Sign-in page", "login_url", v.login_url or '', type="url", required=true, placeholder="https://app.example.com/login", hint="The page with the password field" ~ (". http is allowed inside your network." if private_ok else ". It has to be https."), autocomplete="off") }}
+  <div class="st-two">
+    {{ ui.field("User name or email", "username", v.username or '', autocomplete="off") }}
+    {{ ui.field("Password", "password", "", type="password", required=not row or not row.readable, placeholder=row.password if row else "", hint="Leave empty to keep the saved one." if row and row.readable else "Stored encrypted. It is never shown again.", autocomplete="new-password") }}
+  </div>
+  {{ ui.field("Two-factor key", "totp", "", type="password", placeholder="••••" if row and row.two_factor else "", hint="Saved. Leave empty to keep it." if row and row.two_factor else "Only if the site asks for a code. Paste the setup key the site shows beside its QR code, not a 6-digit code.", autocomplete="off") }}
+  {% if row and row.two_factor %}<label class="check"><input type="checkbox" name="clear_totp"> <span>Remove the two-factor key</span></label>{% endif %}
+
+  <div class="field"><span class="field-label" id="sl-who">Who may use it</span>
+    <div class="choices cols" role="radiogroup" aria-labelledby="sl-who">
+      {{ ui.choice('use', 'all', 'All of Athena’s work', 'Any case, and anyone who chats with Athena.', checked=use == 'all') }}
+      {% if products %}{{ ui.choice('use', 'product', 'One product', 'Only work on that product.', checked=use == 'product') }}{% endif %}
+      {{ ui.choice('use', 'person', 'One person', 'Only in their own chats. Athena never uses it on her own.', checked=use == 'person') }}
+    </div>
+  </div>
+  <div class="field sl-product"><label class="field-label" for="f-product">Product</label>
+    <select id="f-product" name="product_id">{% for x in products %}<option value="{{ x.id }}"{% if v.product_id == x.id %} selected{% endif %}>{{ x.name }}</option>{% endfor %}</select></div>
+  <div class="st-two sl-person">
+    <div class="field"><label class="field-label" for="f-person">Person</label>
+      <select id="f-person" name="owner_user_id">{% for x in people %}<option value="{{ x.id }}"{% if v.owner_user_id == x.id %} selected{% endif %}>{{ x.name }}</option>{% endfor %}</select><p class="field-hint">Admins can use it too.</p></div>
+    {% if teams %}<div class="field"><label class="field-label" for="f-team">Shared with a team</label>
+      <select id="f-team" name="shared_with_team_id"><option value="">Nobody else</option>{% for x in teams %}<option value="{{ x.id }}"{% if v.shared_with_team_id == x.id %} selected{% endif %}>{{ x.name }}</option>{% endfor %}</select></div>{% endif %}
+  </div>
+
+  <details class="fold"{% if problem and 'site' in problem or v.allowed_domains and '\n' in v.allowed_domains %} open{% endif %}><summary>{{ ui.icon('lock', 16) }}<span>Where the password may be typed</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
+    <div class="fold-body stack">
+      {{ ui.field("Allowed sites", "allowed_domains", v.allowed_domains or '', type="textarea", placeholder="app.example.com\nlogin.example.com", hint="One per line. Empty: only the sign-in page’s own site. Add another one when signing in goes through it, or when Athena should look at it afterwards. *.example.com covers its subdomains.", attrs='rows="3" spellcheck="false"') }}
+    </div></details>
+  <div class="cluster"><button class="primary">Save</button><a class="btn ghost" href="/settings/site-logins">{{ 'Back' if row else 'Cancel' }}</a></div>
+</form>
+
+{% if row %}
+<section class="section">
+  {{ ui.section_head("Does it work?") }}
+  <form method="post" action="/settings/site-logins/{{ row.id }}/test" class="cluster"><input type="hidden" name="token" value="{{ csrf }}">
+    <button>{{ ui.icon('refresh', 16) }}Test sign-in</button><span class="note">Signs in once with what is saved, then closes the page. It can take a minute.</span></form>
+  {% if row.last_used_at %}<p class="section-foot">Last sign-in: {{ row.last_used_at[:16]|replace('T', ' ') }} UTC, {{ "it didn't work" if row.last_problem else 'it worked' }}.</p>{% endif %}
+</section>
+<section class="section">
+  {{ ui.section_head("Delete it") }}
+  <form method="post" action="/settings/site-logins/{{ row.id }}/delete" class="cluster"><input type="hidden" name="token" value="{{ csrf }}">
+    <label class="check"><input type="checkbox" name="sure" required> <span>Delete {{ row.name }} and its password</span></label><button class="danger">Delete</button></form>
+</section>
+{% endif %}
+{% endblock %}

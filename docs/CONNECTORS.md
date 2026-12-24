@@ -764,6 +764,7 @@ Settings → Services → Browser. Installing it: [DEPLOYMENT.md](DEPLOYMENT.md#
 | `browser_console` | L1 | the page's own messages and errors |
 | `browser_network` | L1 | the requests the page made, without cookies and sign-in headers |
 | `browser_close` | L1 | closes the page |
+| `browser_login` | L2 | signs in to a site with a login an Admin stored (below) |
 | `browser_click`, `browser_type`, `browser_select` | L4 | click, type or choose, **after a person approves** |
 
 **What she may open.** Only `http` and `https`, and never an address inside your network unless
@@ -782,8 +783,39 @@ customer or a tracker, and the AI doesn't get the picture unless an Admin choose
 through the API only). They are deleted with the case's other data by your retention settings.
 
 **Limits.** Each run has its own empty browser, closed when the run ends. At most 4 are open at once, 3 of them waiting
-for an approval; one page may load 25 MB. She can't sign in to a site, and she refuses to type a secret she knows. Each
-click or text is its own approval, on a page as it was then, so a form with several steps isn't practical yet.
+for an approval; one page may load 25 MB. She refuses to type a secret she knows into a page, except a stored login's (below).
+Each click or text is its own approval, on a page as it was then, so a form with several steps isn't practical yet.
+
+### Site logins
+
+With a site login, Athena can look at a page that needs an account: a dashboard, or what a signed-in customer sees. No AI
+gets the password, the two-factor key or a code, neither in what it writes nor in what it reads.
+
+**Add one** in Settings → **Site logins** (Admins only), then press **Test sign-in**:
+
+| Field | What to enter |
+|---|---|
+| Name | what you and Athena call the site |
+| Sign-in page | the address of the page with the password field; https, unless `diagnostics_allow_private_targets` is on |
+| User name, Password | an account that can only read is best: once signed in, Athena can open any page it can |
+| Two-factor key | the setup key the site shows beside its QR code, or its `otpauth://` address. 6-digit codes that change every 30 seconds |
+| Who may use it | **All of Athena's work**; **One product**: only work on that product; **One person**: only that person, a team they share it with, and Admins, in their own chats. Athena never uses a person's login on her own |
+| Allowed sites | where the password may be typed. Empty: the sign-in page's own site. Add another when signing in goes through it (`login.example.com`), or when Athena should look at it afterwards |
+
+If the browser has a list of allowed sites, the site has to be on that list too.
+
+**How she uses one.** Athena calls `browser_login` with the name. The browser service opens the sign-in page in an empty
+browser, types the user name, the password and the current code, and she reads the page that follows. It handles the usual forms:
+user name and password together or one after the other, then a code in one field or in six boxes. It can't solve a CAPTCHA,
+confirm a sign-in on a phone, or use a passkey. After that, and until the run ends, she can open only that login's allowed sites.
+
+**When a site refuses the login** three times in a row, Athena stops using it, so the site doesn't lock the account. Correct it
+and save, or test it: a sign-in that works starts it again.
+
+**A form `browser_login` doesn't know.** In a chat, Athena can fill it in step by step with `browser_type` and the text
+`{{secret:NAME.password}}`, `{{secret:NAME.code}}` or `{{secret:NAME.username}}`. You confirm each step on a card, which names
+the secret and never shows it. The same checks decide where it may be typed. Steps approved later as drafts don't add up to a
+sign-in, because each one's page closes after it.
 
 ## MCP servers
 

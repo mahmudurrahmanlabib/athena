@@ -97,13 +97,13 @@
       <li>{{ ui.icon('globe', 16) }}<span><b>Reads on her own (L1).</b> She opens a page, reads it, its messages and its requests, and takes screenshots.</span></li>
       <li>{{ ui.icon('check-circle', 16) }}<span><b>Changes wait for a person (L4).</b> The reviewer sees the page first. An approval works on that page only, for at most 30 minutes.</span></li>
       <li>{{ ui.icon('layers', 16) }}<span><b>Screenshots stay with the case.</b> People who may see the case can open them. They are never sent to a customer.</span></li>
-      <li>{{ ui.icon('lock', 16) }}<span><b>No sign-in.</b> She can't type passwords or sign in to a site. Each run starts with an empty browser that closes at the end.</span></li>
+      <li>{{ ui.icon('lock', 16) }}<span><b>Signs in without seeing a password (L2).</b> Only with the accounts an Admin adds under {% if may_change and tools_on %}<a href="/settings/site-logins">Site logins</a>{% else %}Site logins{% endif %}. Each run starts with an empty browser that closes at the end.</span></li>
     </ul>
   </div>
 </aside>
 </div>
 
 {% call ui.dev_details() %}
-<p class="note mb-0">Tools: <code>browser_navigate</code>, <code>browser_snapshot</code>, <code>browser_screenshot</code>, <code>browser_wait_for</code>, <code>browser_console</code>, <code>browser_network</code>, <code>browser_close</code> (L1); <code>browser_click</code>, <code>browser_type</code>, <code>browser_select</code> (L4). API: <code>PUT /api/services/browser</code>, <code>POST /api/services/browser/test</code>. See docs/DEPLOYMENT.md (The browser).</p>
+<p class="note mb-0">Tools: <code>browser_navigate</code>, <code>browser_snapshot</code>, <code>browser_screenshot</code>, <code>browser_wait_for</code>, <code>browser_console</code>, <code>browser_network</code>, <code>browser_close</code> (L1); <code>browser_login</code> (L2); <code>browser_click</code>, <code>browser_type</code>, <code>browser_select</code> (L4). API: <code>PUT /api/services/browser</code>, <code>POST /api/services/browser/test</code>. See docs/DEPLOYMENT.md (The browser).</p>
 {% endcall %}
 {% endblock %}

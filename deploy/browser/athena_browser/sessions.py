@@ -25,6 +25,8 @@ from playwright.async_api import Error as PlaywrightError
 
 from .netguard import Policy, Refused, check_url
 from .proxy import PolicyProxy
+from .signin import SHOWN as SHOWN_TEXT
+from .signin import Login, Secrets, SignIn, SignInProblem, Sites, keep_inside
 
 log = logging.getLogger("athena.browser")
 
@@ -61,8 +63,8 @@ DESCRIBE = """el => {
 
 
 class Problem(Exception):
-    """Something the AI or a person should read. `code`: refused | gone | changed | busy | invalid | uncertain | failed, or
-    held, when the run's page waits for approval (the text is then the hold's id, for Athena only)."""
+    """Something the AI or a person should read. `code`: refused | gone | changed | busy | invalid | uncertain | failed | unsafe
+    (a stored secret would have gone somewhere it may not) | denied (the site didn't accept the sign-in), or held, when the run's page waits for approval (the text is then the hold's id, for Athena only)."""
 
     def __init__(self, text: str, code: str = "failed"):
         super().__init__(text)
@@ -78,6 +80,7 @@ class Limits:
     navigation: float = 20
     action: float = 10
     whole: float = 45
+    signin: float = 85  # several pages, and up to half a minute for a fresh code
     page_bytes: int = 25 * MB
     image_bytes: int = 5 * MB
     text: int = 15000
@@ -105,6 +108,10 @@ class Session:
     detached: bool = False
     closed: bool = False
     closing: asyncio.Task[None] | None = None
+    asked: int = 0  # requests made, and those not answered yet
+    pending: int = 0
+    leaks: list[str] = field(default_factory=list)  # sites a secret was stopped from going to
+    guarded: Sites | None = None
 
 
 def shown(headers: dict[str, str]) -> dict[str, str]:
@@ -128,6 +135,7 @@ class Sessions:
         self.limits, self.sandbox, self.executable, self.clock = limits or Limits(), sandbox, executable, clock
         self.runs: dict[str, Session] = {}
         self.holds: dict[str, Session] = {}
+        self.secrets = Secrets(clock)
         self._opening = asyncio.Lock()
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
@@ -182,6 +190,7 @@ class Sessions:
     async def sweep(self) -> None:
         """Close what has been idle, open or waiting for too long; stop Chromium when nothing is open."""
         at = self.clock()
+        self.secrets.sweep()
         for s in self._all():
             if s.lock.locked():
                 continue
@@ -251,7 +260,7 @@ class Sessions:
             async def close() -> None:
                 with contextlib.suppress(Exception):
                     await page.wait_for_load_state("commit", timeout=2000)  # its address is only known once it opens
-                s.notes.append(f"The page tried to open another window ({page.url[:300]}); it was closed.")
+                s.notes.append(f"The page tried to open another window ({self.secrets.clean(page.url)[:300]}); it was closed.")
                 with contextlib.suppress(Exception):
                     await page.close()
 
@@ -263,17 +272,23 @@ class Sessions:
                 s.document += 1
 
         def on_request(r: Request) -> None:
+            s.asked += 1
+            s.pending += 1
             if not r.url.startswith(("data:", "blob:")):
-                s.network.append({"id": id(r), "method": r.method, "url": r.url[:1000], "type": r.resource_type,
-                                  "request_headers": shown(r.headers)})
+                s.network.append({"id": id(r), "method": r.method, "url": self.secrets.clean(r.url)[:1000], "type": r.resource_type,
+                                  "request_headers": self._shown(r.headers)})
 
         def on_response(r: Response) -> None:
             for row in reversed(s.network):
                 if row["id"] == id(r.request):
-                    row.update(status=r.status, response_headers=shown(r.headers))
+                    row.update(status=r.status, response_headers=self._shown(r.headers))
                     return
 
+        def on_done(r: Request) -> None:
+            s.pending -= 1
+
         def on_failed(r: Request) -> None:
+            s.pending -= 1
             for row in reversed(s.network):
                 if row["id"] == id(r):
                     row["failed"] = str(r.failure or "failed")[:200]
@@ -282,28 +297,31 @@ class Sessions:
         s.context.on("page", on_page)
         s.context.on("request", on_request)
         s.context.on("response", on_response)
+        s.context.on("requestfinished", on_done)
         s.context.on("requestfailed", on_failed)
         s.page.on("framenavigated", on_navigated)
-        s.page.on("console", lambda m: s.console.append({"type": m.type, "text": m.text[:1000]}))
-        s.page.on("pageerror", lambda e: s.console.append({"type": "exception", "text": str(e)[:1000]}))
+        s.page.on("console", lambda m: s.console.append({"type": m.type, "text": self.secrets.clean(m.text)[:1000]}))
+        s.page.on("pageerror", lambda e: s.console.append({"type": "exception", "text": self.secrets.clean(str(e))[:1000]}))
         s.page.on("dialog", lambda d: self._later(self._dismiss(s, d)))
         s.page.on("download", lambda d: s.notes.append("The page tried to download a file; downloads are off."))
+
+    def _shown(self, headers: dict[str, str]) -> dict[str, str]:
+        return shown({n: self.secrets.clean(v) for n, v in headers.items()})
 
     def _later(self, work: Awaitable[Any]) -> None:
         task = asyncio.ensure_future(work)
         self._background.add(task)
         task.add_done_callback(self._background.discard)
 
-    @staticmethod
-    async def _dismiss(s: Session, dialog: Any) -> None:
-        s.notes.append(f"The page showed a {dialog.type} box, which was dismissed: {dialog.message[:300]}")
+    async def _dismiss(self, s: Session, dialog: Any) -> None:
+        s.notes.append(f"The page showed a {dialog.type} box, which was dismissed: {self.secrets.clean(dialog.message)[:300]}")
         with contextlib.suppress(Exception):
             await dialog.dismiss()
 
     # ----- one step at a time -------------------------------------------------------------------------------------
 
     @contextlib.asynccontextmanager
-    async def _using(self, s: Session, *, held: bool = False) -> AsyncIterator[Session]:
+    async def _using(self, s: Session, *, held: bool = False, whole: float | None = None) -> AsyncIterator[Session]:
         """One step on a page: no other step runs on it meanwhile, and a page that hangs is closed. `held`: the approved
         action's own step; any other one finds a page set aside while it waited its turn closed to it."""
         async with s.lock:
@@ -314,7 +332,7 @@ class Sessions:
             s.used = self.clock()
             s.notes.clear()
             try:
-                async with asyncio.timeout(self.limits.whole):
+                async with asyncio.timeout(whole or self.limits.whole):
                     yield s
             except TimeoutError as e:
                 await self._close(s)
@@ -323,7 +341,7 @@ class Sessions:
                 if s.page.is_closed():
                     await self._close(s)
                     raise Problem("the page crashed or closed itself", "gone") from e
-                raise Problem(reason(e)) from e
+                raise Problem(self.secrets.clean(reason(e))) from e
             finally:
                 s.used = self.clock()
 
@@ -366,10 +384,10 @@ class Sessions:
         return next((b for b in s.proxy.blocked if parts.scheme == "http" and b["target"] == where), None)
 
     async def _snapshot(self, s: Session) -> str:
-        return await s.page.aria_snapshot(mode="ai")
+        return self.secrets.clean(await s.page.aria_snapshot(mode="ai"))  # it reads out what fields hold, password fields too
 
     async def _state(self, s: Session, *, snapshot: bool = True) -> dict[str, Any]:
-        out: dict[str, Any] = {"url": s.page.url, "title": (await s.page.title())[:300]}
+        out: dict[str, Any] = {"url": s.page.url, "title": self.secrets.clean(await s.page.title())[:300]}
         if snapshot:
             out["snapshot"] = cut(await self._snapshot(s), self.limits.text)
         if s.notes:
@@ -415,22 +433,82 @@ class Sessions:
             await self._settle(s)
             return {"status": status, **await self._state(s)}
 
+    async def sign_in(self, run: str, raw: Any, policy: Policy) -> dict[str, Any]:
+        """Open the login's own page in a fresh context and sign in there. A sign-in that fails leaves no page behind."""
+        try:
+            login = Login.of(raw, policy)
+            login.sites.check(login.url, "the sign-in page")
+            check_url(login.url)
+        except (SignInProblem, Refused) as e:
+            raise Problem(str(e), getattr(e, "code", "refused")) from None
+        s = self.runs.get(run)
+        if s is not None:
+            self._not_held(s)
+            await self._leave(s)
+        self.secrets.add(login.password)
+        s = await self._open(run, policy)
+        done = False
+        try:
+            async with self._using(s, whole=self.limits.signin):
+                await self._guard(s, login.sites)
+                try:
+                    await s.page.goto(login.url, wait_until="domcontentloaded")
+                except PlaywrightError as e:
+                    blocked = s.proxy.blocked[-1] if s.proxy.blocked else None
+                    raise Problem(f"{blocked['target']}: {blocked['reason']}" if blocked else reason(e), "refused" if blocked else "failed") from None
+                if blocked := self._page_blocked(s):
+                    raise Problem(f"{blocked['target']}: {blocked['reason']}", "refused")
+                await self._settle(s)
+                work = SignIn(s, login, self.secrets)
+                try:
+                    await work.run()
+                except SignInProblem as e:
+                    raise Problem(str(e), e.code) from None
+                await self._settle(s)
+                state = {**await self._state(s), "code_step": work.code_step}
+                done = True
+                return state
+        finally:
+            if not done:
+                await self._close(s)
+
+    async def _guard(self, s: Session, sites: Sites) -> None:
+        """Watch what this page sends from now on. A page takes the secrets of one login's sites, never of two."""
+        if s.guarded is None:
+            s.guarded = sites
+            await keep_inside(s, sites, self.secrets)
+        elif s.guarded != sites:
+            raise Problem("this page is already used with another login. Open a new one first.", "unsafe")
+
     async def snapshot(self, run: str) -> dict[str, Any]:
         async with self._using(self._get(run)) as s:
             await self._settle(s)
             return await self._state(s)
 
+    async def _no_secret_shows(self, s: Session) -> None:
+        for frame in s.page.frames:
+            try:
+                text = await frame.evaluate(SHOWN_TEXT)
+            except PlaywrightError:
+                text = ""  # the frame just went away
+            if self.secrets.shows(str(text)):
+                raise Problem("a stored secret shows on this page, so no picture was taken", "refused")
+
     async def _image(self, s: Session, full_page: bool = False) -> bytes:
+        """A picture of the page. Password fields are covered, and there is none while a secret we typed can be read on it."""
+        await self._no_secret_shows(s)
+        covered: dict[str, Any] = {"mask": [f.locator("input[type=password]") for f in s.page.frames], "mask_color": "#334155"}
         clip = None
         if full_page:
             height = await s.page.evaluate("() => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight || 0)")
             height = height if isinstance(height, (int, float)) and height > 0 else 800
             clip = {"x": 0, "y": 0, "width": 1280, "height": min(max(int(height), 800), self.limits.height)}
-        png = await s.page.screenshot(type="png", full_page=full_page, clip=clip, animations="disabled", scale="css")  # type: ignore[arg-type]
+        png = await s.page.screenshot(type="png", full_page=full_page, clip=clip, animations="disabled", scale="css", **covered)  # type: ignore[arg-type]
         if len(png) > self.limits.image_bytes and full_page:
-            png = await s.page.screenshot(type="png", animations="disabled", scale="css")
+            png = await s.page.screenshot(type="png", animations="disabled", scale="css", **covered)
         if len(png) > self.limits.image_bytes:
             raise Problem("the screenshot is too large")
+        await self._no_secret_shows(s)  # it may have appeared while the picture was taken
         return png
 
     async def screenshot(self, run: str, full_page: bool) -> tuple[dict[str, Any], bytes]:
@@ -484,9 +562,9 @@ class Sessions:
         where it leads. Any difference later means the page is no longer the one they decided on."""
         snapshot = await self._snapshot(s)
         whole = json.dumps([s.document, s.page.url, await s.page.title(), snapshot, about], sort_keys=True)
-        return hashlib.sha256(whole.encode()).hexdigest(), snapshot
+        return hashlib.sha256(self.secrets.clean(whole).encode()).hexdigest(), snapshot
 
-    async def prepare(self, run: str, ref: str, action: str) -> tuple[dict[str, Any], bytes]:
+    async def prepare(self, run: str, ref: str, action: str, secret: dict[str, Any] | None = None) -> tuple[dict[str, Any], bytes]:
         """Find the element, describe it and keep the page as it is until someone decides."""
         if not REF.match(ref or ""):
             raise Problem("that isn't an element reference from the page's snapshot (like e12)", "invalid")
@@ -503,7 +581,9 @@ class Sessions:
                 raise Problem(f"{ref} can't be brought into view, so nobody could check it. It may be hidden or still moving.", "invalid") from e
             await self._settle(s)
             about = await element.evaluate(DESCRIBE)
-            self._fits(action, about)
+            self._fits(action, about, secret)
+            if secret:
+                await self._may_type(s, element, secret)
             before, _ = await self._fingerprint(s, about)
             image = await self._image(s)
             about = await element.evaluate(DESCRIBE)
@@ -524,17 +604,27 @@ class Sessions:
             raise Problem("too many pages are waiting for approval. Someone needs to decide on those first.", "busy")
 
     @staticmethod
-    def _fits(action: str, about: dict[str, Any]) -> None:
+    def _fits(action: str, about: dict[str, Any], secret: dict[str, Any] | None = None) -> None:
         if action not in ("click", "type", "select"):
             raise Problem("unknown action", "invalid")
         if about["type"] == "file":
             raise Problem("files can't be uploaded from here", "refused")
-        if action == "type" and about["type"] == "password":
-            raise Problem("passwords can't be typed here: signing in to sites isn't available", "refused")
+        if action == "type" and about["type"] == "password" and not secret:
+            raise Problem("nothing can be typed into a password field, except a stored login's password", "refused")
         if action == "type" and not about["editable"]:
             raise Problem("that element doesn't take text", "invalid")
         if action == "select" and not about["options"]:
             raise Problem("that element isn't a list to choose from", "invalid")
+
+    @staticmethod
+    async def _may_type(s: Session, element: ElementHandle, secret: dict[str, Any]) -> Sites:
+        """The checks for one secret in one field (signin.py). Raises when it may not go there."""
+        try:
+            sites = Sites.of(secret.get("domains"), s.policy)
+            await sites.check_field(element, str(secret.get("kind") or ""))
+        except SignInProblem as e:
+            raise Problem(str(e), e.code) from None
+        return sites
 
     def _forget(self, s: Session) -> None:
         self.holds.pop(s.hold, None)
@@ -566,7 +656,8 @@ class Sessions:
         at = self.clock()
         return [{"hold": h, "seconds": int(at - s.held_at)} for h, s in self.holds.items()]
 
-    async def act(self, hold: str, fingerprint: str, action: str, text: str, submit: bool, values: list[str]) -> tuple[dict[str, Any], bytes | None]:
+    async def act(self, hold: str, fingerprint: str, action: str, text: str, submit: bool, values: list[str],
+                  secret: dict[str, Any] | None = None) -> tuple[dict[str, Any], bytes | None]:
         """Do the approved thing, on the page it was approved for, or not at all."""
         s = self.holds.get(hold)
         gone = "the page this was approved for is no longer open, so nothing was done. Ask Athena to open it again."
@@ -582,32 +673,43 @@ class Sessions:
                     if not await element.evaluate("el => el.isConnected"):
                         raise Problem("the element is gone")
                     about = await element.evaluate(DESCRIBE)
-                    self._fits(action, about)
+                    self._fits(action, about, secret)
                     now, _ = await self._fingerprint(s, about)
                 except (Problem, PlaywrightError):
                     now = ""
                 if not secrets.compare_digest(now, fingerprint) or not secrets.compare_digest(s.fingerprint, fingerprint):
                     raise Problem("the page changed after the approval was asked for, so nothing was done. Ask Athena to look again.", "changed")
+                sites = await self._may_type(s, element, secret) if secret else None
                 s.hold, s.fingerprint, s.element = "", "", None
                 self.holds.pop(hold, None)  # used up: an approval works once
+                if sites is not None:
+                    self.secrets.add(text)
+                    await self._guard(s, sites)
                 s.proxy.reset()
                 s.proxy.blocked.clear()
                 done = True
                 if action == "click":
                     await element.click(timeout=self.limits.action * 1000)
                 elif action == "type":
-                    await element.fill(text)
+                    try:
+                        await element.fill(text)
+                    except PlaywrightError as e:
+                        if secret:  # its text quotes what was being typed
+                            raise Problem("the field couldn't be filled in") from None
+                        raise e
                     if submit:
                         await element.press("Enter")
                 else:
                     await element.select_option(values)
                 await self._settle(s)
+                if s.leaks:
+                    raise Problem(f"the page tried to send a secret to {s.leaks[0]}, which isn't one of this login's allowed sites. That was stopped", "unsafe")
                 state = await self._state(s)
                 with contextlib.suppress(PlaywrightError, Problem):
                     return state, await self._image(s)
                 return state, None
         except Problem as e:
-            if done and e.code != "refused":
+            if done and e.code not in ("refused", "unsafe"):
                 raise Problem(f"the {action} was started but it isn't certain it finished: {e}. Check before trying again.", "uncertain") from e
             raise
         finally:

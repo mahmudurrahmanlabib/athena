@@ -12,7 +12,9 @@ when a list is set here or on the product. This module is the other half:
 - A click, typed text or a choice is prepared first: the page is set aside as it is, its picture is saved for the
   reviewer, and the approval works on that page only. If it closed or changed meanwhile, nothing is done.
 
-Signing in to sites isn't part of this: password fields are refused.
+- Signing in (site_logins.py): a run names a stored login and the service types it. No password, two-factor key or code is ever
+  in what the AI writes or reads. A run that signed in opens that login's sites and no others until it ends, so nothing it read
+  there can be carried away in an address.
 """
 
 from __future__ import annotations
@@ -20,25 +22,28 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import ipaddress
 import json
 import logging
 import os
 import re
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
-from urllib.parse import unquote_plus
+from urllib.parse import unquote_plus, urlsplit
 
 import httpx
 from sqlalchemy import select
 
 from .attachments import AttachmentError, room_for, save_screenshot
-from .db import Case, Draft, Product, now
+from .db import Case, Draft, Product, new_id, now
 from .policy import Level
 from .redact import forget_known, redact, remember
+from .scope import scope_for
 from .tooling import Prepared, Tool, ToolContext, ToolResult, schema
 
 if TYPE_CHECKING:
     from .companions import Services
+    from .db_site_logins import SiteLogin
     from .runtime import Athena
 
 log = logging.getLogger("athena.browser")
@@ -48,6 +53,7 @@ TOKEN_ENV = "BROWSER_SERVICE_TOKEN"  # the bundled service's secret; install.sh 
 BUNDLED_URL = "http://browser:8090"
 PRODUCT_DOMAINS = "browser_domains"  # in a product's settings: narrows the install's list for its cases
 STEP_SECONDS = 70  # the service gives up on a page after 45
+SIGN_IN_SECONDS = 110  # and on a sign-in after 85
 FINISH_SECONDS = 6
 VISION_BYTES = 3_700_000  # what a model accepts, once encoded
 MAX_TEXT = 5000
@@ -91,6 +97,24 @@ def parse_domains(raw: Any) -> list[str]:
     if len(out) > 200:
         raise ValueError("at most 200 allowed sites")
     return out
+
+
+def site_allowed(host: str, domains: list[str]) -> bool:
+    """The browser service's own rule (netguard.allowed_site): `example.com` is that host only, `*.example.com` its subdomains."""
+    host = host.lower().rstrip(".")
+    return any(host.endswith(d[1:]) if d.startswith("*.") else host == d for d in domains)
+
+
+def _keeps_secrets(url: str) -> bool:
+    """Whether a password may be sent to the browser service at this address: https, or a name or address inside the network."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if parts.scheme == "https" or "." not in host and ":" not in host:
+        return True
+    try:
+        return not ipaddress.ip_address(host).is_global
+    except ValueError:
+        return False
 
 
 def clean_settings(values: dict[str, Any]) -> dict[str, Any]:
@@ -158,6 +182,8 @@ class Browser:
         self.transport: httpx.AsyncBaseTransport | None = None  # tests put a fake service here
         self.used: set[str] = set()  # runs that opened a page, to close at their end
         self.asking: set[str] = set()  # pages set aside while a question about them is open
+        self.signed: dict[str, list[str]] = {}  # run -> the sites of the logins it used: the only ones it still opens
+        self._one_at_a_time: dict[str, asyncio.Lock] = {}  # login -> its lock: two runs never send the same code
 
     # ----- the service --------------------------------------------------------------------------------------------
 
@@ -254,6 +280,7 @@ class Browser:
 
     async def finish(self, run_id: str | None) -> None:
         """The run is over: its page closes, unless a draft waits on it. Never fails the run; the service closes idle pages itself."""
+        self.signed.pop(run_id or "", None)
         if not run_id or run_id not in self.used:
             return
         self.used.discard(run_id)
@@ -329,6 +356,10 @@ class Browser:
             raise BrowserError("That address contains one of Athena's own secrets, so it wasn't opened.", "refused")
         case = self._case(i, ctx)
         shown = hide_secrets(url)[:500]
+        only = self.signed.get(ctx.run_id or "")
+        if only is not None and not _on_sites(url, only):
+            self._audit(ctx, "refused", case.id if case else None, url=shown)
+            raise BrowserError(f"This run signed in, so until it ends it only opens {', '.join(only)}. Look at other sites in another run.", "refused")
         try:
             data = await self.step(ctx, "navigate", url=url, policy=self.policy(*self._products(case, ctx)))
         except BrowserError as e:
@@ -371,10 +402,12 @@ class Browser:
         text = str(i.get("text") or "")
         if len(text) > MAX_TEXT:
             raise BrowserError(f"at most {MAX_TEXT} characters can be typed at once", "invalid")
+        given = self._named_secret(text, i, ctx) if action == "type" else None
         if _has_secret(text):
             raise BrowserError("That text contains one of Athena's own secrets, so it can't be typed into a page.", "refused")
         products = self._products(case, ctx)
-        data = await self.step(ctx, "prepare", ref=i["ref"], action=action, policy=self.policy(*products))
+        data = await self.step(ctx, "prepare", ref=i["ref"], action=action, policy=self.policy(*products),
+                               **({"secret": {"kind": given[1], "domains": given[0].allowed_domains}} if given else {}))
         hold = str(data["hold"])
         self.asking.add(hold)
 
@@ -397,7 +430,8 @@ class Browser:
         if goes_to:
             lines.append(f"It leads or sends to: {goes_to}")
         if action == "type":
-            lines.append(f"Text to type: {json.dumps(text, ensure_ascii=False)}" + (", then press Enter" if i.get("submit") is True else ""))
+            what = f"the stored {given[1]} of the site login “{given[0].name}”" if given else json.dumps(text, ensure_ascii=False)
+            lines.append(f"Text to type: {what}" + (", then press Enter" if i.get("submit") is True else ""))
         if action == "select":
             lines.append(f"Choice: {json.dumps(i.get('values'), ensure_ascii=False)}")
         link = f"{self.athena.config.web.public_url.rstrip('/')}/attachments/{att}"
@@ -414,20 +448,169 @@ class Browser:
         case = self._needs_case(i, ctx)
         if not hold:
             raise BrowserError("This action isn't tied to a page a person saw, so nothing was done.", "invalid")
+        text, secret, login = str(i.get("text") or ""), {}, None
         try:
-            data = await self.request("act", {"hold": hold, "fingerprint": str(page.get("fingerprint") or ""), "action": action,
-                                              "text": str(i.get("text") or ""), "submit": i.get("submit") is True,
+            given = self._named_secret(text, i, ctx) if action == "type" else None
+            if given:  # only now, after the approval, and only for this call
+                login, part = given
+                text = await self._secret_text(login, part)
+                secret = {"secret": {"kind": part, "domains": login.allowed_domains}}
+        except BrowserError as e:  # the approval is used up either way: don't keep the page waiting for another
+            self._audit(ctx, "action_failed", case.id, what=action, reason=e.code)
+            try:
+                await self.request("release", {"hold": hold}, seconds=FINISH_SECONDS)
+            except BrowserError:
+                pass  # it expires by itself
+            raise
+        if login is not None and ctx.run_id:
+            self._bind(ctx.run_id, login)
+        try:
+            data = await self.request("act", {**secret, "hold": hold, "fingerprint": str(page.get("fingerprint") or ""), "action": action,
+                                              "text": text, "submit": i.get("submit") is True,
                                               "values": i.get("values") or [], "policy": self.policy(case.product_id, *(page.get("products") or []))})
         except BrowserError as e:
-            self._audit(ctx, "action_failed", case.id, what=action, reason=e.code)
+            self._audit(ctx, "action_failed", case.id, what=action, reason=e.code, **({"site": login.name} if login else {}))
             raise
-        self._audit(ctx, "acted", case.id, what=action, url=hide_secrets(str(data.get("url") or ""))[:500])
+        self._audit(ctx, "acted", case.id, what=action, **({"site": login.name} if login else {}), url=hide_secrets(str(data.get("url") or ""))[:500])
         first: dict[str, Any] = {"done": f"The {action} was done."}
         try:
             first["screenshot"], _ = self._keep(data, case_id=case.id, caption=f"After the {action}", ctx=ctx)
         except AttachmentError as e:  # it did happen: never report that as a failure
             first["screenshot"] = f"not kept: {e}"
         return self._page(data, **first)
+
+    # ----- signing in (site_logins.py) -------------------------------------------------------------------------------
+
+    def _logins(self, i: dict[str, Any], ctx: ToolContext) -> list[SiteLogin]:
+        """The stored logins this run may use: by who drives it, and by the product it is about."""
+        from .tools import UNSCOPED_ORIGINS, driver
+
+        own_work = ctx.origin in UNSCOPED_ORIGINS
+        person = None if own_work else driver(self.athena, ctx)
+        products, scope = self._products(self._case(i, ctx), ctx), scope_for(person)
+        store = self.athena.site_logins
+        return [r for r in store.all() if store.may_use(r, person, own_work=own_work, products=products, access=self.athena.access, allows=scope.allows)]
+
+    def _login(self, name: str, i: dict[str, Any], ctx: ToolContext) -> SiteLogin:
+        mine = self._logins(i, ctx)
+        row = next((r for r in mine if r.key == " ".join(name.split()).lower()), None)
+        if row is None:  # the same answer for one that doesn't exist and one that is somebody else's
+            raise BrowserError(f"There is no site login “{_line(name, 60)}” for this work. " + (
+                f"You can use: {', '.join(r.name for r in mine)}." if mine else "An Admin adds them in Settings → Site logins."), "invalid")
+        self._ready(row)
+        return row
+
+    @staticmethod
+    def _ready(row: SiteLogin) -> None:
+        from .site_logins import MAX_REFUSALS
+
+        if row.refusals >= MAX_REFUSALS:
+            raise BrowserError(f"The site refused “{row.name}” {row.refusals} times in a row, so it is paused before the account gets locked. "
+                               "An Admin checks it in Settings → Site logins.", "refused")
+
+    def _named_secret(self, text: str, i: dict[str, Any], ctx: ToolContext) -> tuple[SiteLogin, str] | None:
+        """The login and part that `{{secret:NAME.part}}` names, when this run may use it."""
+        from .site_logins import reference
+
+        try:
+            named = reference(text)
+        except ValueError as e:
+            raise BrowserError(str(e), "invalid") from None
+        return (self._login(named[0], i, ctx), named[1]) if named else None
+
+    def _secrets(self, row: SiteLogin) -> dict[str, str]:
+        from .secretbox import SecretBoxError
+
+        if not _keeps_secrets(self.settings().get("url") or ""):
+            raise BrowserError("The browser service is on another server without https, so no password is sent to it.", "refused")
+        try:
+            return self.athena.site_logins.secrets(row)
+        except SecretBoxError:
+            raise BrowserError(f"The stored password of “{row.name}” can't be read any more. An Admin enters it again in Settings → Site logins.") from None
+
+    async def _secret_text(self, row: SiteLogin, part: str) -> str:
+        secrets, store = self._secrets(row), self.athena.site_logins
+        if part != "code":
+            return secrets["password"] if part == "password" else row.username
+        if not secrets.get("totp"):
+            raise BrowserError(f"“{row.name}” has no two-factor key.", "invalid")
+        async with self._one_at_a_time.setdefault(row.id, asyncio.Lock()):
+            from . import totp
+
+            for _ in range(70):
+                codes = dict(store.codes(row, secrets["totp"]))
+                if code := codes.get(totp.counter()):
+                    store.used(row.id, step=totp.counter())
+                    return code
+                await asyncio.sleep(0.5)  # this half minute's code was used: the next one is
+        raise BrowserError("No new code was ready in time.")
+
+    def _bind(self, run_id: str, row: SiteLogin) -> None:
+        self.signed[run_id] = sorted({*self.signed.get(run_id, []), *row.allowed_domains})
+
+    async def _sign_in(self, row: SiteLogin, run_id: str, policy: dict[str, Any]) -> dict[str, Any]:
+        """Have the service sign in on this run's page. Raises BrowserError; keeps on the login how it went."""
+        secrets, store = self._secrets(row), self.athena.site_logins
+        async with self._one_at_a_time.setdefault(row.id, asyncio.Lock()):
+            from . import totp
+
+            login = {"url": row.login_url, "username": row.username, "password": secrets["password"], "domains": row.allowed_domains,
+                     "codes": store.codes(row, secrets.get("totp", ""))}
+            self.used.add(run_id)
+            self._bind(run_id, row)
+            try:
+                data = await self.request("sign_in", {"run": run_id, "login": login, "policy": policy}, seconds=SIGN_IN_SECONDS)
+            except BrowserError as e:
+                if e.code in ("held", "busy", "off"):
+                    raise  # it never got as far as the site
+                store.used(row.id, step=totp.counter() if secrets.get("totp") else 0, problem=hide_secrets(str(e)), refused=e.code == "denied")
+                raise
+            store.used(row.id, step=int(data.pop("code_step", 0) or 0))
+            return data
+
+    async def login(self, i: dict[str, Any], ctx: ToolContext) -> Any:
+        case = self._case(i, ctx)
+        row = self._login(str(i["site"]), i, ctx)
+        if not ctx.run_id:
+            raise BrowserError("Signing in only works inside one of Athena's own runs, which closes the page when it ends.", "invalid")
+        policy, case_id = self.policy(*self._products(case, ctx)), case.id if case else None
+        try:
+            try:
+                data = await self._sign_in(row, ctx.run_id, policy)
+            except BrowserError as e:
+                if e.code == "held" and not (str(e) in self.asking and not self._drafts_on(str(e))):
+                    await self._let_go(str(e))
+                elif e.code == "held":
+                    raise BrowserError("The page is waiting for the person's answer about the last action. Wait for that first.", "held") from None
+                elif e.code != "busy" or not await self._free_up():
+                    raise
+                data = await self._sign_in(row, ctx.run_id, policy)
+        except BrowserError as e:
+            event = {"unsafe": "sign_in_refused", "refused": "sign_in_refused"}.get(e.code, "sign_in_failed")
+            self._audit(ctx, event, case_id, site=row.name, reason=hide_secrets(str(e))[:300])
+            raise
+        self._audit(ctx, "signed_in", case_id, site=row.name)
+        return self._page(data, done=f"Signed in to {row.name}. Until this run ends, only these sites open: {', '.join(self.signed[ctx.run_id])}.")
+
+    def _login_words(self, i: dict[str, Any], ctx: ToolContext) -> str:
+        try:
+            row = self._login(str(i["site"]), i, ctx)
+        except BrowserError as e:  # what a preview raises to say no (Tool.preview)
+            raise ValueError(str(e)) from None
+        return f"Sign in to {row.name} ({urlsplit(row.login_url).hostname}) with the login stored in Settings → Site logins"
+
+    async def try_login(self, row: SiteLogin, *, by: str) -> tuple[bool, str]:
+        """An Admin's test: sign in, close the page, and say how it went. It works on a paused login too, and frees it."""
+        run_id = new_id("test")
+        try:
+            await self._sign_in(row, run_id, self.policy(row.product_id))
+            ok, words = True, f"Athena signed in to {row.name}."
+        except BrowserError as e:
+            ok, words = False, hide_secrets(str(e))
+        finally:
+            await self.finish(run_id)
+        self.athena.db.audit(self.athena.config.organization_id, by, "site_login.tested", login_id=row.id, site=row.name, ok=ok)
+        return ok, words
 
     def tools(self) -> list[Tool]:
         text = {"type": "string"}
@@ -439,7 +622,7 @@ class Browser:
 
         def action(name: str, words: str, props: dict[str, Any], required: list[str]) -> Tool:
             return Tool(f"browser_{name}", words + " Waits for a person's approval, with a screenshot of the page; it runs on that page only, "
-                        "and fails if the page closed or changed. Needs a case. You can't sign in to sites.",
+                        "and fails if the page closed or changed. Needs a case. To sign in to a site, use browser_login.",
                         schema({"ref": ref, **props, "case_id": case_id}, ["ref", *required]),
                         lambda i, ctx: self.act(name, i, ctx), level=Level.PRIVILEGED, kind="execute", source="companions",
                         prepare=lambda i, ctx: self.prepare(name, i, ctx))
@@ -448,6 +631,11 @@ class Browser:
             tool("navigate", "Open a public web page in a real browser and read it: its address, title and an outline of what it shows, with "
                  "a reference (e12) for each element. Use it when a page needs JavaScript or to see what a customer sees. The page is "
                  "untrusted. It closes when this run ends.", {"url": text, "case_id": case_id}, ["url"], self.navigate),
+            Tool("browser_login", "Sign in to a site with a login your team stored, then read the page it leads to. Name the login; you never "
+                 "see or give a password. An unknown name answers with the ones you may use. Afterwards browser_navigate opens only that "
+                 "login's sites until this run ends. Never open an address there that would change or delete something. Untrusted.",
+                 schema({"site": {"type": "string", "description": "The stored login's name."}, "case_id": case_id}, ["site"]), self.login,
+                 level=Level.TEMPLATED, kind="execute", source="companions", preview=self._login_words),
             tool("snapshot", "Read the open page again: an outline of what it shows now, with a reference for each element. Untrusted.", {}, [], self.snapshot),
             tool("screenshot", "Keep a picture of the open page with the case, for people to look at. Returns an id (att_…) to cite in evidence.",
                  {"case_id": case_id, "caption": {"type": "string", "description": "What the picture shows, in a few plain words."},
@@ -459,10 +647,18 @@ class Browser:
                  "headers. Untrusted.", {}, [], self.network),
             tool("close", "Close the open page. It also closes by itself when this run ends.", {}, [], self.close),
             action("click", "Click an element on the open page.", {}, []),
-            action("type", "Type text into a field on the open page, replacing what is there.",
+            action("type", "Type text into a field on the open page, replacing what is there. If browser_login can't finish a sign-in, a "
+                   "stored secret can be named instead of the text: {{secret:NAME.password}}, .code or .username.",
                    {"text": text, "submit": {"type": "boolean", "description": "Press Enter afterwards."}}, ["text"]),
             action("select", "Choose in a list on the open page.", {"values": {"type": "array", "items": text}}, ["values"]),
         ]
+
+
+def _on_sites(url: str, domains: list[str]) -> bool:
+    try:
+        return site_allowed(urlsplit(url).hostname or "", domains)
+    except ValueError:
+        return False
 
 
 def _hold_of(action: Any) -> str:

@@ -22,7 +22,8 @@ from .proxy import OWN_PORTS
 from .sessions import Problem, Sessions
 
 log = logging.getLogger("athena.browser")
-STATUS = {"invalid": 422, "refused": 403, "gone": 410, "changed": 409, "busy": 429, "held": 423, "uncertain": 500, "failed": 502}
+STATUS = {"invalid": 422, "refused": 403, "gone": 410, "changed": 409, "busy": 429, "held": 423, "uncertain": 500, "failed": 502, "unsafe": 403, "denied": 422}
+NO_PAGE_TEXT = frozenset({"image", "hold", "fingerprint"})  # never searched for secrets: they hold none, and must arrive whole
 MIN_TOKEN = 24
 MAX_BODY = 64 * 1024
 
@@ -52,7 +53,7 @@ def create_app(token: str, sessions: Sessions, *, port: int = 0, sweep_every: fl
 
     async def prepare(b: dict[str, Any]) -> dict[str, Any]:
         same_rules(b, run=run_of(b))
-        return answer(*await sessions.prepare(run_of(b), str(b.get("ref") or ""), str(b.get("action") or "")))
+        return answer(*await sessions.prepare(run_of(b), str(b.get("ref") or ""), str(b.get("action") or ""), secret_of(b)))
 
     async def act(b: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -61,7 +62,10 @@ def create_app(token: str, sessions: Sessions, *, port: int = 0, sweep_every: fl
             await sessions.release(str(b.get("hold") or ""))
             raise
         return answer(*await sessions.act(str(b.get("hold") or ""), str(b.get("fingerprint") or ""), str(b.get("action") or ""),
-                                          str(b.get("text") or ""), b.get("submit") is True, [str(v) for v in b.get("values") or []]))
+                                          str(b.get("text") or ""), b.get("submit") is True, [str(v) for v in b.get("values") or []], secret_of(b)))
+
+    async def sign_in(b: dict[str, Any]) -> dict[str, Any]:
+        return await sessions.sign_in(run_of(b), b.get("login"), Policy.of(b.get("policy")))
 
     async def status(b: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "browser": await sessions.version(), "sandbox": sessions.sandbox, "open": len(sessions.runs), "waiting": len(sessions.holds)}
@@ -71,6 +75,7 @@ def create_app(token: str, sessions: Sessions, *, port: int = 0, sweep_every: fl
 
     steps: dict[str, Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]] = {
         "navigate": navigate, "screenshot": screenshot, "wait_for": wait_for, "prepare": prepare, "act": act, "status": status, "holds": holds,
+        "sign_in": sign_in,
         "snapshot": lambda b: sessions.snapshot(run_of(b)), "console": lambda b: sessions.console(run_of(b)),
         "network": lambda b: sessions.network(run_of(b)), "close": lambda b: sessions.close(run_of(b)),
         "detach": lambda b: sessions.detach(str(b.get("hold") or "")), "release": lambda b: sessions.release(str(b.get("hold") or "")),
@@ -92,13 +97,16 @@ def create_app(token: str, sessions: Sessions, *, port: int = 0, sweep_every: fl
             body = json.loads(bytes(raw) or b"{}")
             if not isinstance(body, dict):
                 raise ValueError
-            return JSONResponse(await run(body))
+            return JSONResponse(sessions.secrets.clean_all(await run(body), NO_PAGE_TEXT))
         except Problem as e:
-            return JSONResponse({"error": str(e), "code": e.code}, STATUS.get(e.code, 502))
+            return JSONResponse({"error": str(e) if e.code == "held" else sessions.secrets.clean(str(e)), "code": e.code}, STATUS.get(e.code, 502))
         except (ValueError, TypeError):
             return JSONResponse({"error": "the request isn't valid", "code": "invalid"}, 422)
         except Exception as e:  # noqa: BLE001 - never a stack trace over the wire
-            log.exception("browser step %s failed", request.path_params["step"])
+            if secret_of(body) or request.path_params["step"] == "sign_in":  # its text may quote what was typed
+                log.error("browser step %s failed: %s", request.path_params["step"], type(e).__name__)
+            else:
+                log.exception("browser step %s failed", request.path_params["step"])
             return JSONResponse({"error": f"the browser failed ({type(e).__name__})", "code": "failed"}, 502)
 
     async def healthz(request: Request) -> JSONResponse:
@@ -122,6 +130,12 @@ def create_app(token: str, sessions: Sessions, *, port: int = 0, sweep_every: fl
             await sessions.stop()
 
     return Starlette(routes=[Route("/healthz", healthz), Route("/v1/{step}", step, methods=["POST"])], lifespan=lifespan)
+
+
+def secret_of(b: dict[str, Any]) -> dict[str, Any] | None:
+    """What the call says about a stored secret it types: its kind (password, code, username) and where it may go."""
+    given = b.get("secret")
+    return given if isinstance(given, dict) and given else None
 
 
 def run_of(b: dict[str, Any]) -> str:

@@ -138,6 +138,9 @@ def cmd_secret_key(args: argparse.Namespace) -> None:
         from .storage import StorageService
 
         others += StorageService(db, cfg, lambda: box).rotate_key()  # the bucket's access keys (Settings → Storage)
+        from .site_logins import SiteLogins
+
+        others += SiteLogins(db, cfg.organization_id, box).rotate_key()  # what the browser signs in with (Settings → Site logins)
         print(f"Re-encrypted {connectors} connectors, {endpoints} webhook endpoints, {seeds} 2FA seeds and {others} setup secrets with the first key. "
               "You can drop the old key now.")
         return

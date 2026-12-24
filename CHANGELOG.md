@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Athena can sign in to a site without seeing the password (#49, phase 2)
+
+- **Settings → Site logins** (Admins): a site's address, user name, password, two-factor key and the sites the password may be typed on. Encrypted, shown masked, never returned by a page or the API (`/api/site-logins`). New table `site_logins` (migration `1702_site_logins`). A login is for all of Athena's work, one product, or one person and a team they share it with; Athena's own work never uses a person's.
+- **`browser_login` (L2)** signs in by name, two-factor code included, and reads the page that follows. No password, key or code is in what the AI writes or reads, in the logs or in the audit log. Until the run ends it opens only that login's sites.
+- **A secret goes only where it belongs:** a password or code field, in a page, frame and form that are all on the login's allowed sites, over https. Anything else types nothing and is audited. Three refusals in a row pause a login before the site locks the account.
+- **`browser_type`** takes `{{secret:NAME.password}}`, `.code` and `.username` for sign-in forms `browser_login` doesn't know; the card names the secret and never shows it.
+- **Update the browser container together with Athena:** `browser_login` needs the new one.
+
 ### The first reply goes out at once, the next one waits for you
 
 - **First reply** (`features: {first_reply: true}`, off by default): a new ticket or chat nobody owns goes to `first_reply.person`, and the customer hears back in their name. An answer that auto-send clears is the first reply; otherwise a short fixed text goes out and the answer waits for approval. `auto_send: {first_reply_only: true}` keeps every later message for a person.
@@ -15,7 +23,6 @@
 - **She reads on her own (L1):** `browser_navigate`, `browser_snapshot`, `browser_screenshot`, `browser_wait_for`, `browser_console`, `browser_network`, `browser_close`. **Clicking, typing and choosing wait for approval (L4)**, on the page the reviewer saw or not at all. The card's text can't be edited, because the change wouldn't reach the page.
 - **Safe addresses only.** Only http and https; private addresses are refused unless `diagnostics_allow_private_targets` is on; an optional list of allowed sites, for the install and for each product. **Changed:** only Admins can turn `diagnostics_allow_private_targets` on in Settings; Leads could before. The same goes for `browser_tools`.
 - **Screenshots stay with the case:** on the case page and the approval card, citable as evidence (`att_…`), only for people who may see the case, never sent to a customer. New table `attachments` (migration `1701_attachments`).
-- Not yet: signing in to a site (phase 2).
 
 ### Discord: customers' questions become cases, answers go in their thread (#63)
 
