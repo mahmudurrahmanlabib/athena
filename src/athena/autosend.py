@@ -14,7 +14,8 @@ What qualifies (evaluate(), checked when the draft goes to reviewers and again w
    L4+, never actions, resolutions (they close the case) or community replies (public posts).
 2. It is still pending, the case isn't closed, and Athena wrote it on her own (a person's own draft or edit waits for
    them, and so does a draft someone asked for in a chat, the CLI or an MCP client: `meta.requested_by`; and so does
-   any draft on a case whose product code a run read with code_search or read_file). Only drafts
+   any draft on a case whose product code a run read with code_search or read_file, or for which a run signed in to a
+   site with a stored login). Only drafts
    from background work (origin proactive, no operator) and the supervisor's follow-up templates qualify.
    Its confidence is at least auto_send.min_confidence (0.8); a model draft without one waits. A model's draft also needs
    the claim check (features.draft_verification, verification.py) of its current revision to have finished with no
@@ -61,6 +62,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import false, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
+from .browser import SIGNED_MARK as SIGNED_IN
 from .code_tools import READ_MARK as CODE_READ
 from .db import Case, Customer, Database, Draft, Knowledge, Message, Product, now
 from .db_autosend import AutoSend
@@ -109,6 +111,7 @@ REASONS = {
     "written_by_person": "A person wrote this draft, so it waits for a person.",
     "requested_in_chat": "Someone asked for this draft, so it waits for a person.",
     "read_code": "Athena read the product's source code for this case, so a person checks what the reply says.",
+    "signed_in": "Athena signed in to a site for this case, so a person checks what the reply says.",
     "low_confidence": "Athena isn't sure enough of this reply.",
     "not_verified": "The claim check hasn't confirmed every claim in this reply against its evidence.",
     "paused": "An Admin paused auto-send.",
@@ -262,6 +265,8 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
         return held("requested_in_chat", f"Asked for by {requested_by}.")
     if db.kv_get(CODE_READ, case.id) is not None:  # code_tools.READ_MARK: code is internal; a person reads the reply first
         return held("read_code")
+    if db.kv_get(SIGNED_IN, case.id) is not None:  # browser.SIGNED_MARK: what an account shows may not be for this customer
+        return held("signed_in")
     if not is_template(draft):
         # The writer's own confidence and citations are what it says of itself, and a prompt-injected run can say
         # anything; a second model's claim check of this exact revision (verification.py) has to agree as well.

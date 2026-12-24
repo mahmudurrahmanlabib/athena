@@ -1,5 +1,5 @@
 """Site logins: user names and passwords Athena's browser signs in with (site_logins.py). The password and the two-factor key are
-encrypted with the server key (secretbox). Created by migrations/1702_site_logins.py."""
+encrypted with the server key (secretbox). Created by migrations/1703_site_logins.py."""
 
 from __future__ import annotations
 

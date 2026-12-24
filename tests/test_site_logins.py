@@ -20,11 +20,13 @@ from sqlalchemy import select
 
 from athena import totp
 from athena.accounts import AccountError
+from athena.autosend import evaluate
 from athena.browser import _keeps_secrets, site_allowed
 from athena.companions import wire
-from athena.db import AgentRun, AuditEvent, Draft
+from athena.db import AgentRun, AuditEvent, Case, Draft, Product
 from athena.db_site_logins import SiteLogin
 from athena.dispatch import DispatchError
+from athena.profile import update_profile
 from athena.redact import redact
 from athena.runtime import Athena
 from athena.secretbox import SecretBox
@@ -34,6 +36,8 @@ from test_access import client_for, world  # noqa: F401 - world is a fixture
 from test_browser_service import executable, site  # noqa: F401 - fixtures
 from test_browser_signin import CODE, HOME, SEED, Bank, free_of
 from test_browser_tools import ON, SECRET, Service, approve, ask, athena, draft_product, new_case, run_ctx, service, token  # noqa: F401 - fixtures
+
+from conftest import FakeClient, make_config
 
 PASSWORD = "obviously-fake pass+word/42"
 BASE = {"name": "Hosting", "login_url": "https://app.example.com/login", "username": "sam", "password": PASSWORD, "totp": SEED}
@@ -69,7 +73,7 @@ def test_the_secrets_are_encrypted_and_shown_masked(athena: Athena) -> None:  # 
     row = add(athena)
     free_of(row.secrets, PASSWORD, SEED)
     shown = athena.site_logins.public(row)
-    assert shown["password"] == "••••d/42" and shown["two_factor"] is True and shown["allowed_domains"] == ["app.example.com"]
+    assert shown["password"] == "••••" and shown["two_factor"] is True and shown["allowed_domains"] == ["app.example.com"]
     short = athena.site_logins.public(add(athena, name="Short", password="hunter22"))
     assert short["password"] == "••••"
     free_of(json.dumps([shown, short]), PASSWORD, SEED, "hunter22")
@@ -78,7 +82,7 @@ def test_the_secrets_are_encrypted_and_shown_masked(athena: Athena) -> None:  # 
 @pytest.mark.parametrize(("change", "why"), [
     ({"name": ""}, "short name"), ({"name": "a{{b"}, "short name"), ({"login_url": "http://app.example.com"}, "https"),
     ({"login_url": "https://sam:pw12345@app.example.com"}, "leave the user name and password out"), ({"login_url": "javascript:alert(1)"}, "https://"),
-    ({"password": ""}, "enter the password"), ({"password": "abc"}, "at least 4"), ({"totp": "123456"}, "not a 6-digit code"),
+    ({"password": ""}, "enter the password"), ({"password": "abc4567"}, "at least 8"), ({"totp": "123456"}, "not a 6-digit code"),
     ({"totp": "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&digits=8"}, "6 digits"), ({"totp": "otpauth://hotp/x?secret=JBSWY3DPEHPK3PXP"}, "6 digits"),
     ({"allowed_domains": "other.example.com"}, "has to be on the list"), ({"allowed_domains": "*.com, app.example.com"}, "far too wide"),
     ({"allowed_domains": "https://app.example.com"}, "isn't a site"), ({"owner_user_id": "nobody"}, "unknown account"),
@@ -141,7 +145,7 @@ def test_what_a_customer_pastes_is_hidden_from_the_start(athena: Athena) -> None
 
 def test_the_migration_is_safe_to_run_twice(athena: Athena) -> None:  # noqa: F811
     row = add(athena)
-    importlib.import_module("athena.migrations.1702_site_logins").upgrade(athena.db.engine)
+    importlib.import_module("athena.migrations.1703_site_logins").upgrade(athena.db.engine)
     assert athena.site_logins.get(row.id).name == "Hosting"
 
 
@@ -239,6 +243,67 @@ async def test_a_login_the_site_keeps_refusing_is_paused(athena: Athena, service
     assert paused.is_error and "paused" in paused.content and len(service.calls) == before
     assert await athena.browser.try_login(athena.site_logins.get(row.id), by="cto") == (True, "Athena signed in to Hosting.")  # an Admin's test frees it
     assert athena.site_logins.get(row.id).refusals == 0 and calls
+
+
+@pytest.fixture
+def sending(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, service: Service) -> Athena:  # noqa: F811
+    """An Athena whose people let her send whatever she writes for Klasio."""
+    monkeypatch.setenv("ATHENA_SECRET_KEY", "k" * 40)
+    a = Athena(make_config(tmp_path, features={**ON, "accounts": True, "auto_send": True}, products=["Klasio", "FlyWP"]), client=FakeClient([]))
+    a.services.save("browser", by="cto", mode="bundled", values={"api_key": SECRET})
+    a.browser.transport = httpx.MockTransport(service)
+    with a.db.session() as s:
+        s.scalars(select(Product).where(Product.name == "Klasio")).one().settings = {"auto_send": "all"}
+    update_profile(a.db, "lead", by="test", auto_send="all", auto_send_permitted=True)
+    return a
+
+
+@pytest.mark.parametrize("how", ["login", "typed", "other case", "no case", "busy", "none"])
+async def test_what_a_login_shows_never_goes_out_in_an_automatic_reply(sending: Athena, service: Service, how: str) -> None:  # noqa: F811
+    athena = sending
+    add(athena, totp="")
+    signing(service)
+    case_id, other = new_case(athena, "Klasio"), new_case(athena, "Klasio")
+    with athena.db.session() as s:
+        s.get(Case, case_id).assignee = "lead"
+    ctx = run_ctx(None if how == "no case" else other if how == "other case" else case_id, origin="proactive")
+    if how == "typed":
+        await ask(athena, "browser_navigate", ctx, url="https://app.example.com/login")
+        out = await ask(athena, "browser_type", ctx, ref="e3", text="{{secret:Hosting.password}}")
+        assert (await approve(athena, out.queued_draft)).status == "sent"
+    elif how != "none":
+        if how == "busy":
+            service.fail["sign_in"] = (429, "every browser page is in use right now", "busy")
+        assert (await ask(athena, "browser_login", ctx, site="Hosting")).is_error is (how == "busy")
+    looked_at = new_case(athena, "Klasio")
+    assert not (await ask(athena, "get_case", ctx, case_id=looked_at)).is_error
+    assert athena.db.kv_get("signed_in", looked_at) is None  # reading another case carries nothing there
+    out = await ask(athena, "draft_reply", ctx, case_id=case_id, body="Hi, your balance is 100.", confidence=0.95)
+    assert not out.is_error, out.content
+    with athena.db.session() as s:
+        d = s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.kind == "reply")).one()
+        d.meta = {**d.meta, "verification": {"status": "verified", "revision": d.revision, "counts": {"supported": 1, "unsupported": 0, "unverifiable": 0}}}
+    with athena.db.session() as s:
+        said = evaluate(athena.db, s.get(Draft, d.id), s.get(Case, case_id), config=athena.config, identity=athena.dispatcher.identity)
+    assert (said.plan is not None, said.reason) == ((True, "") if how in ("busy", "none") else (False, "signed_in"))
+
+
+async def test_a_sign_in_that_never_started_leaves_the_run_as_it_was(athena: Athena, service: Service) -> None:  # noqa: F811
+    add(athena)
+    signing(service)
+    ctx = run_ctx()
+    for status, code in ((429, "busy"), (404, "invalid")):
+        service.fail["sign_in"] = (status, "unknown step" if status == 404 else "every page is in use", code)
+        assert (await ask(athena, "browser_login", ctx, site="Hosting")).is_error
+        assert not (await ask(athena, "browser_navigate", ctx, url="https://other.example.net/")).is_error
+
+
+async def test_taking_a_code_says_nothing_about_how_the_sign_in_went(athena: Athena) -> None:  # noqa: F811
+    row, store = add(athena), athena.site_logins
+    store.used(row.id, problem="the site didn't accept the password", refused=True)
+    assert await athena.browser._secret_text(row, "code")
+    now_is = store.get(row.id)
+    assert (now_is.refusals, now_is.last_problem) == (1, "the site didn't accept the password") and now_is.code_step
 
 
 async def test_an_unclear_answer_neither_counts_nor_clears_the_refusals(athena: Athena, service: Service) -> None:  # noqa: F811

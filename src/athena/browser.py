@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import re
+import time
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote_plus, urlsplit
@@ -48,6 +49,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("athena.browser")
 SERVICE = "browser"
+SIGNED_MARK = "signed_in"  # kv namespace: case id -> when a run on it last signed in to a site (autosend holds those)
+NEVER_STARTED = ("held", "busy", "off", "outdated")  # the sign-in never got as far as the site
 FEATURE = "browser_tools"
 TOKEN_ENV = "BROWSER_SERVICE_TOKEN"  # the bundled service's secret; install.sh writes it to .env
 BUNDLED_URL = "http://browser:8090"
@@ -366,7 +369,7 @@ class Browser:
         only = self.signed.get(ctx.run_id or "")
         if only is not None and not _on_sites(url, only):
             self._audit(ctx, "refused", case.id if case else None, url=shown)
-            raise BrowserError(f"This run signed in, so until it ends it only opens {', '.join(only)}. Look at other sites in another run.", "refused")
+            raise BrowserError(f"This run used a site login, so until it ends it only opens {', '.join(only)}. Look at other sites in another run.", "refused")
         try:
             data = await self.step(ctx, "navigate", url=url, policy=self.policy(*self._products(case, ctx)), **({"only": only} if only else {}))
         except BrowserError as e:
@@ -465,6 +468,9 @@ class Browser:
             raise
         if login is not None and part != "username" and ctx.run_id:
             self._bind(ctx.run_id, login)
+            self.works_on(ctx.run_id, ctx.case_id)
+        if login is not None and part != "username":
+            self.athena.db.kv_set(SIGNED_MARK, case.id, time.time())
         try:
             data = await self.request("act_secret" if secret else "act", {**secret, "hold": hold, "fingerprint": str(page.get("fingerprint") or ""), "action": action,
                                               "text": text, "submit": i.get("submit") is True,
@@ -547,13 +553,20 @@ class Browser:
             for _ in range(70):
                 codes = dict(store.codes(row, secrets["totp"]))
                 if code := codes.get(totp.counter()):
-                    store.used(row.id, step=totp.counter())
+                    store.claim(row.id, totp.counter())
                     return code
                 await asyncio.sleep(0.5)  # this half minute's code was used: the next one is
         raise BrowserError("No new code was ready in time.")
 
     def _bind(self, run_id: str, row: SiteLogin) -> None:
         self.signed[run_id] = sorted(row.allowed_domains)
+
+    def works_on(self, run_id: str | None, *case_ids: str | None) -> None:
+        """A run that signed in has read what an account shows. Its own case and every one it writes to from then on is marked, so no reply there
+        goes out before a person has read it (autosend.py), whichever run writes it."""
+        if run_id and run_id in self.signed:
+            for case_id in {c for c in case_ids if c}:
+                self.athena.db.kv_set(SIGNED_MARK, case_id, time.time())
 
     async def _sign_in(self, row: SiteLogin, run_id: str, policy: dict[str, Any], *, test: bool = False) -> dict[str, Any]:
         """Have the service sign in on this run's page. Raises BrowserError; keeps on the login how it went. `test`: an Admin's
@@ -574,12 +587,16 @@ class Browser:
             login = {"url": row.login_url, "username": row.username, "password": secrets["password"], "domains": row.allowed_domains,
                      "codes": store.codes(row, secrets.get("totp", ""))}
             self.used.add(run_id)
+            before = self.signed.get(run_id)
             self._bind(run_id, row)
             try:
                 data = await self.request("sign_in", {"run": run_id, "login": login, "policy": policy}, seconds=SIGN_IN_SECONDS)
             except BrowserError as e:
-                if e.code in ("held", "busy", "off", "outdated"):
-                    raise  # it never got as far as the site
+                if e.code in NEVER_STARTED:
+                    self.signed.pop(run_id, None)
+                    if before is not None:
+                        self.signed[run_id] = before
+                    raise
                 store.used(row.id, step=totp.counter() if secrets.get("totp") else 0, problem=hide_secrets(str(e)), refused=e.code == "denied")
                 raise
             store.used(row.id, step=int(data.pop("code_step", 0) or 0), sure=test or data.get("signed_in") is not False)
@@ -606,6 +623,7 @@ class Browser:
             event = {"unsafe": "sign_in_refused", "refused": "sign_in_refused"}.get(e.code, "sign_in_failed")
             self._audit(ctx, event, case_id, site=row.name, reason=hide_secrets(str(e))[:300])
             raise
+        self.works_on(ctx.run_id, ctx.case_id, case_id)
         self._audit(ctx, "signed_in", case_id, site=row.name, **({} if data.get("signed_in") is not False else {"sure": False}))
         sure = data.pop("signed_in", True) is not False
         did = f"Signed in to {row.name}." if sure else (f"Sent the login to {row.name} and the form is gone, but the page doesn't show whether it "

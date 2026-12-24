@@ -1,7 +1,7 @@
 """Settings → Site logins and /api/site-logins (issue #49, phase 2): the accounts Athena's browser signs in with.
 
 Admins only, whatever Settings → Roles & permissions gives the others: a login says where a password may be typed. Passwords and
-two-factor keys go in and never come out; the page and the API show them masked. Installed from web/app.py while the browser's
+two-factor keys go in and never come out; the page and the API only say that there is one. Installed from web/app.py while the browser's
 features are on.
 """
 

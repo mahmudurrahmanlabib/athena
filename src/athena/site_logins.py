@@ -24,14 +24,14 @@ from .accounts import AccountError
 from .browser import parse_domains, site_allowed
 from .db import Database, Product, now
 from .db_site_logins import SiteLogin
-from .redact import remember
-from .secretbox import SecretBox, SecretBoxError, mask
+from .redact import MIN_KNOWN, remember
+from .secretbox import SecretBox, SecretBoxError
 
 if TYPE_CHECKING:
     from .access import Access
     from .identity import Principal
 
-MIN_PASSWORD = 4  # shorter can't be told apart from ordinary text, so it couldn't be kept out of what the AI reads
+MIN_PASSWORD = MIN_KNOWN  # shorter can't be told apart from ordinary text, so it couldn't be kept out of what the AI reads
 MAX_REFUSALS = 3
 CODES_AHEAD = 5  # two and a half minutes of codes: a sign-in is over by then
 SHOWN_MASK = "••••"
@@ -110,12 +110,12 @@ class SiteLogins:
                 continue  # the server key changed: the settings page says so
 
     def public(self, row: SiteLogin) -> dict[str, Any]:
-        """A login as the settings page and the API show it: its secrets masked, whatever the caller's role."""
+        """A login as the settings page and the API show it: never any part of its secrets, whatever the caller's role."""
         try:
             secrets, readable = self.secrets(row), True
         except SecretBoxError:
             secrets, readable = {}, False
-        return {"id": row.id, "name": row.name, "login_url": row.login_url, "username": row.username, "password": mask(secrets.get("password")),
+        return {"id": row.id, "name": row.name, "login_url": row.login_url, "username": row.username, "password": SHOWN_MASK if secrets.get("password") else "",
                 "two_factor": bool(secrets.get("totp")), "allowed_domains": list(row.allowed_domains or []), "owner_user_id": row.owner_user_id,
                 "shared_with_team_id": row.shared_with_team_id, "product_id": row.product_id, "paused": row.refusals >= MAX_REFUSALS,
                 "readable": readable, "last_used_at": row.last_used_at.isoformat() + "Z" if row.last_used_at else None,
@@ -256,6 +256,13 @@ class SiteLogins:
             return []
         first = max(totp.counter(), self.get(row.id).code_step + 1)
         return [[n, totp.code_at(seed, n)] for n in range(first, totp.counter() + CODES_AHEAD)]
+
+    def claim(self, login_id: str, step: int) -> None:
+        """A code is about to be typed: no other run gets it. It says nothing yet about how the sign-in went."""
+        with self.db.session() as s:
+            row = s.get(SiteLogin, login_id)
+            if row is not None:
+                row.code_step = max(row.code_step, step)
 
     def used(self, login_id: str, *, step: int = 0, problem: str = "", refused: bool = False, sure: bool = True) -> None:
         """How a sign-in went. A few refusals in a row pause the login, so the site doesn't lock the account. `sure`: only a page

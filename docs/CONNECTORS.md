@@ -797,7 +797,7 @@ gets the password, the two-factor key or a code, neither in what it writes nor i
 |---|---|
 | Name | what you and Athena call the site |
 | Sign-in page | the address of the page with the password field; https, unless `diagnostics_allow_private_targets` is on |
-| User name, Password | an account that can only read is best: once signed in, Athena can open any page it can |
+| User name, Password | a password of at least 8 characters, or Athena couldn't tell it from ordinary text to hide it. An account that can only read is best: once signed in, Athena can open any page it can |
 | Two-factor key | the setup key the site shows beside its QR code, or its `otpauth://` address. 6-digit codes that change every 30 seconds |
 | Who may use it | **All of Athena's work**; **One product**: only work on that product; **One person**: only that person, a team they share it with, and Admins, in their own chats. Athena never uses a person's login on her own |
 | Allowed sites | where the password may be typed, and the only sites the browser reaches once it is. Empty: the sign-in page's own site. Add another when signing in goes through it (`login.example.com`), or when Athena should look at it afterwards |
@@ -812,6 +812,7 @@ password: a script from there could read it. A sign-in page with a check from an
 browser, types the user name, the password and the current code, and she reads the page that follows. It handles the usual forms:
 user name and password together or one after the other, then a code in one field or in six boxes. It can't solve a CAPTCHA,
 confirm a sign-in on a phone, or use a passkey. After that, and until the run ends, the browser reaches only that login's allowed sites.
+With auto-send on, a person reads the replies on that case before they go out.
 In a chat or on a case about one product, a login for another product can't be used, even if she names a case of that product.
 
 **When a site refuses the login** three times in a row, Athena stops using it, so the site doesn't lock the account. Correct it
