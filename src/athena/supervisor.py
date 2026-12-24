@@ -19,6 +19,7 @@ from .autosend import AutoSender
 from .db import Case, Customer, Database, DevIssue, Draft, Message, Outbound, ScheduledJob, now
 from .events import OPEN_STATUSES
 from .evidence import as_list
+from .helpdesk import BROUGHT_IN, RESOLVED_UNSEEN, brought_in_quiet
 from .investigations import evidence_text
 from .policy import Level
 
@@ -68,8 +69,9 @@ class Supervisor:
                 j.status = "cancelled"
             return len(jobs)
 
-    def resolve(self, case_id: str, *, root_cause: str, resolution: str, evidence: list[str], actor: str) -> Case:
-        """Resolution needs evidence. Confidence alone is not proof."""
+    def resolve(self, case_id: str, *, root_cause: str, resolution: str, evidence: list[str], actor: str,
+                background: bool = False) -> Case:
+        """Resolution needs evidence. Confidence alone is not proof. `background`: a run nobody asked for resolved it."""
         if not evidence or not any(evidence_text(e).strip() for e in as_list(evidence)):
             raise ValueError("resolution requires verification evidence (health check, customer confirmation, deployed fix, ...)")
         with self.db.session() as s:
@@ -81,6 +83,11 @@ class Supervisor:
             case.needs_attention = False
             case.last_activity_at = now()
             case.meta = {**(case.meta or {}), "verification_evidence": evidence}
+            if isinstance(mark := case.meta.get(BROUGHT_IN), dict):
+                # Issue #180: a ticket brought in and still quiet, resolved by a background run, has had no person on it.
+                # A person resolving it later (after a reopen) is a person acting: the mark goes.
+                unseen = {RESOLVED_UNSEEN: now().isoformat()} if background and brought_in_quiet(case) else {}
+                case.meta = {**case.meta, BROUGHT_IN: {**{k: v for k, v in mark.items() if k != RESOLVED_UNSEEN}, **unseen}}
             resolved_at, kind = case.resolved_at, case.kind
             withdrawn = self._withdraw(s, case_id, "resolve" if kind == "customer" else "close", actor)
         self.db.audit(self.org_id, actor, "case.resolved", case_id, root_cause=root_cause, evidence=evidence)
@@ -266,7 +273,9 @@ class Supervisor:
                                                 Case.first_response_at.is_(None), Case.created_at <= cutoff,
                                                 Case.status.in_(OPEN_STATUSES))).all()
         off = routines.all_switched_off(self.db)
-        late = [c for c in late if "sla_nudges" not in off.get(c.product_id or "", ())]
+        # A ticket brought in from the helpdesk while already waiting (issue #180) is on the queue for a person; a
+        # first bring-in would otherwise send one alert for each of them at once. Until the customer writes again.
+        late = [c for c in late if "sla_nudges" not in off.get(c.product_id or "", ()) and not brought_in_quiet(c)]
         n = 0
         for c in late:
             if self._once("sla_alert", c.id, "first_response"):
@@ -281,6 +290,9 @@ class Supervisor:
         with self.db.session() as s:
             stalled = s.scalars(select(Case).where(Case.org_id == self.org_id, Case.last_activity_at <= cutoff,
                                                    Case.status.in_(("new", "triaged", "investigating", "escalated")))).all()
+            # A ticket brought in already waiting (issue #180) was flagged once, at the bring-in: flagging it again here
+            # would start a background run on it each time one claims it, for each old ticket. Until its customer writes.
+            stalled = [c for c in stalled if not brought_in_quiet(c)]
             for c in stalled:
                 c.needs_attention = True
         off = routines.all_switched_off(self.db)
@@ -319,6 +331,9 @@ class Supervisor:
             due = s.scalars(select(DevIssue).where(DevIssue.next_update_due.is_not(None), DevIssue.next_update_due <= at,
                                                    DevIssue.state.not_in(("verified", "closed")))).all()
             due = [i for i in due if "dev_overdue" not in off.get(getattr(s.get(Case, i.case_id), "product_id", None) or "", ())]
+            # Issue #180: no overdue notice while the case's customer still waits from before the bring-in; it comes
+            # once they write again or the team answers, as for any case.
+            due = [i for i in due if (c := s.get(Case, i.case_id)) is None or not brought_in_quiet(c)]
             for issue in due:
                 issue.next_update_due = at + timedelta(hours=24)
                 case = s.get(Case, issue.case_id)

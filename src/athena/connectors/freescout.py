@@ -10,7 +10,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -313,11 +313,20 @@ def note_events(source: str, conv: dict[str, Any], after: int = 0) -> list[Inbou
     return out
 
 
+def untimed_wait(turns: list[Turn]) -> bool:
+    """The customer spoke last, but the message their wait began with has no time Athena can read."""
+    from ..helpdesk import parse_time
+
+    spoke = [t for t in turns if t.who in ("customer", "team")]
+    return bool(spoke) and spoke[-1].who == "customer" and parse_time(waiting_since(turns)) is None
+
+
 def status_event(source: str, conv: dict[str, Any], turns: list[Turn], state: dict[str, str] | None,
-                 own_user: str | None = None) -> InboundEvent | None:
+                 own_user: str | None = None, *, keep_untimed: bool = False) -> InboundEvent | None:
     """`case.status.changed` when the conversation's status, owner, number, waiting time or who is drafting a reply
     differs from what was last reported (`state`: conversation id -> fingerprint, updated here). None when nothing
-    changed."""
+    changed. `keep_untimed` (a case brought in, issue #180): a wait whose message has no readable time is left out
+    rather than reported as no wait, so the case keeps the wait the bring-in gave it."""
     assignee = conv.get("assignee")
     if isinstance(assignee, dict) and assignee.get("id") is not None:
         who = {"external_user_id": str(assignee["id"]), "email": assignee.get("email"),
@@ -330,6 +339,8 @@ def status_event(source: str, conv: dict[str, Any], turns: list[Turn], state: di
     payload = {"thread_ref": str(conv["id"]), "status": conv.get("status"), "assignee": who,
                "closed_at": conv.get("closedAt"), "waiting_since": waiting_since(turns), "number": conv.get("number"),
                "drafting_by": drafting(turns, own_user)}
+    if keep_untimed and untimed_wait(turns):
+        del payload["waiting_since"]
     mark = hashlib.sha1(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:16]
     cid = str(conv["id"])
     if state is not None:
@@ -469,8 +480,11 @@ class FreeScout(Connector):
         passed[cid] = [owner, str(conv.get("mailboxId") or "")]
         if told or not self._has_case(cid):
             return []
+        brought = self.brought_in_case(cid)
+        conv = self.published_only(conv) if brought else conv  # a hidden message is no wait here either (issue #180)
         turns = rest_turns(conv, holding_ids(self.ctx.db, self.name, cid))
-        status = status_event(self.name, conv, turns, reported, self.setting("user_id"))
+        # A case brought in keeps an untimed wait here too (issue #180), as conversation_events does
+        status = status_event(self.name, conv, turns, reported, self.setting("user_id"), keep_untimed=brought)
         return [status] if status is not None else []
 
     async def _poll_mailbox(self, mailbox: str | None, names: dict[str, str], state: dict[str, Any], seen: dict[str, int],
@@ -543,6 +557,8 @@ class FreeScout(Connector):
         and its status (round 10), in that order. Moves the conversation's `seen` mark to its newest thread."""
         cid = str(conv["id"])
         after = seen.get(cid, 0)
+        brought = self.brought_in_case(cid)
+        conv = self.published_only(conv) if brought else conv
         turns = rest_turns(conv, holding_ids(self.ctx.db, self.name, cid))
         out = self._customer_threads(conv, after=after, names=names) if customers else []
         # Replies and notes belong on a case. With no case yet and no customer message here to open one, they wait, and
@@ -555,11 +571,23 @@ class FreeScout(Connector):
         # message opens the case the note belongs on. Each keeps its FreeScout time, so the case shows them in order.
         if known:
             out += note_events(self.name, conv, after)
-        if (status := status_event(self.name, conv, turns, reported, self.setting("user_id"))) is not None:
+        if (status := status_event(self.name, conv, turns, reported, self.setting("user_id"), keep_untimed=brought)) is not None:
             out.append(status)
         if turns and known:
             seen[cid] = max(t.id for t in turns)
         return out
+
+    def brought_in_case(self, cid: str) -> bool:
+        """Whether Athena's case for this conversation was brought in (issue #180). Its later reads follow the
+        bring-in's: a customer message that isn't published is none, and an untimed wait stays. By the case's mark, not
+        the flag: `athena sync helpdesk --missing` brings tickets in with the flag off too, and a case brought in stays
+        read as one after the flag is turned off."""
+        from ..helpdesk import BROUGHT_IN
+
+        with self.ctx.db.session() as s:
+            meta = s.scalars(select(Case.meta).where(Case.source == self.name, Case.thread_ref == cid)
+                             .order_by(Case.created_at.desc()).limit(1)).first()
+        return isinstance(meta, dict) and BROUGHT_IN in meta
 
     def _has_case(self, cid: str) -> bool:
         with self.ctx.db.session() as s:
@@ -747,11 +775,125 @@ class FreeScout(Connector):
         """For a sync: every team reply, every internal note and the status, never the customer's messages (those came
         in already). Notes Athena has already are skipped by intake, so a sync also brings in the notes of cases taken
         in before notes were kept (issue #87)."""
+        brought = self.brought_in_case(str(conv["id"]))
+        conv = self.published_only(conv) if brought else conv
         turns = rest_turns(conv, holding_ids(self.ctx.db, self.name, str(conv["id"])))
         out = reply_events(self.name, str(conv["id"]), turns) + note_events(self.name, conv)
-        if (status := status_event(self.name, conv, turns, None, self.setting("user_id"))) is not None:
+        if (status := status_event(self.name, conv, turns, None, self.setting("user_id"), keep_untimed=brought)) is not None:
             out.append(status)
         return out
+
+    # ----- open tickets from before a mailbox was brought in (issue #180, helpdesk_sync.bring_in) -------------------
+
+    OPEN_PAGES = 40  # pages of open conversations listed per mailbox; a mailbox with more is counted as incomplete
+
+    def mailboxes_wanted(self) -> list[str] | None:
+        """The mailboxes ticked for this connection, or None for every mailbox."""
+        return included_mailboxes(self.settings)
+
+    def mailboxes_brought_in(self, names: Mapping[str, str] | None = None) -> list[str]:
+        """The mailboxes this connection brings in: those ticked, or every mailbox in `names` (by default, the list
+        FreeScout gave last)."""
+        wanted = included_mailboxes(self.settings)
+        if wanted is not None:
+            return list(wanted)
+        if names is None:
+            names = (self.ctx.db.kv_get("connections", f"freescout:{self.name}") or {}).get("mailboxes") or {}
+        return sorted((str(m) for m in names), key=_num)
+
+    def mailbox_name(self, mailbox: str) -> str | None:
+        found = (self.ctx.db.kv_get("connections", f"freescout:{self.name}") or {}).get("mailboxes") or {}
+        return found.get(str(mailbox))
+
+    async def read_strictly(self, thread_ref: str) -> dict[str, Any] | None:
+        """One conversation with its threads, for the helpdesk check's closes and the bring-in. None only when FreeScout
+        itself says it doesn't have it: a 404 or 410 with its own JSON. Any other answer that isn't a conversation is an
+        error, never "deleted": a proxy's HTML page, or the API module switched off during an upgrade."""
+        r = await self.http.get(f"{self.base}/api/conversations/{thread_ref}", params={"embed": "threads"}, headers=self.headers)
+        if r.status_code in (404, 410):
+            if "json" in r.headers.get("content-type", "").lower() and isinstance(self._json(r), dict):
+                return None
+            raise RuntimeError(f"FreeScout answered {r.status_code} for conversation {thread_ref} without its own JSON")
+        r.raise_for_status()
+        conv = self._json(r)
+        if not isinstance(conv, dict) or "id" not in conv:
+            raise RuntimeError(f"FreeScout's answer for conversation {thread_ref} isn't a conversation")
+        return conv
+
+    @staticmethod
+    def _json(r: Any) -> Any:
+        try:
+            return r.json()
+        except ValueError:
+            return None
+
+    @staticmethod
+    def published_only(conv: dict[str, Any]) -> dict[str, Any]:
+        """The conversation without customer threads that aren't published (hidden or deleted in FreeScout): those are
+        no message to take in, and no sign the customer spoke last."""
+        embedded = conv.get("_embedded") or {}
+        kept = [t for t in embedded.get("threads", []) if t.get("type") != "customer" or (t.get("state") or "published") == "published"]
+        return {**conv, "_embedded": {**embedded, "threads": kept}}
+
+    def customer_spoke_last(self, conv: dict[str, Any]) -> bool:
+        """Whether the customer wrote after the team's last reply (Athena's own acknowledgments don't count as one)."""
+        turns = [t for t in rest_turns(conv, holding_ids(self.ctx.db, self.name, str(conv["id"]))) if t.who in ("customer", "team")]
+        return bool(turns) and turns[-1].who == "customer"
+
+    def customer_waits_since(self, conv: dict[str, Any]) -> datetime | None:
+        """When the customer's current wait began, read from the threads as a poll reads it: their first message after
+        the team's last reply. None when the customer isn't waiting or that message has no time."""
+        from ..helpdesk import parse_time
+
+        return parse_time(waiting_since(rest_turns(conv, holding_ids(self.ctx.db, self.name, str(conv["id"])))))
+
+    @staticmethod
+    def merged(conv: dict[str, Any]) -> bool:
+        """Merged into another conversation (as live_state reads it)."""
+        return bool(conv.get("mergedIntoId") or conv.get("merged_into") or conv.get("mergedInto")) \
+            or str(conv.get("state") or "").lower() == "merged"
+
+    async def open_conversations(self, mailbox: str, *, pages: int | None = None,
+                                 careful: Callable[[Callable[[], Awaitable[Any]]], Awaitable[Any]] | None = None
+                                 ) -> tuple[list[dict[str, Any]], bool]:
+        """Every active and pending conversation in one mailbox, newest first, without their threads: (rows, complete).
+        Closed ones are never asked for. `complete` is False when the listing stopped at `pages`. `careful` wraps each
+        page's request (the bring-in's wait when FreeScout asks to slow down), so a retry asks for that page again, not
+        the whole listing."""
+        rows: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        pages = pages or self.OPEN_PAGES
+        # state=published: a ticket deleted to the trash keeps its status and changes its state. Rows in any other state
+        # are dropped as well, should FreeScout ignore the filter.
+        params = {"mailboxId": mailbox, "status": "active,pending", "state": "published", "sortField": "updatedAt",
+                  "sortOrder": "desc", "pageSize": PAGE_SIZE}
+        for page in range(1, pages + 1):
+            if page > 1:
+                await self.pace()
+            async def one(page: int = page) -> httpx.Response:
+                r = await self.http.get(f"{self.base}/api/conversations", params={**params, "page": page}, headers=self.headers)
+                r.raise_for_status()
+                return r
+
+            r = await (careful(one) if careful is not None else one())
+            data = r.json() or {}
+            convs = (data.get("_embedded") or {}).get("conversations", [])
+            for c in convs:
+                # A merged ticket lives on in the one it was merged into, and a ticket that moved up a page while the
+                # listing paged is listed once.
+                if str(c.get("status") or "").lower() not in ("active", "pending") or self.merged(c) \
+                        or str(c.get("state") or "published").lower() != "published" or str(c["id"]) in seen:
+                    continue
+                seen.add(str(c["id"]))
+                # Its owner too, when FreeScout names one: a ticket the connection leaves to someone else (`assignees`)
+                # is never read, as the poll never reads it (owner_id, takes).
+                rows.append({"id": str(c["id"]), "number": c.get("number"), "status": c.get("status"),
+                             "mailboxId": str(c.get("mailboxId") or mailbox), "updatedAt": c.get("updatedAt"),
+                             "createdAt": c.get("createdAt"), **({"assignee": c["assignee"]} if "assignee" in c else {})})
+            total = int((data.get("page") or {}).get("totalPages") or 0)
+            if len(convs) < PAGE_SIZE or (total and page >= total):
+                return rows, True
+        return rows, False
 
     # ----- sending, with its guardrails (plan 037) ---------------------------------------------------------------
 

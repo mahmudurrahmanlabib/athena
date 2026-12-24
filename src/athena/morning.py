@@ -35,6 +35,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, or_, select
@@ -42,6 +43,7 @@ from sqlalchemy import func, or_, select
 from .db import Case, Customer, Draft, Incident, Knowledge, Product, QuestLog, ScheduledJob, now
 from .events import OPEN_STATUSES
 from .evidence import as_list
+from .helpdesk import BROUGHT_IN, brought_in_at, brought_in_quiet
 from .permissions import triages_unassigned
 from .policy import Policy
 from .products import auto_send_mode
@@ -245,6 +247,8 @@ def needs_you(athena: Athena, principal: Principal, at: datetime | None = None) 
             product_id = case.product_id if case is not None else None
             if d.id in scheduled or not athena.policy.can_approve(principal, d.required_level, product_id):
                 continue
+            if athena.dispatcher.card_held(d):
+                continue  # issue #180: a brought-in ticket's draft waits for the customer; the day's one notice counts it
             items.append(_draft_item(d, case, customers.get(case.customer_id or "") if case else None, at, sla))
             if case is not None:  # round 10: the ticket or chat, opened where it lives
                 items[-1].extra["link"] = athena.connectors.case_link(case)
@@ -264,8 +268,8 @@ def needs_you(athena: Athena, principal: Principal, at: datetime | None = None) 
         )).order_by(Case.created_at).limit(200))) if scope.cases else []
         more = _customers(s, candidates)
         for c in candidates:
-            if c.id in drafted:
-                continue
+            if c.id in drafted or brought_in_quiet(c):
+                continue  # issue #180: a ticket brought in already waiting is no one's overdue reply until the customer writes
             item = _case_item(c, more.get(c.customer_id or ""), at, sla, principal.id, waiting, suggested)
             if item is not None:
                 item.extra["link"] = athena.connectors.case_link(c)
@@ -310,6 +314,8 @@ def _sla(case: Case | None, at: datetime, sla: timedelta) -> tuple[datetime | No
     """(due, timer, tone) for a customer case still waiting for its first response."""
     if case is None or case.kind != "customer" or case.first_response_at is not None or case.status not in OPEN_STATUSES:
         return None, "", ""
+    if brought_in_quiet(case):
+        return None, "", ""  # issue #180: brought in already waiting, so no first-reply clock until the customer writes
     due = case.created_at + sla
     remaining = due - at
     timer = "First response overdue" if remaining.total_seconds() < 0 else f"SLA {left(due, at)}"
@@ -406,8 +412,10 @@ def already_done(athena: Athena, principal: Principal, since: datetime, *, proje
             Draft.case_id.in_(in_scope))).one()
         add("draft", n, "reply drafted", "replies drafted", "Each cites its sources and waits for a person's Approve",
             "/approvals", last)
-        n, last = s.execute(cases_q(select(func.count(), func.max(Case.created_at)).where(
-            Case.org_id == org, Case.created_at >= since))).one()
+        # Issue #180: tickets brought in from before Athena saw them didn't come in while the person was away (as the overview)
+        made = [at for at, meta in s.execute(cases_q(select(Case.created_at, Case.meta).where(
+            Case.org_id == org, Case.created_at >= since))) if brought_in_at(SimpleNamespace(meta=meta)) is None]
+        n, last = len(made), max(made, default=None)
         add("case", n, "case taken in", "cases taken in", "Read, sorted by severity and routed to the right queue", "/", last)
         n, last = s.execute(cases_q(select(func.count(), func.max(Case.created_at)).where(
             Case.org_id == org, Case.created_at >= since, Case.incident_id.is_not(None)))).one()
@@ -551,8 +559,10 @@ def glance(athena: Athena, principal: Principal, items: list[Item], profile: Pro
     if scope.cases:
         types = connector_types(athena)
         with athena.db.session() as s:
+            # A ticket brought in (issue #180) is no new ticket today, as "cases taken in" and the overview count it
             for kind, source, connector in s.execute(scoped(select(Case.kind, Case.source, Case.connector))
-                                                     .where(Case.created_at >= midnight, Case.created_at <= at).limit(50_000)):
+                                                     .where(Case.created_at >= midnight, Case.created_at <= at,
+                                                            Case.meta[(BROUGHT_IN, "at")].as_string().is_(None)).limit(50_000)):
                 new[classify(kind, source, connector, types)] += 1
             due = list(s.scalars(select(ScheduledJob.due_at).where(
                 ScheduledJob.status == "pending", ScheduledJob.kind.in_(FOLLOWUP_KINDS),

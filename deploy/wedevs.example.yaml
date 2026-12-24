@@ -62,6 +62,7 @@ features:
   # slack_knowledge_first: true        # #110
   # slack_teach: true                  # #110
   # slack_ask_budget: true             # #110, needs model_ledger
+  # helpdesk_open_tickets: true        # #180: bring in tickets open before their mailbox was; close cases whose ticket went
 
 team:
   nudges_per_hour: 3

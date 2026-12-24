@@ -110,10 +110,10 @@ def test_with_every_flag_on_and_nothing_configured_each_feature_says_what_it_wai
         "n8n_tools": ["an n8n workflow tool"],
         "hybrid_search": ["knowledge for at least one product"],
         "auto_send": ["a product that allows auto-send (its auto_send setting)"],
-        "helpdesk_drafts": ["a FreeScout connection"],
+        "helpdesk_drafts": ["a FreeScout connection through its API module (freescout-mcp doesn't count)"],
         "slack_people": ["a Slack bot connection"],
         "knowledge_repo": ["a GitHub connection"],
-        "helpdesk_send_guard": ["a FreeScout connection"],
+        "helpdesk_send_guard": ["a FreeScout connection through its API module (freescout-mcp doesn't count)"],
         "draft_verification": ["the team's AI"],
         "code_search": ["a product checkout (code.checkouts in athena.yaml)"],
         "jev": ["a Jev key (jev.api_key_env, OPENROUTER_API_KEY by default, in .env)"],
@@ -125,6 +125,7 @@ def test_with_every_flag_on_and_nothing_configured_each_feature_says_what_it_wai
         "slack_knowledge_first": ["a Slack or Mattermost bot connection", "knowledge for at least one product"],
         "slack_teach": ["a Slack or Mattermost bot connection"],
         "slack_ask_budget": ["a Slack or Mattermost bot connection"],
+        "helpdesk_open_tickets": ["a FreeScout connection through its API module (freescout-mcp doesn't count)"],
     }
     assert readiness_of(athena)["owner_sla"] == {"ready": True, "waiting_for": []}  # nothing to wait for
     off = build(tmp_path / "off", monkeypatch, features={"review_prompts": True})

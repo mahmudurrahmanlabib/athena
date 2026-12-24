@@ -400,3 +400,46 @@ def test_the_form_saves_the_two_switches(tmp_path, monkeypatch):
         assert saved(send_replies="on")["send_replies"] is False
 
 
+
+
+def test_a_freescout_mcp_connection_is_not_brought_in_and_says_so_where_people_look(tmp_path, monkeypatch, capsys):
+    import asyncio
+
+    from markupsafe import escape
+
+    from athena import cli, health
+    from athena.db import KV
+    from athena.helpdesk_sync import NOT_BROUGHT_IN, NS, bring_in
+
+    async def no_server(self) -> None:
+        return None
+
+    monkeypatch.setattr(FreeScoutMcp, "start", no_server)
+    athena = build(tmp_path, monkeypatch)
+    page = "/settings/connections/freescout?mode=mcp"
+
+    def open_rows() -> list[dict[str, Any]]:
+        return [r for g in health.collect(athena)["groups"] for r in g["rows"] if r["title"].startswith("Open tickets")]
+
+    with signed_in(athena) as c:
+        c.post("/settings/connections/freescout", data={"token": csrf(c, page), "mode": "mcp", "url": "http://127.0.0.1:9/mcp"})
+        assert athena.connectors.get("freescout-mcp") is not None
+        assert "Open tickets:" not in c.get(page).text and open_rows() == []  # the flag is off: nothing to say
+        athena.config.features["helpdesk_open_tickets"] = True
+        assert str(escape(NOT_BROUGHT_IN)) in c.get(page).text
+
+    called: list[str] = []
+    for name in ("read_conversation", "read_strictly", "list_mailboxes", "call"):
+        if hasattr(FreeScoutMcp, name):
+            monkeypatch.setattr(FreeScoutMcp, name, lambda *a, _n=name, **kw: called.append(_n))
+    result = asyncio.run(bring_in(athena, pace=0))
+    assert (result.brought, result.errors, result.mailboxes) == ([], 0, {}) and called == []  # nothing read, nothing half done
+    with athena.db.session() as s:
+        assert [k.key for k in s.scalars(select(KV).where(KV.namespace == NS)) if "freescout-mcp" in k.key] == []
+
+    [row] = open_rows()
+    assert row["title"] == "Open tickets · freescout-mcp" and row["value"] == "Not brought in" and row["poll"] == NOT_BROUGHT_IN
+
+    monkeypatch.setattr(cli, "_athena", lambda args: athena)
+    cli.main(["sync", "helpdesk", "--missing", "--dry-run"])
+    assert f"freescout-mcp: {NOT_BROUGHT_IN}" in capsys.readouterr().out

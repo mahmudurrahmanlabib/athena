@@ -28,6 +28,7 @@ from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Kn
 from ..dispatch import DispatchError
 from ..events import InboundEvent
 from ..evidence import confidence_line, rows
+from ..helpdesk import plain_severity, wants_attention
 from ..identity import Principal, read_only, read_only_words
 from ..knowledge import NO_PRODUCT
 from ..reports import metrics
@@ -308,7 +309,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         """What needs attention now: the proactive loop's queue, for the dashboard."""
         cases, incidents = athena.attention_queue()
         scope = scope_for(athena.identity.get(r.id))
-        cases = [c for c in cases if scope.allows_case(c)]
+        cases = [c for c in cases if scope.allows_case(c) and wants_attention(c)]  # issue #180: not while quiet
         with athena.db.session() as s:
             return {"cases": _case_rows(s, cases), "incidents": _incident_rows(s, incidents),
                     "pending_approvals": len(athena.dispatcher.pending(scope=scope)),
@@ -713,9 +714,13 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             return {c.id: athena.connectors.case_link(c) for c in s.scalars(select(Case).where(Case.id.in_(ids)))}
 
     @app.get("/approvals", response_class=HTMLResponse)
-    async def approvals(request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
-        drafts = athena.dispatcher.pending(scope=scope_for(r))
-        return page(request, "approvals.html", r, drafts=drafts, case_links=draft_case_links(drafts))
+    async def approvals(request: Request, all: int = 0, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
+        # The oldest 50; `?all=1` shows every one. The page says how many more wait, so a count in a notice (issue #180:
+        # brought-in tickets' drafts, which get no card of their own) is one a person can reach from here.
+        scope = scope_for(r)
+        drafts = athena.dispatcher.pending(None if all else 50, scope=scope)
+        more = 0 if all else max(athena.dispatcher.pending_count(scope=scope) - len(drafts), 0)
+        return page(request, "approvals.html", r, drafts=drafts, more=more, case_links=draft_case_links(drafts))
 
     @app.get("/drafts/{draft_id}", response_class=HTMLResponse)
     async def draft_page(draft_id: str, request: Request, r: Reviewer = Depends(reviewer)) -> HTMLResponse:
@@ -939,7 +944,7 @@ def _case_rows(s: Any, cases: list[Case]) -> list[dict[str, Any]]:
     for c in cases:
         cust = customers.get(c.customer_id or "")
         rows.append({"id": c.id, "title": c.title, "kind": c.kind, "status": c.status, "severity": c.severity,
-                     "assignee": c.assignee, "needs_attention": c.needs_attention, "product": c.product, "mailbox": c.mailbox,
+                     "severity_plain": plain_severity(c) is not None, "assignee": c.assignee, "needs_attention": wants_attention(c), "product": c.product, "mailbox": c.mailbox,
                      "customer_name": cust.name if cust else None, "customer_email": cust.email if cust else None,
                      "incident_id": c.incident_id, "created_at": _iso(c.created_at), "last_activity_at": _iso(c.last_activity_at),
                      "last_inbound_at": _iso(c.last_inbound_at), "first_response_at": _iso(c.first_response_at)})

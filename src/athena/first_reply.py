@@ -13,7 +13,8 @@ Every tick (plain code, no model), for customer cases of `first_reply.products` 
 
 It is sent through the approval a click makes, recorded as theirs with via "auto_send", so scope, clearance and the audit
 log apply. It needs their own auto-send choice to be on, stops while an Admin has paused auto-send, and never goes to an
-automated sender, to a public thread, twice on a case, or after a teammate answered. One try per case: a failed send is
+automated sender, to a public thread, twice on a case, after a teammate answered, or on a ticket brought in from the
+helpdesk (issue #180: neither taken nor greeted, also once its customer writes again). One try per case: a failed send is
 reported (delivery_failed) and left to a person.
 """
 
@@ -31,6 +32,7 @@ from .db_autosend import AutoSend
 from .dispatch import AUTO_SEND, FIRST, DispatchError, has_reply_channel
 from .events import OPEN_STATUSES
 from .followups import AUTOMATED, CATEGORIES, PERSON, automated_reason
+from .helpdesk import brought_in_at
 from .owner_sla import CHAT_TYPES, SlaError, take
 from .policy import Level
 from .profile import get_profile
@@ -77,6 +79,11 @@ async def tick(athena: Athena, at: datetime | None = None) -> dict[str, int] | N
 
 async def _one(athena: Athena, case: Case, at: datetime) -> tuple[int, int]:
     mine = athena.config.first_reply
+    if brought_in_at(case) is not None:
+        # Issue #180: open in the helpdesk before Athena brought it in. Like a case from before the feature came on, it
+        # is a person's, also once the customer writes again: no greeting, and its owner stays as it is.
+        _done(athena, case, "brought_in")
+        return 0, 0
     conn = athena.connectors.get(case.connector)
     if (conn is None or "deliver" not in conn.capabilities or not conn.auto_acknowledge
             or not has_reply_channel(case.thread_ref, case.meta) or (case.meta or {}).get("inbound_endpoint")):

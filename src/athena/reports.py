@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from statistics import median
 from typing import TYPE_CHECKING, Any
 
@@ -11,10 +12,19 @@ from sqlalchemy import func, select
 from .adoption import adoption, shows_adoption
 from .db import AgentRun, Case, DevIssue, Draft, Incident, ScheduledJob, now
 from .events import OPEN_STATUSES
+from .helpdesk import brought_in_at, brought_in_quiet, wants_attention
 from .scope import Scope
 
 if TYPE_CHECKING:
     from .runtime import Athena
+
+
+def engineering_overdue(s: Any, at: datetime, within: Callable[[Any], Any] = lambda stmt: stmt) -> int:
+    """Engineering issues past their promised update, among the cases `within` keeps. A ticket brought in already
+    waiting (issue #180) is nobody's late engineering update until its customer writes again or the team answers."""
+    ids = s.scalars(within(select(DevIssue.case_id).where(DevIssue.next_update_due <= at,
+                                                          DevIssue.state.not_in(("verified", "closed"))))).all()
+    return sum(1 for cid in ids if cid is None or (c := s.get(Case, cid)) is None or not brought_in_quiet(c))
 
 
 def metrics(athena: Athena, days: int = 7, *, scope: Scope | None = None) -> dict[str, Any]:
@@ -36,8 +46,7 @@ def metrics(athena: Athena, days: int = 7, *, scope: Scope | None = None) -> dic
         pending = s.scalar(only(select(func.count()).select_from(Draft).where(Draft.status == "pending"), Draft.case_id)) or 0
         incidents = s.scalars(select(Incident).where(Incident.org_id == org, Incident.status != "resolved")).all()
         runs = s.scalars(select(AgentRun).where(AgentRun.started_at >= since)).all()
-        dev_overdue = s.scalar(only(select(func.count()).select_from(DevIssue).where(
-            DevIssue.next_update_due <= now(), DevIssue.state.not_in(("verified", "closed"))), DevIssue.case_id)) or 0
+        dev_overdue = engineering_overdue(s, now(), lambda stmt: only(stmt, DevIssue.case_id))
         followups_due = s.scalar(only(select(func.count()).select_from(ScheduledJob).where(
             ScheduledJob.status == "pending", ScheduledJob.kind.in_(("followup_1", "followup_2")),
             ScheduledJob.due_at <= now() + timedelta(days=1)), ScheduledJob.case_id)) or 0
@@ -47,8 +56,10 @@ def metrics(athena: Athena, days: int = 7, *, scope: Scope | None = None) -> dic
     def minutes(deltas: list[timedelta]) -> float | None:
         return round(median(d.total_seconds() / 60 for d in deltas), 1) if deltas else None
 
+    # A ticket brought in from the helpdesk (issue #180) is no new case, and its wait didn't start at the bring-in
+    created = [c for c in created if brought_in_at(c) is None]
     ack = [c.first_response_at - c.created_at for c in created if c.first_response_at]
-    ttr = [c.resolved_at - c.created_at for c in resolved if c.resolved_at]
+    ttr = [c.resolved_at - c.created_at for c in resolved if c.resolved_at and brought_in_at(c) is None]
     return {
         "window_days": days,
         "new_customer_cases": len(created),
@@ -92,11 +103,12 @@ def daily_briefing(athena: Athena, *, scope: Scope | None = None) -> str:
     scope = scope or Scope(None)
     with athena.db.session() as s:
         urgent = s.scalars(scope.filter_cases(select(Case).where(Case.org_id == org, Case.status.in_(OPEN_STATUSES),
-                                                                 Case.severity.in_(("sev1", "sev2")))).limit(10)).all()
+                                                                 Case.severity.in_(("sev1", "sev2"))))).all()
         waiting = s.scalars(scope.filter_cases(select(Case).where(Case.org_id == org, Case.status.in_(OPEN_STATUSES),
-                                                                  Case.needs_attention.is_(True))).limit(10)).all()
-    urgent = [c for c in urgent if scope.allows_case(c)]
-    waiting = [c for c in waiting if scope.allows_case(c)]
+                                                                  Case.needs_attention.is_(True)))).all()
+    # A ticket brought in already waiting (issue #180) is in the daily notice, not here: it is not urgent until it wakes
+    urgent = [c for c in urgent if scope.allows_case(c) and not brought_in_quiet(c)][:10]
+    waiting = [c for c in waiting if scope.allows_case(c) and wants_attention(c)][:10]
     lines = [f"Athena daily briefing — {now():%Y-%m-%d}"]
     lines.append(f"New cases (24h): {m['new_customer_cases']} · resolved: {m['resolved']} · "
                  f"pending approvals: {m['pending_approvals']} · follow-ups due: {m['followups_due_24h']}")

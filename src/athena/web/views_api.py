@@ -45,11 +45,13 @@ from sqlalchemy import false, func, or_, select
 from .. import model_health, no_reply, permissions, verification
 from ..db import AgentRun, AuditEvent, Case, Customer, DevIssue, Draft, Incident, Knowledge, Product, now
 from ..evidence import as_list
+from ..helpdesk import wants_attention
 from ..identity import Principal, sees_all
 from ..inbox_stats import BY_SLUG, KINDS, LABEL, _row, ago_words, classify, connector_types, inbox_stats, open_cases, sla_words, via_name
 from ..investigations import evidence_text, evidence_view
 from ..overview import KIND_WORDS, LEVEL_WORDS, whos_on_what
 from ..policy import Policy
+from ..reports import engineering_overdue
 from ..scope import scope_for
 from ..timefmt import iso_z as _iso
 from .knowledge import KINDS as KNOWLEDGE_KINDS
@@ -159,7 +161,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
                                "can_approve": Policy.is_reviewer(p), "role": p.role}
         if cases:
             rows, counts = open_cases(athena, p, product_id=pid, kind=chosen)
-            attention = {c.id for c in athena.attention_queue()[0]}
+            attention = {c.id for c in athena.attention_queue()[0] if wants_attention(c)}  # issue #180: not while quiet
             out["cases"] = [row_json(x, attention) for x in rows]
             out["counts"] = counts
         return out
@@ -176,7 +178,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
         scope = scope_for(p)
         st = inbox_stats(athena, p, product_id=pid)
         attention_cases, _ = athena.attention_queue()
-        attention = [c for c in attention_cases if scope.allows_case(c) and (pid is None or c.product_id == pid)]
+        attention = [c for c in attention_cases if scope.allows_case(c) and (pid is None or c.product_id == pid) and wants_attention(c)]
 
         def mine(stmt: Any) -> Any:
             stmt = scope.filter_cases(stmt.where(Case.org_id == org))
@@ -187,8 +189,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
             in_scope = mine(select(Case.id))
             incidents = list(s.scalars(select(Incident).where(Incident.org_id == org, Incident.status != "resolved")
                                        .order_by(Incident.last_seen.desc()).limit(50)))
-            dev_overdue = s.scalar(select(func.count()).select_from(DevIssue).where(
-                DevIssue.next_update_due <= at, DevIssue.state.not_in(("verified", "closed")), DevIssue.case_id.in_(in_scope))) or 0
+            dev_overdue = engineering_overdue(s, at, lambda stmt: stmt.where(DevIssue.case_id.in_(in_scope)))
         pending = len(waiting_drafts(p, pid)[0])
         quests, goals_on = None, False
         try:

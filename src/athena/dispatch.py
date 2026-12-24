@@ -6,9 +6,11 @@ import hashlib
 import inspect
 import json
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -19,7 +21,7 @@ from .db import Approval, Case, Customer, Database, Draft, Message, Outbound, Pr
 from .db_inbound import has_reply_channel
 from .db_notices import Notice
 from .evidence import as_list
-from .helpdesk import ATHENA, freescout_user_id, team_answered
+from .helpdesk import ATHENA, brought_in_quiet, brought_in_wait, clear_resolved_unseen, freescout_user_id, team_answered
 from .identity import ConfigIdentityProvider, IdentityProvider
 from .policy import Level, Policy
 from .redact import forget_known
@@ -29,6 +31,16 @@ if TYPE_CHECKING:
     from .config import Config
 
 log = logging.getLogger("athena.dispatch")
+
+# Issue #180: a customer reply drafted by a run nobody asked for, on a ticket brought in while its customer was already
+# waiting, gets no card of its own (Dispatcher._held_for_bring_in). Only these kinds: an escalation, an action or any
+# other draft notifies as always.
+HELD_KINDS = ("reply", "info_request", "resolution")
+NOTICE_HELD = "notice_held"  # draft meta: its card was held for that reason; an edited revision keeps it
+BROUGHT_IN_NS = "bring_in_drafts"  # the cases whose drafts were held from the team channel, for the day's one notice
+BROUGHT_IN_SETTLE = 600  # seconds with no new held draft before that notice goes...
+BROUGHT_IN_WAIT_MAX = 3600  # ... or this long after the first one, so a steady trickle doesn't hold it back all day
+BROUGHT_IN_KEEP = 5000
 
 CUSTOMER_KINDS = ("reply", "info_request", "followup", "resolution", "ack", "holding", "community_reply", "survey")
 # Customer messages that answer what the customer is waiting on (round 10, helpdesk.py): sending one ends the wait, and
@@ -121,6 +133,13 @@ NO_CHANNEL = "this case came from a webhook and has no reply channel, so nothing
 FIRST = "first"  # an acknowledgment's meta.stage: the first reply in someone's name (first_reply.py)
 
 
+def held_card(draft: Draft | None, case: Case | None) -> bool:
+    """Dispatcher.card_held, from rows already read: a waiting draft held for a brought-in ticket (issue #180), on a case
+    whose customer still hasn't written since. For a reader that has the draft and its case at hand."""
+    return (draft is not None and draft.status == "pending" and (draft.meta or {}).get(NOTICE_HELD) == "brought_in"
+            and case is not None and draft.case_id == case.id and brought_in_quiet(case))
+
+
 def on_hold(draft: Draft) -> bool:
     """What goes to a customer by itself while nobody is on shift: the holding reply, or the acknowledgment in its place."""
     return draft.kind == "holding" or (draft.kind == "ack" and (draft.meta or {}).get("stage") == "held")
@@ -205,8 +224,9 @@ class Dispatcher:
                       revision=draft.revision, level=draft.required_level)
         return draft
 
-    async def submit(self, draft: Draft) -> Draft:
-        """Auto-execute what policy allows; route the rest to reviewers."""
+    async def submit(self, draft: Draft, *, background: bool = False) -> Draft:
+        """Auto-execute what policy allows; route the rest to reviewers. `background`: a run nobody asked for wrote it,
+        as its own ToolContext says (tools.background_run); only that decides whether its card is held (issue #180)."""
         if not self.policy.needs_human(draft.required_level):
             try:
                 actor = (self.auto_actor(draft) if self.auto_actor is not None else None) or "policy"
@@ -226,7 +246,8 @@ class Dispatcher:
                 if draft.status != "pending":  # decided, edited or replaced while the check ran: nothing to review
                     log.info("draft %s is %s after its check; reviewers are not told", draft.id, draft.status)
                     return draft
-            await self.notify_team(self._headline(draft), draft=self.describe(draft), kind="approval")
+            if not self._held_for_bring_in(draft, background):
+                await self.notify_team(self._headline(draft), draft=self.describe(draft), kind="approval")
             scheduled = False
             for hook in self.on_review:  # auto-send may schedule it for the assignee (features.auto_send)
                 try:
@@ -236,6 +257,87 @@ class Dispatcher:
             if not scheduled:  # a reply Athena is about to send itself must not also wait in the helpdesk
                 await self.save_in_helpdesk(draft)
         return self.get(draft.id) or draft
+
+    def _held_for_bring_in(self, draft: Draft, background: bool) -> bool:
+        """Issue #180: a customer reply a background run wrote for a ticket brought in while its customer was already
+        waiting gets no approval card on the team channel; a first bring-in would post one for each of dozens of
+        tickets. It waits on the Approvals page, the case page and MCP like any draft, and one notice a day counts them
+        (notify_brought_in_drafts). A draft a person asked for, any other kind of draft, and one on a case whose customer
+        wrote again since the bring-in get their card as usual. What reaches the customer doesn't change."""
+        if not background or draft.kind not in HELD_KINDS or not draft.case_id or (draft.meta or {}).get("requested_by"):
+            return False
+        with self.db.session() as s:
+            case = s.get(Case, draft.case_id)
+            row = s.get(Draft, draft.id)
+            if case is None or row is None or not brought_in_quiet(case):
+                return False
+            row.meta = {**(row.meta or {}), NOTICE_HELD: "brought_in"}  # off-hours shift cards leave it out too (offhours.py)
+        draft.meta = {**(draft.meta or {}), NOTICE_HELD: "brought_in"}
+        self.db.audit(self.org_id, "athena", "draft.notice_held", draft.case_id, draft_id=draft.id, revision=draft.revision,
+                      why="brought_in")
+        held = dict(self.db.kv_get(BROUGHT_IN_NS, "held") or {})
+        cases = [c for c in (held.get("cases") or []) if c != draft.case_id][-(BROUGHT_IN_KEEP - 1):] + [draft.case_id]
+        self.db.kv_set(BROUGHT_IN_NS, "held", {"cases": cases, "first": held.get("first") or time.time(), "last": time.time()})
+        return True
+
+    def card_held(self, draft: Draft) -> bool:
+        """Whether this waiting draft's card stays held: it was held for a brought-in ticket (_held_for_bring_in), and
+        the customer still hasn't written since the bring-in. Off-hours shift cards ask this (offhours.py)."""
+        if (draft.meta or {}).get(NOTICE_HELD) != "brought_in" or not draft.case_id:
+            return False
+        with self.db.session() as s:
+            case = s.get(Case, draft.case_id)
+            return case is not None and brought_in_quiet(case)
+
+    def _today(self) -> str:
+        """The team's day (config.timezone; UTC when it isn't set or isn't a zone)."""
+        try:
+            zone = ZoneInfo(self.config.timezone or "UTC")
+        except (ZoneInfoNotFoundError, ValueError):
+            zone = ZoneInfo("UTC")
+        return now().replace(tzinfo=ZoneInfo("UTC")).astimezone(zone).date().isoformat()
+
+    def brought_in_waiting(self, case_ids: list[str]) -> int:
+        """How many of these cases still have a customer reply waiting for approval with its card held: what the notice
+        counts. A ticket whose customer wrote again since alerts as any other, and its draft got its own card, so the
+        notice leaves it out."""
+        if not case_ids:
+            return 0
+        with self.db.session() as s:
+            drafts = s.scalars(select(Draft).where(
+                Draft.case_id.in_(case_ids), Draft.status == "pending", Draft.kind.in_(HELD_KINDS))).all()
+            held = {d.case_id for d in drafts if (d.meta or {}).get(NOTICE_HELD) == "brought_in"}
+            return sum(1 for cid in held if (case := s.get(Case, cid)) is not None and brought_in_quiet(case))
+
+    async def notify_brought_in_drafts(self) -> int | None:
+        """The day's one notice for the drafts held from the team channel (_held_for_bring_in): "N brought-in tickets
+        have drafts waiting for approval", with the Approvals page's link. Sent once the held drafts settle, at most once
+        a day (the team's day, config.timezone), and only when some still wait; drafts held after it are counted in the
+        next day's. N counts tickets, so a draft a person edited keeps its ticket in the count. Returns N, or None when
+        it wasn't time."""
+        held = self.db.kv_get(BROUGHT_IN_NS, "held") or {}
+        cases = [str(c) for c in held.get("cases") or []]
+        if not cases:
+            return None
+        at = time.time()
+        if at - float(held.get("last") or 0) < BROUGHT_IN_SETTLE and at - float(held.get("first") or 0) < BROUGHT_IN_WAIT_MAX:
+            return None
+        today = self._today()
+        if self.db.kv_get(BROUGHT_IN_NS, "sent") == today:
+            return None
+        n = self.brought_in_waiting(cases)
+        if n:
+            tickets = "1 brought-in ticket has a draft" if n == 1 else f"{n} brought-in tickets have drafts"
+            await self.notify_team(f"{tickets} waiting for approval: {self.config.web.public_url.rstrip('/')}/approvals?all=1",
+                                   kind="notice")
+            self.db.audit(self.org_id, "athena", "draft.brought_in_notice", None, tickets=n)
+            self.db.kv_set(BROUGHT_IN_NS, "sent", today)
+        # Only once the notice is recorded: a failure above leaves the list for the next tick to try again. A case held
+        # while the notice went keeps its place for the next one.
+        now_held = dict(self.db.kv_get(BROUGHT_IN_NS, "held") or {})
+        rest = [c for c in now_held.get("cases") or [] if c not in set(cases)]
+        self.db.kv_set(BROUGHT_IN_NS, "held", {**now_held, "cases": rest} if rest else {})
+        return n
 
     async def save_in_helpdesk(self, draft: Draft) -> str | None:
         """features.helpdesk_drafts (plan 025, a prototype; docs/build/HELPDESK-DRAFTS.md): a reply waiting for review
@@ -251,6 +353,8 @@ class Dispatcher:
                 return None
             if not has_reply_channel(case.thread_ref, case.meta):
                 return None
+            if brought_in_quiet(case):
+                return None  # issue #180: a ticket brought in already waiting is left as it is in FreeScout until it wakes
             if case.status == "closed":
                 return None  # closed in the helpdesk: a draft there could reopen it or sit unseen
             wait = (case.waiting_since or case.last_inbound_at or case.created_at).isoformat()
@@ -308,6 +412,8 @@ class Dispatcher:
                 return None  # a webhook's case has nowhere to send it
             if (case.meta or {}).get("inbound_endpoint"):
                 return None  # a sender-posted case is never acknowledged on its own: the customer may not even know it exists
+            if brought_in_wait(case):
+                return None  # brought in from the helpdesk while already waiting (issue #180): a person answers it
             customer = s.get(Customer, case.customer_id) if case.customer_id else None
             name = (customer.name or "").split(" ")[0] if customer and customer.name else "there"
             reference = f"#{case.external_number}" if case.external_number else case_id  # what the customer sees in mail
@@ -708,6 +814,10 @@ class Dispatcher:
                     if case.waiting_since is not None:
                         waited = round((now() - case.waiting_since).total_seconds() / 60, 1)
                     case.waiting_since, case.last_reply_by = None, ATHENA
+                    approved = select(Approval.id).where(Approval.draft_id == draft_id, Approval.decision == "approve",
+                                                         Approval.via != AUTO_SEND).limit(1)
+                    if s.scalars(approved).first() is not None:
+                        clear_resolved_unseen(case)  # issue #180: a person approved this answer, so a person has acted
                 if kind == "info_request":
                     case.status = "awaiting_customer"
                 case.last_activity_at = now()
@@ -834,13 +944,23 @@ class Dispatcher:
         with self.db.session() as s:
             return s.get(Draft, draft_id)
 
-    def pending(self, limit: int = 50, *, scope: Scope | None = None) -> list[Draft]:
-        """Drafts waiting for a reviewer; with `scope`, only those on cases that person may see (and case-less ones)."""
+    def pending(self, limit: int | None = 50, *, scope: Scope | None = None) -> list[Draft]:
+        """Drafts waiting for a reviewer, oldest first; with `scope`, only those on cases that person may see (and
+        case-less ones). `limit` None: all of them."""
         with self.db.session() as s:
-            stmt = select(Draft).where(Draft.status == "pending")
-            if scope is not None and not scope.everything:
-                stmt = stmt.where(or_(Draft.case_id.is_(None), Draft.case_id.in_(scope.filter_cases(select(Case.id)))))
-            return list(s.scalars(stmt.order_by(Draft.created_at).limit(limit)))
+            stmt = self._pending_in(select(Draft), scope).order_by(Draft.created_at)
+            return list(s.scalars(stmt.limit(limit) if limit is not None else stmt))
+
+    def pending_count(self, *, scope: Scope | None = None) -> int:
+        with self.db.session() as s:
+            return int(s.scalar(self._pending_in(select(func.count(Draft.id)), scope)) or 0)
+
+    @staticmethod
+    def _pending_in(stmt: Any, scope: Scope | None) -> Any:
+        stmt = stmt.where(Draft.status == "pending")
+        if scope is not None and not scope.everything:
+            stmt = stmt.where(or_(Draft.case_id.is_(None), Draft.case_id.in_(scope.filter_cases(select(Case.id)))))
+        return stmt
 
     def _out_of_scope(self, s: Any, d: Draft, person: Any) -> bool:
         """A draft on a case outside this person's scope (PRD R18) doesn't exist for them."""

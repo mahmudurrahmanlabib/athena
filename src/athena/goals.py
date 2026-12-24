@@ -33,6 +33,7 @@ from .db import AuditEvent, Case, Customer, DevIssue, Draft, Knowledge, Outbound
 from .db_feedback import CsatResponse
 from .db_goals import Goal
 from .events import OPEN_STATUSES
+from .helpdesk import brought_in_at, brought_in_quiet
 from .permissions import triages_unassigned
 from .scope import scope_for
 
@@ -161,6 +162,12 @@ def _cases(athena: Athena, product_id: str, person: str | None) -> Any:
     return stmt.where(Case.assignee == person) if person else stmt
 
 
+def _timed(cases: Any) -> list[Case]:
+    """Cases whose reply and resolution times start when Athena made them: not a ticket brought in already open (issue
+    #180), whose wait began before Athena saw it. The reports leave them out the same way."""
+    return [c for c in cases if brought_in_at(c) is None]
+
+
 def measure(athena: Athena, metric: str, product_id: str, start: datetime, end: datetime,
             person: str | None = None) -> tuple[float | None, int]:
     """(value, how many records it came from) for one metric over [start, end). None when there's nothing to count."""
@@ -168,8 +175,8 @@ def measure(athena: Athena, metric: str, product_id: str, start: datetime, end: 
     org = athena.config.organization_id
     with athena.db.session() as s:
         if metric == "first_response":
-            cases = s.scalars(_cases(athena, product_id, person).where(Case.kind == "customer", Case.created_at >= start,
-                                                                       Case.created_at < end)).all()
+            cases = _timed(s.scalars(_cases(athena, product_id, person).where(Case.kind == "customer", Case.created_at >= start,
+                                                                              Case.created_at < end)))
             ids = [c.id for c in cases]
             first: dict[str, datetime] = dict(s.execute(
                 select(Draft.case_id, func.min(Outbound.sent_at)).join(Outbound, Outbound.draft_id == Draft.id)
@@ -178,13 +185,13 @@ def measure(athena: Athena, metric: str, product_id: str, start: datetime, end: 
             deltas = [(first[c.id] - c.created_at).total_seconds() / 60 for c in cases if first.get(c.id)]
             return (round(median(deltas), 1) if deltas else None), len(deltas)
         if metric == "resolution":
-            cases = s.scalars(_cases(athena, product_id, person).where(Case.resolved_at >= start, Case.resolved_at < end)).all()
+            cases = _timed(s.scalars(_cases(athena, product_id, person).where(Case.resolved_at >= start, Case.resolved_at < end)))
             hours = [(c.resolved_at - c.created_at).total_seconds() / 3600 for c in cases if c.resolved_at]
             return (round(median(hours), 1) if hours else None), len(hours)
         if metric == "sla_rate":
             sla = timedelta(minutes=athena.config.policy.first_response_minutes)
-            cases = s.scalars(_cases(athena, product_id, person).where(Case.kind == "customer", Case.created_at >= start,
-                                                                       Case.created_at < end)).all()
+            cases = _timed(s.scalars(_cases(athena, product_id, person).where(Case.kind == "customer", Case.created_at >= start,
+                                                                              Case.created_at < end)))
             due = [c for c in cases if c.first_response_at or c.created_at <= now() - sla]
             hit = [c for c in due if c.first_response_at and c.first_response_at - c.created_at <= sla]
             return (round(100 * len(hit) / len(due), 1) if due else None), len(due)
@@ -437,8 +444,16 @@ def _candidates(athena: Athena, who: Principal, at: datetime, tz: str) -> list[t
     day_end = _utc(local_now(tz, at).date() + timedelta(days=1), tz)
     out: list[tuple[str, str, str, str]] = []
     with athena.db.session() as s:
-        drafts = s.scalars(select(Draft).where(Draft.status == "pending").order_by(Draft.created_at).limit(50)).all()
-        for d in drafts:
+        # The oldest 50 pending drafts, as ever; a brought-in ticket's held draft (issue #180) gets no card anywhere (the
+        # day's one notice counts it), so it doesn't take one of the 50 either. Read in pages, so a big bring-in stays cheap.
+        examined = 0
+        for d in s.scalars(select(Draft).where(Draft.status == "pending").order_by(Draft.created_at)
+                           .execution_options(yield_per=50)):
+            if athena.dispatcher.card_held(d):
+                continue
+            examined += 1
+            if examined > 50:
+                break
             case = s.get(Case, d.case_id) if d.case_id else None
             if d.case_id and not scope.allows_case(case):
                 continue
@@ -447,11 +462,17 @@ def _candidates(athena: Athena, who: Principal, at: datetime, tz: str) -> list[t
             out.append((f"approval:{d.id}", "approval", d.id, ""))
             if len([o for o in out if o[1] == "approval"]) >= 5:
                 break
+        due = 0
         for c in s.scalars(scope.filter_cases(select(Case).where(
                 Case.org_id == org, Case.kind == "customer", Case.status.in_(OPEN_STATUSES), Case.first_response_at.is_(None),
                 Case.created_at <= at - timedelta(minutes=policy.first_response_minutes / 2), _mine(who)))
-                .order_by(Case.created_at).limit(5)):
+                .order_by(Case.created_at)):
+            if brought_in_quiet(c):
+                continue  # issue #180: the customer waits from before the bring-in, and a person answers that wait
             out.append((f"sla:{c.id}", "sla", c.id, ""))
+            due += 1
+            if due >= 5:
+                break
         for job, _case in s.execute(scope.filter_cases(select(ScheduledJob, Case).join(Case, Case.id == ScheduledJob.case_id).where(
                 ScheduledJob.status == "pending", ScheduledJob.kind.in_(("followup_1", "followup_2")), ScheduledJob.due_at < day_end,
                 _mine(who))).order_by(ScheduledJob.due_at).limit(5)):

@@ -20,6 +20,7 @@ from sqlalchemy import func, select
 from .db import AgentRun, Case, ScheduledJob, SchemaMigration, now
 from .events import OPEN_STATUSES
 from .health import down, time_words
+from .helpdesk import brought_in_quiet
 from .overview import ago, ago_iso, duty
 
 if TYPE_CHECKING:
@@ -80,7 +81,7 @@ def report(athena: Athena, collected: dict[str, Any]) -> dict[str, Any]:
         last_run = s.scalars(select(AgentRun).order_by(AgentRun.started_at.desc()).limit(1)).first()
         runs_today = s.scalar(select(func.count()).select_from(AgentRun).where(
             AgentRun.started_at >= at.replace(hour=0, minute=0, second=0, microsecond=0))) or 0
-        open_customer = list(s.execute(select(Case.created_at, Case.first_response_at).where(
+        open_customer = list(s.execute(select(Case.created_at, Case.first_response_at, Case.meta, Case.waiting_since).where(
             Case.org_id == cfg.organization_id, Case.kind == "customer", Case.status.in_(OPEN_STATUSES))))
         followups = s.scalar(select(func.count()).select_from(ScheduledJob).where(
             ScheduledJob.status == "pending", ScheduledJob.due_at <= at.replace(hour=23, minute=59, second=59))) or 0
@@ -109,7 +110,8 @@ def report(athena: Athena, collected: dict[str, Any]) -> dict[str, Any]:
         _check(g, "bad", f"the supervisor's last check was {ago_iso(d['last_tick'], at)}: is `athena serve` running?")
     sla_minutes = cfg.policy.first_response_minutes
     waiting = [c for c in open_customer if c.first_response_at is None]
-    breached = [c for c in waiting if (at - c.created_at).total_seconds() > sla_minutes * 60]
+    # A ticket brought in already waiting (issue #180) counts as waiting, but not as late until the customer writes again
+    breached = [c for c in waiting if (at - c.created_at).total_seconds() > sla_minutes * 60 and not brought_in_quiet(c)]
     _row(g, "Reply clocks", f"Open cases waiting for a first reply (SLA {sla_minutes:.0f} min)",
          f"{len(waiting)} waiting · {len(breached)} late", "warn" if breached else "")
     _row(g, "Follow-ups due today", "Promises Athena keeps on a schedule", str(followups))
@@ -199,11 +201,34 @@ def report(athena: Athena, collected: dict[str, Any]) -> dict[str, Any]:
     if (synced := helpdesk_last_run(athena)) is not None:
         if synced.get("ok"):
             words = (f"Checked {synced.get('checked', 0)} open conversations · {synced.get('changed', 0)} corrected"
-                     + (f" · {synced['errors']} couldn't be read" if synced.get("errors") else ""))
+                     + (f" · {synced['closed']} closed" if synced.get("closed") else "")
+                     + (f" · {synced['brought_in']} open tickets brought in" if synced.get("brought_in") else "")
+                     + (f" · {synced['left']} left for the next pass" if synced.get("left") else "")
+                     + (f" · {synced['errors']} couldn't be read" if synced.get("errors") else "")
+                     + (" · FreeScout asked Athena to slow down: open tickets are brought in later" if synced.get("slowed") else ""))
             _row(g, "Daily helpdesk check", "Athena's record against FreeScout", "OK", "ok", poll=words,
                  test=ago_iso(synced.get("at"), at))
         else:
             _check(g, "warn", f"The daily helpdesk check failed: {synced.get('error')}")
+
+    # Issue #180: per mailbox brought in, its open tickets at the last pass and how many have a case. Stored by that
+    # pass: this page never asks the helpdesk.
+    from .helpdesk_sync import NOT_BROUGHT_IN, not_brought_in, open_counts
+
+    if cfg.feature("helpdesk_open_tickets"):
+        for name in not_brought_in(athena):
+            _row(g, f"Open tickets · {name}", "freescout-mcp", "Not brought in", "muted", poll=NOT_BROUGHT_IN)
+
+    # With the flag off, nothing brings tickets in, so counts a pass stored before would only go stale here.
+    for box in open_counts(athena) if cfg.feature("helpdesk_open_tickets") else []:
+        listed, with_case = int(box.get("open") or 0), int(box.get("with_case") or 0)
+        whole = "" if box.get("complete", True) else " (the newest ones; more are open)"
+        missing = listed - with_case
+        _row(g, f"Open tickets · {box.get('name') or 'Mailbox ' + str(box['mailbox'])}", f"{box['connector']} · mailbox {box['mailbox']}",
+             "OK" if missing <= 0 else f"{missing} without a case", "ok" if missing <= 0 else "muted",
+             poll=f"{listed} open in FreeScout{whole} · {with_case} with a case"
+             + (f" · {others} more assigned to people this connection leaves out" if (others := int(box.get("others") or 0)) else ""),
+             test=ago_iso(box.get("at"), at))
 
     # MCP servers
     g = groups["mcp"]

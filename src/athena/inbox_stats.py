@@ -38,6 +38,7 @@ from sqlalchemy import case as sa_case
 
 from .db import Case, Customer, Product, ScheduledJob, now
 from .events import OPEN_STATUSES
+from .helpdesk import BROUGHT_IN, brought_in_quiet, plain_severity
 from .overview import zone_for
 from .policy import Policy
 from .scope import scope_for
@@ -269,22 +270,25 @@ def inbox_stats(athena: Athena, principal: Principal, *, product_id: str | None 
     with athena.db.session() as s:
         # Counts are grouped in SQL; only the times the medians need are read row by row, and all of them.
         day = day_of(Case.created_at).label("day")
+        # A ticket brought in (#180) is no new ticket: it was open before Athena saw it, as on the overview
         for i, kind, source, connector, many in s.execute(scoped(
                 select(day, Case.kind, Case.source, Case.connector, func.count()))
-                .where(Case.created_at >= since, Case.created_at <= at).group_by(day, Case.kind, Case.source, Case.connector)):
+                .where(Case.created_at >= since, Case.created_at <= at, Case.meta[(BROUGHT_IN, "at")].as_string().is_(None))
+                .group_by(day, Case.kind, Case.source, Case.connector)):
             counts[classify(kind, source, connector, types)][i] += many
         for created, responded in s.execute(scoped(select(Case.created_at, Case.first_response_at)).where(
-                Case.created_at >= since, Case.kind == "customer", Case.first_response_at.is_not(None))):
+                Case.created_at >= since, Case.kind == "customer", Case.first_response_at.is_not(None),
+                Case.meta[(BROUGHT_IN, "at")].as_string().is_(None))):  # a ticket brought in (#180) was answered before it came
             i = slot(created)
             if i is not None and responded >= created:
                 first[i].append((responded - created).total_seconds() / 60)
-        for created, done in s.execute(scoped(select(Case.created_at, Case.resolved_at))
-                                       .where(Case.resolved_at.is_not(None), Case.resolved_at >= since)):
+        for created, done, brought in s.execute(scoped(select(Case.created_at, Case.resolved_at, Case.meta[(BROUGHT_IN, "at")].as_string()))
+                                                .where(Case.resolved_at.is_not(None), Case.resolved_at >= since)):
             i = slot(done)
             if i is None:
                 continue
             resolved[i] += 1
-            if created is not None and done >= created:
+            if created is not None and done >= created and brought is None:  # a ticket brought in (#180) waited before it came
                 resolution[i].append((done - created).total_seconds() / 60)
         jobs = list(s.scalars(select(ScheduledJob.due_at).where(
             ScheduledJob.status == "pending", ScheduledJob.kind.in_(("followup_1", "followup_2")),
@@ -407,7 +411,7 @@ def sla_words(athena: Athena, rows: list[dict[str, Any]], cases: list[Case], pro
             continue
         if not rated(c):
             r["severity_words"], r["severity_tone"] = "Unrated", "muted"
-        timer = clock(athena, c, at, products.get(c.product_id or ""))
+        timer = None if brought_in_quiet(c) else clock(athena, c, at, products.get(c.product_id or ""))  # issue #180: no target
         if timer is not None:
             r["wait"] = f"{timer.words().capitalize()} · {timer.left_words()}"
             r["wait_tone"] = {"bad": "bad", "warn": "warn"}.get(timer.tone, "")
@@ -417,10 +421,14 @@ def _row(c: Case, customer: Customer | None, product: Product | None, types: dic
          sla: timedelta) -> dict[str, Any]:
     k = kind_of(c, types)
     sev_words, sev_tone = SEVERITY_WORDS.get(c.severity, (c.severity, "muted"))
+    if plain := plain_severity(c):  # issue #180: a quiet brought-in ticket is nobody's urgent one
+        sev_words, sev_tone = plain, "muted"
     open_ = c.status not in ("resolved", "closed")
     their_turn = open_ and c.status != "awaiting_customer" and c.last_inbound_at is not None and (
         c.last_outbound_at is None or c.last_inbound_at > c.last_outbound_at)
-    if open_ and c.kind == "customer" and c.first_response_at is None and at - c.created_at > sla:
+    if open_ and brought_in_quiet(c):  # issue #180: brought in already waiting: its real wait, and nothing overdue or late
+        wait, wait_tone = f"Waiting {ago_words(c.waiting_since or c.last_inbound_at or c.created_at, at)}", ""
+    elif open_ and c.kind == "customer" and c.first_response_at is None and at - c.created_at > sla:
         wait, wait_tone = f"First reply overdue · {ago_words(c.created_at, at)}", "bad"
     elif their_turn:
         waited = at - c.last_inbound_at  # type: ignore[operator]
@@ -435,5 +443,6 @@ def _row(c: Case, customer: Customer | None, product: Product | None, types: dic
             "status": c.status, "status_words": STATUS_WORDS.get(c.status, c.status.replace("_", " ").capitalize()),
             "status_tone": "warn" if c.status == "escalated" else "ok" if c.status == "resolved" else "info" if c.status == "new" else "muted",
             "severity": c.severity, "severity_words": sev_words, "severity_tone": sev_tone, "severity_code": c.severity.upper().replace("SEV", "Sev "),
+            "severity_plain": plain is not None,
             "wait": wait, "wait_tone": wait_tone, "assignee": c.assignee,
             "draft_waiting": bool((c.meta or {}).get("awaiting_approval")), "last_activity_at": c.last_activity_at}

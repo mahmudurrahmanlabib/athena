@@ -18,7 +18,7 @@ from typing import Any
 from sqlalchemy import select
 
 from .db import Case, Customer, Draft, Message
-from .helpdesk import is_team_reply
+from .helpdesk import is_team_reply, resolved_unseen
 
 # The mail headers a connector passes on (payload "headers") so intake can tell an automated message from a person's.
 AUTOMATION_HEADERS = ("Auto-Submitted", "Precedence", "List-Unsubscribe", "List-Id", "X-Autoreply", "X-Autorespond")
@@ -68,6 +68,8 @@ def skip_reason(s: Any, case: Case) -> str | None:
     from .no_reply import closed_quietly  # no_reply imports events, which imports this module
 
     meta = case.meta or {}
+    if resolved_unseen(case):  # issue #180: a background run resolved it before any person looked at it
+        return "it was brought in and no person has acted on it since"
     if closed_quietly(case):  # closed without a reply, and the customer hasn't written since
         return f"it was closed as needing no reply ({(meta.get('no_reply') or {}).get('category') or 'no reply needed'})"
     if str(case.category or "").strip().lower() in CATEGORIES:

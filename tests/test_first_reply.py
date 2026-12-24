@@ -133,3 +133,40 @@ async def test_a_failed_send_is_not_tried_again_and_leaves_no_card(tmp_path):
     assert (await tick(athena, now() + LATER))["sent"] == 0
     with athena.db.session() as s:
         assert [d.status for d in s.scalars(select(Draft))] == ["failed"]
+
+
+async def test_a_ticket_brought_in_from_before_is_neither_taken_nor_greeted(tmp_path):
+    from athena.helpdesk import BROUGHT_IN
+
+    athena = await desk(tmp_path)
+    cid = await write(athena)
+    with athena.db.session() as s:  # issue #180: open in the helpdesk before Athena saw it, the customer already waiting
+        row = s.get(Case, cid)
+        row.meta = {**(row.meta or {}), BROUGHT_IN: {"at": now().isoformat()}}
+    assert await tick(athena, now() + LATER) == {"taken": 0, "sent": 0}
+    assert case(athena, cid).assignee is None and sent(athena) == []
+    [held] = audits(athena, "first_reply.brought_in")
+    assert held.case_id == cid
+
+
+async def test_a_brought_in_ticket_is_never_taken_or_greeted_even_after_the_customer_answers_the_team(tmp_path):
+    from athena.db import Message
+    from athena.helpdesk import BROUGHT_IN
+
+    athena = await desk(tmp_path)
+    old, plain = await write(athena, 1), await write(athena, 2)
+    before = now() - timedelta(minutes=5)
+    for cid in (old, plain):  # the team spoke last: nobody waits
+        with athena.db.session() as s:
+            row = s.get(Case, cid)
+            row.waiting_since, row.last_outbound_at, row.needs_attention = None, before, False
+            if cid == old:  # issue #180: open in the helpdesk before Athena saw it, and brought in
+                row.meta = {**(row.meta or {}), BROUGHT_IN: {"at": before.isoformat()}}
+            s.add(Message(case_id=cid, direction="outbound", author="Lee", body="Try this.", created_at=before))
+    await athena.ingest(message_event(body="That didn't work", key="m1b", thread="t1", product="Klasio"))  # the customer answers
+    await athena.ingest(message_event(body="That didn't work", key="m2b", thread="t2", product="Klasio"))
+    assert case(athena, old).waiting_since is not None
+    got = await tick(athena, now() + LATER)
+    assert case(athena, old).assignee is None and not [d for d in sent(athena) if d.case_id == old]
+    assert [a.case_id for a in audits(athena, "first_reply.brought_in")] == [old]
+    assert case(athena, plain).assignee == ME and got["taken"] == 1  # one never brought in is taken, as before

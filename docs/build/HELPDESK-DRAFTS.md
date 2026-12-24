@@ -108,6 +108,7 @@ draft.
 | The conversation is closed | Nothing is pushed: a closed case in Athena is closed in FreeScout (round 10). Unverified: whether FreeScout would reopen a closed conversation for a draft created through the API |
 | Two Athena drafts race | The wait is claimed in `case.meta["helpdesk_draft"]` before the call, so in one process only one is pushed. Two processes (`athena serve` and `athena acp`) could both read before either writes. The full build should claim with a unique row (for example a key-value insert that fails on a duplicate) |
 | The draft goes out on its own (auto-send scheduled it) | Not pushed: a reply Athena is about to send must not also wait in the ticket |
+| The ticket was brought in already waiting and its customer hasn't written since (issue #180) | Nothing is pushed: nothing changes in FreeScout for such a ticket until a person answers it or the customer writes again |
 
 Found while designing, and needed before the flag goes on:
 

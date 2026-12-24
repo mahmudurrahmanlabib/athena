@@ -28,6 +28,7 @@ from sqlalchemy import select
 from .. import model_health
 from .. import notifications as notes
 from ..db import Incident, now
+from ..helpdesk import wants_attention
 from ..identity import Principal
 from ..inbox_stats import BY_SLUG, KINDS, LABEL, PLURAL, SLUG, ago_words, duration_words, inbox_stats, open_cases
 from ..scope import scope_for
@@ -109,7 +110,8 @@ def install(app: FastAPI, athena: Athena, *, templates: Jinja2Templates, page: C
                                                title="Follow-ups due in the next 24 hours", uid="ch-fu", noun=("follow-up", "follow-ups"))
         return page(request, "inbox.html", r, st=st, figures=figures, rows=rows, counts=counts, kind=kind,
                     kinds=[{"key": k, "slug": SLUG[k], "label": PLURAL[k], "one": LABEL[k]} for k in KINDS],
-                    project=project, incidents=incidents, attention={c.id for c in cases},
+                    project=project, incidents=incidents,
+                    attention={c.id for c in cases if wants_attention(c)},  # issue #180: not a quiet brought-in ticket
                     model_callout=model_health.callout(athena), can_see_cases=scope_for(r).cases)
 
     app.add_api_route("/inbox", inbox, methods=["GET"], response_class=HTMLResponse)

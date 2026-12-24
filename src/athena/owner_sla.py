@@ -54,6 +54,7 @@ from . import routines
 from .db import Case, Customer, Draft, Outbound, Product, now
 from .db_inbound import has_reply_channel
 from .events import CUSTOMER_FACING_KINDS, OPEN_STATUSES
+from .helpdesk import brought_in_quiet, brought_in_wait, plain_severity
 from .profile import Profile, get_profile
 from .timefmt import aware as _aware
 from .timefmt import naive_utc as _naive
@@ -398,6 +399,11 @@ async def tick(athena: Athena, at: datetime | None = None) -> dict[str, int] | N
     for case in cases:
         if "sla_nudges" in off.get(case.product_id or "", ()):
             continue
+        if brought_in_quiet(case):
+            # Brought in from the helpdesk while already waiting (issue #180): on the queue for whoever takes it, but
+            # no nudge or digest line for each one, a first bring-in would send dozens at once; until the customer
+            # writes again. The late reply to the customer stays held for that wait either way (_plan_case).
+            continue
         c = clock(athena, case, at, products.get(case.product_id or ""))
         if c is not None:
             clocks[case.id] = c
@@ -454,6 +460,7 @@ def _plan_case(athena: Athena, plan: Plan, case: Case, c: Clock, everyone: list[
     # A teammate writing the reply in the helpdesk, or an Athena draft waiting for approval: the answer is on its way,
     # so no "sorry for the wait" goes ahead of it.
     handled = bool((case.meta or {}).get("helpdesk_draft_by")) or pending is not None
+    handled = handled or brought_in_wait(case)  # brought in while already waiting (issue #180): a person answers it
     if step >= 100 and channel(athena, case) == "ticket" and athena.config.policy.auto_acknowledge and not handled:
         if not _done(athena, case.id, wait, "ack"):
             _mark(athena, case.id, wait, "ack")
@@ -842,6 +849,8 @@ async def pass_on(athena: Athena, case_id: str, user_id: str, at: datetime | Non
         product = s.get(Product, case.product_id) if case.product_id else None
     c = clock(athena, case, at, product)
     words = f": {_who(customer)} is {c.words()} ({c.left_words()})" if c else ""
+    if c and brought_in_quiet(case):  # issue #180: its real wait, and no target it is past, as on "Waiting on us"
+        words = f": {_who(customer)} is waiting {minutes_words(c.elapsed)} (brought in already waiting)"
     plan = Plan()
     plan.add(chosen.id, Item(case.id, "nudge", f"{ref} “{_title(case)}”{words}. Passed on to you.",
                              link["url"] if link else None, link["label"] if link else None))
@@ -884,17 +893,23 @@ def queue(athena: Athena, principal: Principal, at: datetime | None = None, *, l
         if holder and holder not in names:
             person = athena.identity.get(holder)
             names[holder] = (person.name or person.id) if person is not None else holder
+        # Brought in already waiting (issue #180): on the queue with its real wait, but no target, so nothing late or overdue
+        # until the customer writes again; it sorts after the tickets that have a clock
+        quiet = brought_in_quiet(case)
         rows.append({"id": case.id, "title": case.title or "Untitled", "number": case.external_number,
                      "link": athena.connectors.case_link(case), "product": product.name if product else case.product,
                      "product_id": case.product_id, "customer": _who(customers.get(case.customer_id or "")),
                      "severity": case.severity if rated(case) else None,
-                     "severity_words": SEVERITY_WORDS.get(case.severity, case.severity) if rated(case) else "unrated",
-                     "percent": round(c.percent), "tone": c.tone, "left_min": round(c.left), "words": c.words(),
-                     "left_words": c.left_words(), "overdue": c.is_overdue, "holder": holder,
+                     "severity_words": (plain_severity(case) or SEVERITY_WORDS.get(case.severity, case.severity)) if rated(case) else "unrated",
+                     "percent": 0 if quiet else round(c.percent), "tone": "info" if quiet else c.tone,
+                     "left_min": None if quiet else round(c.left), "quiet": quiet,
+                     "words": f"waiting {minutes_words(c.elapsed)}" if quiet else c.words(),
+                     "left_words": "brought in already waiting" if quiet else c.left_words(),
+                     "overdue": False if quiet else c.is_overdue, "holder": holder,
                      "holder_name": "you" if holder == principal.id else names.get(holder or ""),
                      "claimed": bool(found), "mine": holder == principal.id, "draft_ready": case.id in drafted,
                      "drafting_by": (case.meta or {}).get("helpdesk_draft_by"), "waiting_since": c.waiting_since})
-    rows.sort(key=lambda r: r["left_min"])
+    rows.sort(key=lambda r: (r["quiet"], r["left_min"] or 0))
     return rows[:limit]
 
 
@@ -908,9 +923,9 @@ def shift_block(athena: Athena, principal: Principal, at: datetime | None = None
         held = [h for h in box["held"] if _still_relevant(athena, h, principal.id)]
         if take_held:
             athena.db.kv_set(OUT_NS, principal.id, {**box, "held": []})
-    return {"waiting": len(rows), "due_soon": sum(1 for r in rows if 0 < r["left_min"] <= 60),
-            "past": sum(1 for r in rows if r["left_min"] <= 0), "unowned": sum(1 for r in rows if not r["holder"]),
-            "mine": sum(1 for r in rows if r["mine"]), "held": held}
+    timed = [r["left_min"] for r in rows if r["left_min"] is not None]  # issue #180: a quiet brought-in ticket has no target
+    return {"waiting": len(rows), "due_soon": sum(1 for m in timed if 0 < m <= 60), "past": sum(1 for m in timed if m <= 0),
+            "unowned": sum(1 for r in rows if not r["holder"]), "mine": sum(1 for r in rows if r["mine"]), "held": held}
 
 
 def shift_words(block: dict[str, Any]) -> str:

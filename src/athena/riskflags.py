@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, or_, select
@@ -21,6 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from .db import AuditEvent, Case, Customer, Message, now
 from .db_flags import CaseFlag
 from .events import OPEN_STATUSES
+from .helpdesk import BROUGHT_IN, brought_in_quiet, stored_before
 from .owner_sla import send_private
 from .ownership import owner_now
 from .policy import Level
@@ -46,6 +48,7 @@ NEXT_STEPS = {
              "answering.",
 }
 SEVERITY_RANK = {"sev1": 0, "sev2": 1, "sev3": 2, "sev4": 3}
+QUIET_CHUNK = 500  # case ids per query when the rules ask which are quiet brought-in tickets (bind limits)
 # The long-wait rule's reason starts with this. Its flags clear themselves and are announced once per tick, not each.
 LONG_WAIT = "The customer has waited"
 
@@ -66,9 +69,10 @@ class RiskFlags:
     # ----- raising and clearing --------------------------------------------------------
 
     async def raise_flag(self, case_id: str, type: str, *, reason: str, evidence: list[str], source: str, actor: str,
-                         route: bool = True) -> tuple[CaseFlag, bool]:
+                         route: bool = True) -> tuple[CaseFlag | None, bool]:
         """Flag a case. Returns (flag, created). A flag that's already up keeps its first reason, gains the new evidence,
-        and isn't routed again. A cleared one comes back up."""
+        and isn't routed again. A cleared one comes back up. (None, False) when nothing goes up: the ticket was brought in
+        already waiting and its customer hasn't written since (issue #180); only a person may flag it then."""
         if type not in FLAG_TYPES:
             raise ValueError(f"unknown flag '{type}'. Known: {', '.join(FLAG_TYPES)}")
         evidence = [str(e)[:500] for e in evidence if str(e).strip()][:10]
@@ -77,6 +81,27 @@ class RiskFlags:
         with self.db.session() as s:
             case = s.get(Case, case_id)
             if case is None or case.org_id != self.org_id:
+                raise ValueError(f"unknown case {case_id}")
+            # Issue #180: a wait from before Athena saw the ticket is no signal to raise a flag on, from a rule or the
+            # model, until the customer writes again: a flag would alert the team, bring the case back to attention and
+            # could raise its severity. A person's own flag still goes up.
+            held = source != "person" and brought_in_quiet(case)
+            up = s.scalars(select(CaseFlag).where(CaseFlag.case_id == case_id, CaseFlag.type == type,
+                                                  CaseFlag.cleared_at.is_(None))).first() if held else None
+            if up is not None:
+                # A person's flag is already up: the new evidence joins it, with no notice and no severity change
+                up.evidence = (list(up.evidence or []) + [e for e in evidence if e not in (up.evidence or [])])[:20]
+                up_id = up.id
+        if held and up is not None:
+            self.db.audit(self.org_id, actor, "flag.evidence", case_id, flag=type, source=source, reason=reason[:300])
+            with self.db.session() as s:
+                return s.get(CaseFlag, up_id), False
+        if held:
+            self.db.audit(self.org_id, actor, "flag.held", case_id, flag=type, source=source, reason=reason[:300])
+            return None, False
+        with self.db.session() as s:
+            case = s.get(Case, case_id)
+            if case is None:  # deleted since the read above
                 raise ValueError(f"unknown case {case_id}")
             flag = s.scalars(select(CaseFlag).where(CaseFlag.case_id == case_id, CaseFlag.type == type)).first()
             created = flag is None or flag.cleared_at is not None
@@ -219,14 +244,17 @@ class RiskFlags:
                 .order_by(Message.created_at, Message.id).limit(500)).all()
         raised = 0
         for m, case in rows:
-            for signal, snippets in detect(m.body).items():
+            # A message the bring-in had read in (issue #180) is old news: no refund, legal or VIP flag for it. Decided by
+            # the helpdesk's times, as the quiet is (helpdesk.note_wrote_after), never by when Athena brought it in.
+            old = stored_before(case, m.created_at, m.external_id)
+            for signal, snippets in ({} if old else detect(m.body)).items():
                 type = SIGNAL_FLAGS[signal]
                 reason = {"refund": "The customer mentions a refund, chargeback or cancellation.",
                           "at_risk": "The customer mentions switching away or taking it public.",
                           "legal": "The customer mentions legal action."}[type]
                 _, created = await self.raise_flag(case.id, type, reason=reason, evidence=snippets, source="rule", actor="riskflags")
                 raised += created
-            if self.config.risk_flags.vip_emails or self.config.risk_flags.vip_domains or case.customer_id:
+            if not old and (self.config.risk_flags.vip_emails or self.config.risk_flags.vip_domains or case.customer_id):
                 raised += await self._vip(case)
         if rows:
             last_msg = rows[-1][0]
@@ -258,13 +286,13 @@ class RiskFlags:
                 CaseFlag.org_id == self.org_id, CaseFlag.type == "at_risk", CaseFlag.cleared_at.is_(None))))
         raised = 0
         for c in waiting:
-            if c.id in flagged:
-                continue
+            if c.id in flagged or brought_in_quiet(c):
+                continue  # issue #180: a customer who waits from before the bring-in is a person's to answer, not at risk
             hours = (at - c.waiting_since).total_seconds() / 3600
             _, created = await self.raise_flag(c.id, "at_risk", reason=f"{LONG_WAIT} {hours:.0f}h for our reply.",
                                                evidence=[f"waiting since {c.waiting_since:%Y-%m-%d %H:%M} UTC, no reply since"],
                                                source="rule", actor="riskflags")
-            raised += created
+            raised += int(bool(created))
         return raised
 
     def _clear_finished_waits(self) -> int:
@@ -308,6 +336,19 @@ class RiskFlags:
         return out
 
     @staticmethod
+    def _quiet(s: Any, case_ids: Any) -> set[str]:
+        """Of these cases, the tickets brought in already waiting whose customer hasn't written since (issue #180). A rule
+        that reads the same history every round skips them, as `_long_waits` does: raise_flag would hold the flag back and
+        audit that again every round."""
+        ids, quiet = sorted({i for i in case_ids if i}), set()
+        for n in range(0, len(ids), QUIET_CHUNK):  # in pieces, and only the cases with a bring-in mark, only what the rule reads
+            for cid, meta, waiting in s.execute(select(Case.id, Case.meta, Case.waiting_since).where(
+                    Case.id.in_(ids[n:n + QUIET_CHUNK]), Case.meta[(BROUGHT_IN, "at")].as_string().is_not(None))):
+                if brought_in_quiet(SimpleNamespace(meta=meta, waiting_since=waiting)):
+                    quiet.add(cid)
+        return quiet
+
+    @staticmethod
     def _fresh(flagged: dict[str, datetime | None], case_id: str, evidence_at: datetime | None) -> bool:
         """A rule raises the flag if there is none, or if a person cleared it and the rule saw something new since:
         a cleared flag isn't raised again by the same old reopens or score."""
@@ -326,9 +367,10 @@ class RiskFlags:
                 AuditEvent.org_id == self.org_id, AuditEvent.action == "case.reopened", AuditEvent.case_id.is_not(None))
                 .group_by(AuditEvent.case_id).having(func.count() >= n)).all()
             flagged = self._at_risk(s)
+            quiet = self._quiet(s, (c for c, _, last in counts if self._fresh(flagged, c, last)))
         raised = 0
         for case_id, count, last in counts:
-            if not self._fresh(flagged, case_id, last):
+            if case_id in quiet or not self._fresh(flagged, case_id, last):
                 continue
             _, created = await self.raise_flag(case_id, "at_risk", reason=f"The case has been reopened {count} times.",
                                                evidence=[f"{count} reopens"], source="rule", actor="riskflags")
@@ -345,9 +387,10 @@ class RiskFlags:
                 Case.org_id == self.org_id, CsatResponse.score.is_not(None), CsatResponse.score <= low,
                 CsatResponse.answered_at >= at - timedelta(days=30))).all()
             flagged = self._at_risk(s)
+            quiet = self._quiet(s, (c for c, _, answered in rows if self._fresh(flagged, c, answered)))
         raised = 0
         for case_id, score, answered in rows:
-            if not self._fresh(flagged, case_id, answered):
+            if case_id in quiet or not self._fresh(flagged, case_id, answered):
                 continue
             _, created = await self.raise_flag(case_id, "at_risk", reason=f"The customer rated their case {score}/5.",
                                                evidence=[f"satisfaction {score}/5"], source="rule", actor="riskflags")
@@ -361,6 +404,9 @@ class RiskFlags:
             source = "crm" if i["type"] == "vip" else "model"
             flag, created = await self.raise_flag(i["case_id"], i["type"], reason=i["reason"], evidence=i["evidence"],
                                                   source=source, actor=ctx.actor)
+            if flag is None:
+                return ("No flag was raised: this ticket was brought in already waiting from before Athena saw it, and its "
+                        "customer hasn't written since. Say what you saw in the note on your draft for the reviewer.")
             if not created:
                 return f"The {LABELS[flag.type]} flag was already up; your evidence was added."
             return (f"Flagged {LABELS[flag.type]}. {flag.routed_to or 'The team'} has been told. Flags don't change what the "

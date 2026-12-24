@@ -487,6 +487,11 @@ class Athena:
         except Exception:
             log.exception("helpdesk sync failed")
         stats["started"] = await self._dispatch_work()
+        try:  # issue #180: one notice a day for drafts on brought-in tickets that got no card of their own
+            if (held := await self.dispatcher.notify_brought_in_drafts()) is not None:
+                stats["brought_in_drafts"] = held
+        except Exception:
+            log.exception("brought-in drafts notice failed")
         try:  # Settings → Data & retention: keep periods, applied once a day
             # The day's run goes off the event loop: the first one over a large backlog can take a while.
             if (retention := Retention(self)).due() and (kept := await asyncio.to_thread(retention.tick)) is not None:
@@ -559,7 +564,7 @@ class Athena:
         work: list[tuple[str, Callable[[], Any]]] = [
             (f"incident:{inc.id}", lambda i=inc.id: self.work_incident(i))
             for inc in (incidents if self.config.proactive.investigate_incidents else [])]
-        work += [(f"case:{c.id}", lambda i=c.id: self.work_case(i)) for c in cases]
+        work += [(f"case:{c.id}", lambda i=c.id: self.work_case(i, background=True)) for c in cases]
         started = 0
         for key, run in work:
             if started >= room:
@@ -795,8 +800,12 @@ class Athena:
 
     # ----- working a case or incident ---------------------------------------------
 
-    async def work_case(self, case_id: str, *, listener: Listener | None = None, ctx: ToolContext | None = None) -> RunResult | None:
-        """Athena's own work on a case; with `ctx`, a person's (/work), whose tools see only what they may."""
+    async def work_case(self, case_id: str, *, listener: Listener | None = None, ctx: ToolContext | None = None,
+                        background: bool = False) -> RunResult | None:
+        """Athena's own work on a case; with `ctx`, a person's (/work), whose tools see only what they may.
+        `background`: nobody asked for this run (the attention loop). Its run's own ToolContext says so
+        (extra["background"]), so a tool call from a CLI model, which runs on a socket another run may have opened, still
+        tells the dispatcher which run drafted (issue #180)."""
         if not await self._model_ready(listener):
             return None  # the case stays flagged: it is worked once the model is back
         with self.db.session() as s:
@@ -818,14 +827,14 @@ class Athena:
             if self.triage.follow(case_id, route):
                 return None  # marked spam or no reply needed: no Brain run, a person closes it
             if route.kind == "kb" and route.knowledge_id:
-                adapted = await self.kb_answers.draft(case_id, route.knowledge_id)
+                adapted = await self.kb_answers.draft(case_id, route.knowledge_id, background=background)
                 if adapted is not None:
                     with self.db.session() as s:
                         s.add(Message(case_id=case_id, direction="internal", author="athena", body=adapted.text))
                     return adapted  # the answer waits for a person like any draft
                 reason += f" A verified knowledge entry ({route.knowledge_id}) may answer this: check it, and draft from it if it does."
         task = self._case_task(case_id, reason, snapshot=snapshot)
-        run_ctx = ctx or ToolContext(origin="proactive", case_id=case_id)
+        run_ctx = ctx or ToolContext(origin="proactive", case_id=case_id, extra={"background": True} if background else {})
         routed = self._route(run_ctx, "draft", case_id, deep_triage=route is not None and route.model == "deep")
         result = await self._guarded_run(f"case:{case_id}", task, run_ctx, listener=listener, case_id=case_id, model_id=routed)
         self.triage.after_run(case_id, started)

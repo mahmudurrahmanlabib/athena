@@ -653,12 +653,14 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         teams = athena.access.teams() if athena.access is not None else []
         live = athena.connectors.get(name) if mode == "mcp" else None
         from ..freescout_people import team_view  # round 5: People's own FreeScout access (the team's freescout-mcp)
+        from ..helpdesk_sync import NOT_BROUGHT_IN  # issue #180: what the bring-in does with this connection
 
         return kind_page(request, p, "connections_freescout.html", "freescout", mode=mode, conn=current, cname=name,
                          read_only=read_only, mailboxes=mailboxes, fs_users=found.get("users") or [], teams=teams,
                          products=products(), revealed=revealed, people_access=team_view(athena),
                          people_done=request.query_params.get("done", ""),
                          delivery_mode=live.delivery_mode() if live is not None and hasattr(live, "delivery_mode") else "",
+                         not_brought_in=NOT_BROUGHT_IN if mode == "mcp" and athena.config.feature("helpdesk_open_tickets") else "",
                          boxes=mailbox_rows(name, (current or {}).get("settings") or {}, mailboxes) if mode == "api" else None)
 
     def mailbox_rows(name: str, settings: dict[str, Any], mailboxes: dict[str, Any]) -> dict[str, Any]:

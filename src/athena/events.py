@@ -16,7 +16,20 @@ from sqlalchemy.exc import IntegrityError
 from . import closing, jev_supervisor
 from .db import Case, Customer, Database, DevIssue, Draft, Event, Incident, IncidentResource, Message, Product, ScheduledJob, new_id, now
 from .followups import note_inbound
-from .helpdesk import display_name, parse_time, person_for, status_after
+from .helpdesk import (
+    BROUGHT_IN,
+    HELD,
+    WROTE_AFTER,
+    brought_in_at,
+    clear_resolved_unseen,
+    display_name,
+    held_for_owner,
+    note_wrote_after,
+    parse_time,
+    person_for,
+    read_in_before,
+    status_after,
+)
 from .products import ProductStore, product_for_repo
 from .redact import forget_known, redact
 
@@ -233,6 +246,7 @@ class Intake:
         # The message's own id at the source, or this event's: a second run of the same event finds it recorded.
         message_key = str(p.get("external_message_id") or "").strip() or ev.event_id
         reopened = False
+        kept_closed: str | None = None  # issue #180: the status a case keeps for a message the bring-in had read
         held: tuple[str, str] | None = None  # (the address it came from, the one replies still go to)
         with self.db.session() as s:
             case = s.get(Case, ev.case_id) if ev.case_id else None
@@ -283,7 +297,14 @@ class Intake:
                 s.add(case)
                 s.flush()
             else:
-                if case.status in ("resolved", "closed"):
+                if p.get("bring_in") and read_in_before(case, parse_time(p.get("at")), message_key):
+                    # Issue #180: a message the bring-in read in (an intake retry of one, or a pass that finishes the
+                    # case) is not the customer writing again, whatever the case's status. The message is kept and
+                    # nothing else changes: a case a person closed stays closed, a draft stays, the wait stays. A
+                    # message the bring-in never read, and any message a poll or the webhook brings, is new, as any
+                    # customer message is (helpdesk.read_in_before decides by the message's id first).
+                    kept_closed = case.status
+                elif case.status in ("resolved", "closed"):
                     case.status, case.resolved_at, case.closed_at = "investigating", None, None
                     reopened = True
                 elif case.status == "awaiting_customer":
@@ -306,43 +327,63 @@ class Intake:
                             body=body, connector=ev.source, external_id=message_key, created_at=written)
             s.add(wrote)
             s.flush()
-            if not created and self.config.feature("off_hours") and self.config.off_hours.enabled:
-                note_unjudged(case, wrote.id)  # callback.py judges every message since the last judgment, never only the newest
-            if held is not None:
-                s.add(Message(case_id=case.id, direction="internal", author="athena",
-                              body=f"The customer wrote from a different address: {held[0]}. Replies still go to {held[1]}. "
-                                   "Change it on the case if this is really them."))
-            case.last_inbound_at = case.last_activity_at = now()
-            case.needs_attention = True
-            for kind in closing.MARKS:  # the customer wrote again: nothing marked before this still stands
-                closing.unmark(case, kind)
-            jev_supervisor.clear(case)  # and no judgment about the conversation before it is current
-            # An autoresponder, a mailing list or a no-reply sender gets no follow-up once resolved (followups.py, #86).
-            # A message from an address not yet confirmed as the customer's (held) can't vouch that a person writes.
-            note_inbound(case, p.get("headers") if isinstance(p.get("headers"), dict) else None,
-                         str((p.get("customer") or {}).get("email") or "") or None, person_counts=held is None)
-            # The customer waits from their first message after the team's last reply (helpdesk.py).
-            waits_again = False
-            if case.kind == "customer" and case.waiting_since is None and (
-                    case.last_outbound_at is None or written > case.last_outbound_at):
-                case.waiting_since = written
-                waits_again = True
-            if p.get("number") not in (None, ""):
-                case.external_number = str(p["number"])[:40]
+            spoke_up = False  # issue #180: the customer's first word after the bring-in, which the team hasn't heard of yet
+            if not created:  # issue #180: a message newer than anything the bring-in read in is the customer writing again
+                quiet = isinstance(mark := (case.meta or {}).get(BROUGHT_IN), dict) and not mark.get(WROTE_AFTER)
+                note_wrote_after(case, parse_time(p.get("at")), written, bring_in=bool(p.get("bring_in")), external_id=message_key)
+                spoke_up = quiet and bool(((case.meta or {}).get(BROUGHT_IN) or {}).get(WROTE_AFTER))
             case_id, product_id = case.id, case.product_id
             title, product_name = case.title, case.product
-            if not created and held is None:
-                # The customer spoke; anything scheduled or drafted before now may no longer fit.
-                for job in s.scalars(select(ScheduledJob).where(ScheduledJob.case_id == case_id, ScheduledJob.status == "pending")):
-                    if job.kind in ("followup_1", "followup_2", "auto_close", "mark_ready"):
-                        job.status = "cancelled"
-                for d in s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status == "pending", Draft.kind.in_(CUSTOMER_FACING_KINDS))):
-                    d.status = "superseded"
-                    d.meta = {**(d.meta or {}), SET_ASIDE: wrote.id}  # by the customer, not by a teammate's answer (callback.py)
-                if reopened and case.kind == "customer" and jev_supervisor.enabled(self.config):
-                    # The next tick asks Jev whether this says the fix worked (supervisor.py), so intake never waits for it.
-                    s.add(ScheduledJob(kind=jev_supervisor.JUDGE_REPLY, case_id=case_id, due_at=now(), payload={},
-                                       dedupe_key=f"{case_id}:{jev_supervisor.JUDGE_REPLY}:{ev.event_id}"))
+            waits_again = False
+            if kept_closed is None:
+                if not created and self.config.feature("off_hours") and self.config.off_hours.enabled:
+                    note_unjudged(case, wrote.id)  # callback.py judges every message since the last judgment, never only the newest
+                if held is not None:
+                    s.add(Message(case_id=case.id, direction="internal", author="athena",
+                                  body=f"The customer wrote from a different address: {held[0]}. Replies still go to {held[1]}. "
+                                       "Change it on the case if this is really them."))
+                case.last_inbound_at = case.last_activity_at = now()
+                case.needs_attention = True
+                for kind in closing.MARKS:  # the customer wrote again: nothing marked before this still stands
+                    closing.unmark(case, kind)
+                jev_supervisor.clear(case)  # and no judgment about the conversation before it is current
+                # An autoresponder, a mailing list or a no-reply sender gets no follow-up once resolved (followups.py, #86).
+                # A message from an address not yet confirmed as the customer's (held) can't vouch that a person writes.
+                note_inbound(case, p.get("headers") if isinstance(p.get("headers"), dict) else None,
+                             str((p.get("customer") or {}).get("email") or "") or None, person_counts=held is None)
+                # The customer waits from their first message after the team's last reply (helpdesk.py).
+                if case.kind == "customer" and case.waiting_since is None and (
+                        case.last_outbound_at is None or written > case.last_outbound_at):
+                    case.waiting_since = written
+                    waits_again = True
+                    if created and p.get("bring_in") and (mark_at := brought_in_at(case)) is not None and written > mark_at:
+                        # Issue #180: the bring-in read this before its mark, though intake's retry stores it later (no
+                        # time from the helpdesk, or a helpdesk clock ahead of Athena's): the wait began before the mark.
+                        case.waiting_since = mark_at
+                if created and p.get("bring_in") and held_for_owner(s, ev.source, thread_ref, case):
+                    # Issue #180: before intake's retry made this case, the bring-in left its ticket to an owner the
+                    # connection's `assignees` leaves out. It stays off the queue, as the bring-in left it, and no draft
+                    # is run for it; it is finished if the ticket comes back to someone on the list.
+                    case.waiting_since, case.needs_attention = None, False
+                    case.meta = {**(case.meta or {}), BROUGHT_IN: {**((case.meta or {}).get(BROUGHT_IN) or {}), HELD: True}}
+                if p.get("number") not in (None, ""):
+                    case.external_number = str(p["number"])[:40]
+                if not created and held is None:
+                    # The customer spoke; anything scheduled or drafted before now may no longer fit.
+                    for job in s.scalars(select(ScheduledJob).where(ScheduledJob.case_id == case_id, ScheduledJob.status == "pending")):
+                        if job.kind in ("followup_1", "followup_2", "auto_close", "mark_ready"):
+                            job.status = "cancelled"
+                    for d in s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.status == "pending", Draft.kind.in_(CUSTOMER_FACING_KINDS))):
+                        d.status = "superseded"
+                        d.meta = {**(d.meta or {}), SET_ASIDE: wrote.id}  # by the customer, not by a teammate's answer (callback.py)
+                    if reopened and case.kind == "customer" and jev_supervisor.enabled(self.config):
+                        # The next tick asks Jev whether this says the fix worked (supervisor.py), so intake never waits for it.
+                        s.add(ScheduledJob(kind=jev_supervisor.JUDGE_REPLY, case_id=case_id, due_at=now(), payload={},
+                                           dedupe_key=f"{case_id}:{jev_supervisor.JUDGE_REPLY}:{ev.event_id}"))
+        if kept_closed is not None:
+            self.db.audit(self.org_id, ev.source, "case.message_kept", case_id, event_id=ev.event_id, status=kept_closed,
+                          why="read in by the bring-in before, not the customer writing again")
+            return IngestResult(event_id=ev.event_id, case_id=case_id)
         self.db.audit(self.org_id, ev.source, "case.reopened" if reopened else ("case.created" if created else "case.message"), case_id, event_id=ev.event_id)
         if held is not None:
             self.db.audit(self.org_id, ev.source, "case.reply_address_held", case_id, event_id=ev.event_id, requested=held[0], kept=held[1])
@@ -351,7 +392,10 @@ class Intake:
         # goes only if nobody has replied by then. Without it, as before: right away (once the event is recorded).
         # A managed inbound webhook (scope_bound) never sends: not even the templated ack, whose destination is a thread the sender named
         at_once = not self.config.feature("owner_sla") or self.acknowledge_now(product_id)  # alone mode: nobody to answer first
-        if created and acknowledge and self.config.policy.auto_acknowledge and at_once and not p.get("scope_bound"):
+        # A ticket brought in from the helpdesk after the fact (issue #180, helpdesk_sync.bring_in) is never acknowledged:
+        # the customer wrote long before Athena saw it, and the team may have answered already.
+        brought_in = isinstance(p.get("case_meta"), dict) and bool(p["case_meta"].get(BROUGHT_IN))
+        if created and acknowledge and self.config.policy.auto_acknowledge and at_once and not p.get("scope_bound") and not brought_in:
             result.then.append(lambda: self.dispatcher.acknowledge(case_id))
         meta = p.get("case_meta") if isinstance(p.get("case_meta"), dict) else {}
         if meta.get("marketplace"):  # a question, a customer's reply, or a review on a listing (AppSumo)
@@ -359,7 +403,10 @@ class Intake:
             self._community_notice(result, where=where, title=str(p.get("subject") or "new activity"),
                                    author=str((p.get("customer") or {}).get("name") or ""), url=str(p.get("reply_to") or ""),
                                    body=body.rsplit("\n\n[", 1)[0])
-        elif self.config.proactive.new_message_alerts and now() - written <= NEW_MESSAGE_AGE and (created or reopened or waits_again):
+        elif self.config.proactive.new_message_alerts and now() - written <= NEW_MESSAGE_AGE and (created or reopened or waits_again or spoke_up) \
+                and (not p.get("bring_in") or spoke_up):
+            # Issue #180: what the bring-in reads is old news, however recently it was stored, unless it is the
+            # customer's first word after the bring-in (a pass finishing a case can read it before the poll does).
             what = "New" if created else ("Customer came back" if reopened else "Customer replied")
             excerpt = " ".join(body.split())
             excerpt = excerpt[:300] + ("…" if len(excerpt) > 300 else "")
@@ -592,7 +639,8 @@ class Intake:
         any more. Athena's own drafts for what was just answered are set aside, so the customer never gets two answers."""
         p = ev.payload
         ext = str(p.get("external_message_id") or "").strip() or None
-        at = parse_time(p.get("at")) or now()
+        timed = parse_time(p.get("at"))
+        at = timed or now()
         by = p.get("by") if isinstance(p.get("by"), dict) else {}
         identity = getattr(self.dispatcher, "identity", None)
         person = person_for(self.db, identity, ev.source, by)
@@ -612,6 +660,10 @@ class Intake:
             case.last_outbound_at = max(filter(None, (case.last_outbound_at, at)))
             case.last_activity_at = max(filter(None, (case.last_activity_at, at)))
             case.last_reply_by = (person or name)[:200]
+            # Issue #180: a teammate answered after the bring-in, so a person has acted. A reply whose time couldn't be read
+            # is dated now, which says nothing about when it was written, so it doesn't count.
+            if timed is not None and (since := brought_in_at(case)) is not None and timed > since:
+                clear_resolved_unseen(case)
             s.add(Message(case_id=case.id, direction="outbound", author=name, body="", connector=ev.source,
                           external_id=ext, created_at=at))
             answered = case.waiting_since is None or at >= case.waiting_since
@@ -676,6 +728,16 @@ class Intake:
                           level=suggested, reason="from the helpdesk form")
         return IngestResult(event_id=ev.event_id, case_id=case_id)
 
+    def _works_owner(self, source: str, who: Any) -> bool:
+        """Whether the connection works tickets of the owner a status report names (its `assignees` setting); False
+        when the report doesn't say who it is."""
+        conn = self.dispatcher.connectors.get(source) if getattr(self.dispatcher, "connectors", None) is not None else None
+        if conn is None or not hasattr(conn, "takes"):
+            return False
+        ext = str(who.get("external_user_id") or "") if isinstance(who, dict) else None
+        owner = -1 if who is None else int(ext) if ext and re.fullmatch(r"-?\d+", ext) else None  # -1: nobody's
+        return owner is not None and bool(conn.takes(owner))
+
     async def _on_status(self, ev: InboundEvent) -> IngestResult:
         """The helpdesk changed the conversation's status, owner or number. The helpdesk is the record (D1): closed there
         is closed here, its assignee is the case's owner when Athena knows that person."""
@@ -693,6 +755,24 @@ class Intake:
             if p.get("number") not in (None, "") and case.external_number != str(p["number"]):
                 case.external_number = changes["number"] = str(p["number"])[:40]
             target = status_after(case.status, status)
+            mark = (case.meta or {}).get(BROUGHT_IN)
+            waits = parse_time(p.get("waiting_since"))
+            untimed = "waiting_since" not in p  # a wait whose message has no readable time (status_event's keep_untimed)
+            mark_at = parse_time(mark.get("at")) if isinstance(mark, dict) else None
+            # Issue #180: the customer still waits from before the bring-in and hasn't written since. FreeScout's time
+            # for that wait can be later than the mark when its clock runs ahead of Athena's; it is the same wait. A
+            # later check or poll keeps it; the bring-in's own passes settle the wait and the mark themselves.
+            old_wait = isinstance(mark, dict) and mark_at is not None and not mark.get(WROTE_AFTER) and not p.get("bring_in") \
+                and case.waiting_since is not None and case.waiting_since <= mark_at
+            # Held for an owner the connection leaves out (below): the same wait from before, only cleared for now.
+            held_before = isinstance(mark, dict) and bool(mark.get(HELD)) and not mark.get(WROTE_AFTER) and not p.get("bring_in") \
+                and case.waiting_since is None
+            if target == "awaiting_customer" and (waits is not None or untimed) and isinstance(mark, dict) \
+                    and (waits is None or mark_at is None or waits <= mark_at or old_wait or held_before):
+                # A ticket brought in (issue #180) that the helpdesk keeps as pending while the customer still waits
+                # from before: the customer spoke last, so the team owes the answer, as the bring-in decided. A wait
+                # that began after the bring-in is an ordinary one: pending means what it always does.
+                target = None
             if target == "closed":
                 # The helpdesk is the record, and a person closed it there (closing.py: a helpdesk close is a person's).
                 closing.close(case, actor=f"{closing.HELPDESK}{ev.source}", identity=None, at=parse_time(p.get("closed_at")) or now())
@@ -708,11 +788,35 @@ class Intake:
                 changes["status"] = "investigating"
             elif target is not None:
                 case.status = changes["status"] = target
-            if "waiting_since" in p and case.status != "closed":
+            # Issue #180: a case the bring-in left to an owner the connection leaves out had its wait cleared then
+            # (HELD). The customer still waits from before for someone else: a later check or poll gives it no wait
+            # again, whatever either clock says, until the customer writes, the bring-in finishes the case, or the
+            # ticket is with someone the connection works again. That last one is read here, from any check or poll,
+            # so a case the bring-in has nothing left to finish for (the ticket was closed in between, or the flag
+            # is off) isn't stuck off the queue.
+            # A case resolved or closed here stays held: it comes back when the ticket opens again (active reopens it above).
+            back = isinstance(mark, dict) and bool(mark.get(HELD)) and assignee_known and case.status not in ("closed", "resolved") \
+                and self._works_owner(ev.source, p.get("assignee"))
+            if back:
+                mark = {k: v for k, v in mark.items() if k != HELD}
+                case.meta = {**(case.meta or {}), BROUGHT_IN: mark}
+                changes["held_for_owner"] = False
+            held = isinstance(mark, dict) and bool(mark.get(HELD)) and not mark.get(WROTE_AFTER) and not p.get("bring_in") \
+                and case.waiting_since is None
+            if back and "waiting_since" not in p and case.status not in ("awaiting_customer", "resolved") and mark_at:
+                case.waiting_since = mark_at  # the customer's message has no time: it was there before the bring-in
+                changes["waiting_since"] = mark_at.isoformat()
+            if "waiting_since" in p and case.status != "closed" and not held:
                 waiting = parse_time(p.get("waiting_since"))
+                if old_wait and waiting is not None and mark_at is not None and waiting > mark_at:
+                    waiting = case.waiting_since  # the wait from before the bring-in stays, as intake kept it
+                if back and waiting is not None and mark_at is not None and not mark.get(WROTE_AFTER) and waiting > mark_at:
+                    waiting = mark_at  # the same wait from before, dated by a helpdesk clock running ahead of Athena's
                 if waiting != case.waiting_since:
                     case.waiting_since = waiting
                     changes["waiting_since"] = waiting.isoformat() if waiting else None
+            if back and case.waiting_since is not None and case.status not in ("awaiting_customer", "resolved"):
+                case.needs_attention = True  # back on the queue: it came off only because the ticket was someone else's
             if "drafting_by" in p and (case.meta or {}).get("helpdesk_draft_by") != p.get("drafting_by"):
                 # someone is writing a reply in the helpdesk (only that they are, never the text): SLA nudges hold off
                 case.meta = {**(case.meta or {}), "helpdesk_draft_by": p.get("drafting_by")}

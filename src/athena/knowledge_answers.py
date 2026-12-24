@@ -92,8 +92,9 @@ class KnowledgeAnswers:
             self._providers[key] = provider
         return provider
 
-    async def draft(self, case_id: str, knowledge_id: str) -> RunResult | None:
-        """Adapt a verified entry into a draft for this case. None: nothing was drafted, so the full run takes over."""
+    async def draft(self, case_id: str, knowledge_id: str, *, background: bool = False) -> RunResult | None:
+        """Adapt a verified entry into a draft for this case. None: nothing was drafted, so the full run takes over.
+        `background`: the attention loop asked for it, not a person (Dispatcher.submit)."""
         found = self._entry(case_id, knowledge_id) if self.enabled else None
         if found is None:
             return None
@@ -129,7 +130,7 @@ class KnowledgeAnswers:
             internal_summary=f"Adapted from verified knowledge {entry.id}: {entry.title[:200]}",
             evidence=[f"{entry.id} {entry.title[:200]}: {answer[:2000]}"], meta={"knowledge_id": entry.id, **written_by(ctx)})
         self.db.audit(self.athena.config.organization_id, "athena", "knowledge.answered", case_id, knowledge_id=entry.id, draft_id=draft.id)
-        await self.athena.dispatcher.submit(draft)
+        await self.athena.dispatcher.submit(draft, background=background)
         result.text = f"Drafted from verified knowledge {entry.id} ({entry.title[:200]}). It waits for approval."
         return result
 

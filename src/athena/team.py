@@ -26,6 +26,7 @@ from .connectors.chat_bot import Button, ChatBot, ChatMessage, Field, Row, priva
 from .db import Approval, Case, Draft, Knowledge, QuestLog, ScheduledJob, TeamMember, now
 from .events import OPEN_STATUSES
 from .goals import QUEST_POINTS, log_quest
+from .helpdesk import brought_in_quiet
 from .scope import Scope, scope_for
 
 if TYPE_CHECKING:
@@ -484,7 +485,9 @@ class TeamDesk:
 
     def quests(self, who: Principal, at: datetime, member: TeamMember) -> list[Quest]:
         """Today's quests for one person, from the records: drafts they may approve, their cases near the SLA,
-        follow-ups due today, and knowledge to verify."""
+        follow-ups due today, and knowledge to verify. A ticket brought in from the helpdesk while its customer was
+        already waiting (issue #180) gives no quest until the customer writes again: its held draft and its first
+        response are counted in the briefing's line and the team's day notice instead."""
         org, policy = self.config.organization_id, self.config.policy
         base = self.config.web.public_url.rstrip("/")
         day_end = _utc(local(member, at).date() + timedelta(days=1), "00:00", member.timezone)
@@ -492,15 +495,25 @@ class TeamDesk:
         scope = scope_for(who)  # PRD R18: only their teams' products
         with self.db.session() as s:
             for d in s.scalars(_drafts_in(scope, select(Draft).where(Draft.status == "pending", Draft.required_level <= who.max_level))
-                               .order_by(Draft.created_at).limit(MAX_QUESTS)):
+                               .order_by(Draft.created_at)):
+                if len(out) >= MAX_QUESTS:
+                    break
+                if self.athena.dispatcher.card_held(d):
+                    continue
                 out.append(Quest(f"approval:{d.id}", "approval", f"Approve or reject {d.kind} {d.id} r{d.revision}"
                                  + (f" on {d.case_id}" if d.case_id else ""), d.id, f"{base}/drafts/{d.id}",
                                  f"{d.revision}:{d.content_hash[:16]}"))
             mine = self._mine(who)
             near = at - timedelta(minutes=policy.first_response_minutes / 2)
+            due = 0
             for c in s.scalars(scope.filter_cases(select(Case).where(Case.org_id == org, Case.kind == "customer", Case.status.in_(OPEN_STATUSES),
                                                                      Case.first_response_at.is_(None), Case.created_at <= near, mine))
-                               .order_by(Case.created_at).limit(MAX_QUESTS)):
+                               .order_by(Case.created_at)):
+                if due >= MAX_QUESTS:
+                    break
+                if brought_in_quiet(c):
+                    continue
+                due += 1
                 out.append(Quest(f"sla:{c.id}", "sla", f"First response on {_ref(c)} \"{c.title[:80]}\" is due", c.id, f"{base}/cases/{c.id}"))
             for job, case in s.execute(scope.filter_cases(select(ScheduledJob, Case).join(Case, Case.id == ScheduledJob.case_id).where(
                     ScheduledJob.status == "pending", ScheduledJob.kind.in_(("followup_1", "followup_2")),
@@ -642,6 +655,9 @@ class TeamDesk:
                 rows.append(Row(bot.markup(f"• {bot.escape(private(q.title))}{pts}"), buttons))
         else:
             lines.append("No quests waiting for you right now. I'll nudge you if something comes up.")
+        if held := self._held_tickets(who):  # issue #180: no quest or card for these, one line here and the day's notice
+            tickets = "1 brought-in ticket has a draft" if held == 1 else f"{held} brought-in tickets have drafts"
+            lines.append(f"{tickets} waiting for approval: {self.config.web.public_url.rstrip('/')}/approvals?all=1")
         if self.config.feature("owner_sla"):  # round 10: the queue on their inboxes, and what the limits held back
             from . import owner_sla
 
@@ -653,6 +669,13 @@ class TeamDesk:
                 rows.append(Row(bot.markup(f"• {bot.escape(item['text'])}{link}"), []))
         return bot.markup("\n".join(lines)), rows
 
+    def _held_tickets(self, who: Principal) -> int:
+        """How many brought-in tickets this person may see have a draft they may approve whose card is held (issue #180)."""
+        with self.db.session() as s:
+            drafts = list(s.scalars(_drafts_in(scope_for(who), select(Draft).where(
+                Draft.status == "pending", Draft.required_level <= who.max_level, Draft.case_id.is_not(None)))))
+        return len({d.case_id for d in drafts if self.athena.dispatcher.card_held(d)})
+
     def handoff(self, member: TeamMember, who: Principal, at: datetime) -> str:
         org, policy = self.config.organization_id, self.config.policy
         horizon = at + timedelta(hours=18)
@@ -660,9 +683,10 @@ class TeamDesk:
         with self.db.session() as s:
             waiting = s.scalar(scope.filter_cases(select(func.count()).select_from(Case).where(
                 Case.org_id == org, Case.status == "awaiting_customer"))) or 0
-            at_risk = s.scalar(scope.filter_cases(select(func.count()).select_from(Case).where(
+            risky = s.scalars(scope.filter_cases(select(Case).where(
                 Case.org_id == org, Case.kind == "customer", Case.status.in_(OPEN_STATUSES), Case.first_response_at.is_(None),
-                Case.created_at <= at - timedelta(minutes=policy.first_response_minutes / 2)))) or 0
+                Case.created_at <= at - timedelta(minutes=policy.first_response_minutes / 2)))).all()
+            at_risk = sum(1 for c in risky if not brought_in_quiet(c))  # issue #180: a quiet brought-in ticket is not at risk
             pending = s.scalar(_drafts_in(scope, select(func.count()).select_from(Draft).where(
                 Draft.status == "pending", Draft.required_level <= who.max_level))) or 0
             jobs = select(ScheduledJob.due_at).where(
@@ -692,11 +716,15 @@ class TeamDesk:
                 Case.first_response_at.is_(None), Case.created_at <= at - timedelta(minutes=self.config.policy.first_response_minutes / 2),
                 mine))))
         for d in drafts:
+            if self.athena.dispatcher.card_held(d):
+                continue  # issue #180: a brought-in ticket's draft gets no card anywhere; the day's one notice counts it
             described = self.athena.dispatcher.describe(d)
             out.append((f"approval:{d.id}", ChatBot.headline(described), described))
         if self.config.feature("owner_sla"):
             return out  # round 10: SLA nudges come from owner_sla.py, one person at a time
         for c in risky:
+            if brought_in_quiet(c):
+                continue  # issue #180: the customer waits from before the bring-in, and a person answers that wait
             out.append((f"sla:{c.id}", f"SLA risk: {c.id} \"{c.title[:80]}\" still has no first response.", None))
         return out
 

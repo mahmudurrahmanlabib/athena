@@ -42,6 +42,7 @@ from .db import Case, new_id, now
 from .db_mcp import OAuthClient, OAuthCode, OAuthRequest
 from .db_mcp import OAuthToken as TokenRow
 from .dispatch import DispatchError
+from .helpdesk import wants_attention
 from .identity import Principal, read_only
 from .policy import NOT_REVIEWERS
 from .scope import scope_for
@@ -402,7 +403,7 @@ def my_queue(athena: Athena, p: Principal) -> dict[str, Any]:
     rows = []
     for c in cases:
         why = "assigned to you" if c.assignee == p.id else "waiting for a person" if c.id in waiting else \
-            "needs attention" if c.needs_attention else None
+            "needs attention" if wants_attention(c) else None  # issue #180: not while quiet
         if why:
             rows.append({"id": c.id, "title": c.title, "status": c.status, "severity": c.severity, "product": c.product,
                          "why": why, "last_activity_at": c.last_activity_at})

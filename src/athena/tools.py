@@ -19,7 +19,7 @@ from sqlalchemy import or_, select
 
 from . import investigations, no_reply, permissions, product_voice, technical_level
 from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, now
-from .helpdesk import is_team_reply
+from .helpdesk import BROUGHT_IN, brought_in_quiet, is_team_reply, plain_severity, wants_attention
 from .identity import Principal, read_only, read_only_words
 from .policy import NOT_REVIEWERS, Level
 from .redact import redact
@@ -391,6 +391,13 @@ def written_by(ctx: ToolContext) -> dict[str, Any]:
     return {"model": dict(model)} if isinstance(model, dict) and model.get("label") else {}
 
 
+def background_run(ctx: ToolContext) -> bool:
+    """Whether the run making this call is one nobody asked for (the attention loop, a background draft on an owner's
+    AI). Read from the calling run's own context: a CLI model's tool calls share one bridge socket, which another run
+    may have opened (run_bridge.py), so nothing process- or socket-wide can say which run called (issue #180)."""
+    return bool(ctx.extra.get("background")) and ctx.origin in ("proactive", "draft")
+
+
 def is_web_link(url: Any) -> bool:
     """Whether a link the model or a person supplied is an http(s) address, the only kind the console links to."""
     return isinstance(url, str) and url.lower().startswith(("http://", "https://"))
@@ -451,6 +458,7 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
     snapshot = {
         "case": {
             "id": case.id, "kind": case.kind, "title": case.title, "status": case.status, "severity": case.severity, "severity_set_by": case.severity_set_by,
+            "severity_plain": plain_severity(case) is not None,  # issue #180: shown to a person as a plain rating while quiet
             "product": case.product, "product_id": case.product_id, "category": case.category, "assignee": case.assignee,
             "source": case.source, "channel": case.connector, "mailbox_id": case.mailbox_id, "mailbox": case.mailbox,
             "incident_id": case.incident_id, "summary": case.summary,
@@ -472,8 +480,12 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
         ],
         "open_drafts": [{"id": d.id, "kind": d.kind, "revision": d.revision, "status": d.status, "level": d.required_level,
                          "body": d.body[:2000]} for d in drafts],
+        # "late": its promised update is past, unless the ticket was brought in already waiting and its customer hasn't
+        # written since (issue #180): nobody's late update yet, as in the reports and the supervisor's notice.
         "engineering_issues": [{"url": i.url, "title": i.title, "state": i.state, "owner": i.owner,
-                                "next_update_due": _iso(i.next_update_due)} for i in devs],
+                                "next_update_due": _iso(i.next_update_due),
+                                "late": bool(i.next_update_due and i.next_update_due <= now() and i.state not in ("verified", "closed")
+                                             and not brought_in_quiet(case))} for i in devs],
         "recent_activity": [{"at": _iso(a.created_at), "actor": a.actor, "action": a.action} for a in history],
     }
     if athena.config.feature("risk_flags"):  # badges for people, context for the model
@@ -578,13 +590,28 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
                 stmt = stmt.where(Case.status.not_in(("closed",)))
             if i.get("kind"):
                 stmt = stmt.where(Case.kind == i["kind"])
-            if i.get("needs_attention") is not None:
-                stmt = stmt.where(Case.needs_attention == i["needs_attention"])
-            stmt = tool_scope(athena, ctx).filter_cases(stmt)
-            rows = s.scalars(stmt.order_by(Case.severity, Case.last_activity_at.desc()).limit(min(int(i.get("limit") or 25), 100)))
+            wanted, limit = i.get("needs_attention"), min(int(i.get("limit") or 25), 100)
+            # A ticket brought in already waiting (issue #180) needs no one's attention while its customer hasn't
+            # written since, whatever its flag says: the flag only keeps it on the background loop's queue. So "no" also
+            # reads flagged cases brought in, and both are read on until enough are found; with nothing brought in, the
+            # database answers it as before.
+            if wanted:
+                stmt = stmt.where(Case.needs_attention.is_(True))
+            elif wanted is not None:
+                stmt = stmt.where(or_(Case.needs_attention.is_(False), Case.meta[(BROUGHT_IN, "at")].as_string().is_not(None)))
+            stmt = tool_scope(athena, ctx).filter_cases(stmt).order_by(Case.severity, Case.last_activity_at.desc())
+            if wanted is None:
+                rows = list(s.scalars(stmt.limit(limit)))
+            else:
+                rows = []
+                for c in s.scalars(stmt.execution_options(yield_per=100)):
+                    if wants_attention(c) == bool(wanted):
+                        rows.append(c)
+                        if len(rows) >= limit:
+                            break
             return [{"id": c.id, "kind": c.kind, "title": c.title, "status": c.status, "severity": c.severity,
                      "assignee": c.assignee, "product": c.product, "last_activity_at": _iso(c.last_activity_at),
-                     "needs_attention": c.needs_attention} for c in rows]
+                     "needs_attention": wants_attention(c)} for c in rows]
 
     async def get_case(i: dict[str, Any], ctx: ToolContext) -> Any:
         record = case_snapshot(athena, i["case_id"])
@@ -685,7 +712,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
             confidence=i.get("confidence"), required_level=Level.CUSTOMER, created_by=ctx.actor,
             meta={**asked, **investigations.carried(athena, ctx), **written_by(ctx)},  # an external agent's hand-over keeps its mark
         )
-        await athena.dispatcher.submit(draft)
+        await athena.dispatcher.submit(draft, background=background_run(ctx))
         return (f"Draft {draft.id} r{draft.revision} is waiting for human approval. It has NOT been sent. "
                 f"Don't tell anyone it was sent.")
 
@@ -698,13 +725,13 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
             evidence=i["evidence"], confidence=i.get("confidence"), required_level=Level.CUSTOMER, created_by=ctx.actor,
             meta={"root_cause": i["root_cause"], "evidence": i["evidence"], **written_by(ctx)},
         )
-        await athena.dispatcher.submit(draft)
+        await athena.dispatcher.submit(draft, background=background_run(ctx))
         return (f"Resolution draft {draft.id} is waiting for approval. When it is sent, the case is marked resolved "
                 f"and follow-ups are scheduled automatically.")
 
     async def resolve_case(i: dict[str, Any], ctx: ToolContext) -> Any:
         athena.supervisor.resolve(i["case_id"], root_cause=i["root_cause"], resolution=i["resolution"],
-                                  evidence=i["evidence"], actor=ctx.actor)
+                                  evidence=i["evidence"], actor=ctx.actor, background=background_run(ctx))
         return "Resolved. Customer cases get two scheduled follow-ups; other cases are closed."
 
     async def propose_knowledge(i: dict[str, Any], ctx: ToolContext) -> Any:

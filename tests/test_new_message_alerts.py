@@ -67,3 +67,17 @@ async def test_risk_rules_survive_a_deleted_case_that_was_reopened(tmp_path):
     with athena.db.session() as s:
         assert s.query(AuditEvent).filter_by(case_id=case, action="case.reopened").count()  # the history stays
     assert await athena.riskflags._reopens() == 0
+
+
+async def test_a_ticket_brought_in_from_before_sends_no_new_message_alert(tmp_path):
+    from athena.helpdesk import BROUGHT_IN
+
+    athena, bot, fake = desk(tmp_path)
+    # Issue #180: an open ticket read in from the helpdesk, its message with no time (so stored at Athena's now).
+    await athena.ingest(message_event("Backups fail", key="m1", bring_in=True, case_meta={BROUGHT_IN: {"at": now().isoformat()}}))
+    await athena.ingest(message_event("Any news?", key="m2", bring_in=True))  # its second message, read in by the same pass
+    assert alerts(fake) == []
+    await athena.ingest(message_event("Hello?", key="m3"))  # the poll: the customer writing after the bring-in
+    assert len(alerts(fake)) == 1 and "Customer replied" in alerts(fake)[0]  # the team hears of the ticket now
+    await athena.ingest(message_event("Hello again?", key="m4"))  # the same wait, as for any ticket
+    assert len(alerts(fake)) == 1
