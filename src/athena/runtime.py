@@ -816,6 +816,7 @@ class Athena:
                 return None
             case.needs_attention = False  # claim it; new activity will raise the flag again
             learning = bool((case.meta or {}).get("learning_pending"))
+            before = set(s.scalars(select(Draft.id).where(Draft.case_id == case_id)))  # this run's drafts are the ones not here
         snapshot = case_snapshot(self, case_id)
         asked = None if learning else rework.pending(self, case_id)
         if learning:
@@ -846,7 +847,7 @@ class Athena:
         routed = self._route(run_ctx, "draft", case_id, deep_triage=route is not None and route.model == "deep")
         result = await self._guarded_run(f"case:{case_id}", task, run_ctx, listener=listener, case_id=case_id, model_id=routed)
         self.triage.after_run(case_id, started)
-        await rework.after_run(self, case_id, asked, result)  # a draft from it uses it up; else it is kept and the team is told once
+        await rework.after_run(self, case_id, asked, result, before)  # its own draft uses it up; none is a try, told once
         if result is not None:
             with self.db.session() as s:
                 case = s.get(Case, case_id)
@@ -971,7 +972,7 @@ class Athena:
         elif not background:  # a background run that failed is retried by _guarded_run's own counting, quietly
             await self._draft_failed(case_id, person, "the run stopped before it finished. The case stays flagged for the next try.",
                                      listener)
-        await rework.after_run(self, case_id, asked, result)  # a draft from it uses it up; else it is kept and the team is told once
+        await rework.after_run(self, case_id, asked, result, before)  # its own draft uses it up; none is a try, told once
         return result
 
     def investigation_tools(self, ctx: ToolContext) -> list[str]:

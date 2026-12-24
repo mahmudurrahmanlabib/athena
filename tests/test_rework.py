@@ -807,3 +807,34 @@ async def test_a_rework_the_customer_overtook_keeps_its_instruction_for_the_run_
     (fresh,) = replies(athena, case_id)
     assert fresh.body == "Shorter, try 2." and fresh.meta["rework_of"] == old.id  # so it waits for a person (reviewed_before)
     assert rework.pending(athena, case_id) is None
+
+
+async def test_after_a_rework_the_customer_overtook_a_run_that_writes_nothing_is_the_try_and_the_team_is_told(athena, monkeypatch):
+    case_id, old = await rejected(athena)  # with a note, on the team's AI
+    tasks: list[str] = []
+
+    async def run(task: str, *, ctx: ToolContext, **_: Any) -> RunResult:
+        tasks.append(task)
+        if len(tasks) > 1:  # every later run reads their new message and writes nothing
+            return RunResult(text="Their new message changes the question. What should the reply say now?", stop_reason="end_turn")
+        out = await athena.toolbox.call("draft_reply", {"case_id": case_id, "body": "Shorter."}, ctx)
+        assert not out.is_error, out.content
+        await athena.ingest(message_event("It also fails on my phone.", key="m2"))  # the run is still going: intake sets it aside
+        return RunResult(text="", stop_reason="end_turn")
+
+    monkeypatch.setattr(athena.brain, "run", run)
+    await athena.work_case(case_id)
+    (stale,) = replies(athena, case_id, "superseded")
+    assert stale.meta["rework_of"] == old.id and stale.meta["set_aside_by"]
+    assert rework.untried(athena, case_id) and no_draft_notices(athena) == []  # the customer overtook it: not a try
+
+    await athena.work_case(case_id)  # this run wrote nothing itself: the draft set aside before it began is not its own
+    said = (f'No new draft on {case_id} "Help" after agent\'s note. Athena\'s run ended without writing one. '
+            "It said: Their new message changes the question. What should the reply say now?")
+    kept = rework.pending(athena, case_id)
+    assert kept is not None and kept["tried"] and not rework.untried(athena, case_id) and no_draft_notices(athena) == [said]
+    with athena.db.session() as s:
+        audit = s.scalars(select(AuditEvent).where(AuditEvent.action == "rework.no_draft")).one()
+    assert (audit.case_id, audit.detail) == (case_id, {"draft_id": old.id, "asked_by": "agent"})
+    await athena.work_case(case_id)  # the next one ends the same way: nobody is told twice
+    assert no_draft_notices(athena) == [said] and WROTE_SINCE in assignment(tasks[2])

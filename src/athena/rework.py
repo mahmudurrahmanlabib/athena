@@ -100,9 +100,10 @@ def pending(athena: Athena, case_id: str) -> dict[str, Any] | None:
 
 
 def untried(athena: Athena, case_id: str) -> bool:
-    """A reviewer asked for a change on this case, and no run that was given their words has ended yet. Such a ticket
-    gets one run even where an earlier background run wrote nothing in this wait (runtime._start_on_owners): that run
-    never read them. One try for each instruction, so a run that can't write the draft doesn't repeat itself."""
+    """A reviewer asked for a change on this case, and no run that was given their words has ended without a draft
+    yet (`after_run` marks that try). Such a ticket gets one run even where an earlier background run wrote nothing
+    in this wait (runtime._start_on_owners): that run never read them. One try for each instruction, so a run that
+    can't write the draft doesn't repeat itself."""
     entry = pending(athena, case_id)
     return entry is not None and not entry.get("tried")
 
@@ -216,21 +217,25 @@ def carried(ctx: ToolContext) -> dict[str, Any]:
     return {"rework_of": given["draft_id"], "rework_note": str(given.get("note") or "")}
 
 
-async def after_run(athena: Athena, case_id: str, given: dict[str, Any] | None, result: RunResult | None) -> bool:
-    """A run that was given `given` has ended; `result` is what it returned, None when it broke off. When it wrote a
-    draft from it, the instruction is used: it is forgotten, unless a newer one took its place meanwhile (no run has
+async def after_run(athena: Athena, case_id: str, given: dict[str, Any] | None, result: RunResult | None,
+                    before: Iterable[str]) -> bool:
+    """A run that was given `given` has ended; `result` is what it returned, None when it broke off, and `before` is the
+    drafts the case had when the run began: only what this run wrote itself is judged. When it wrote a draft from the
+    instruction, the instruction is used: it is forgotten, unless a newer one took its place meanwhile (no run has
     been told that one yet). A draft the customer overtook (set aside because they wrote while the run was going)
-    is not one a reviewer can use: the instruction stays for the run that reads their new message. A run that ended
-    without any draft leaves it for the next try, marked as tried, and the first time that happens the team is told,
+    is not one a reviewer can use: the instruction stays for the run that reads their new message. A run that wrote
+    no draft from it leaves it for the next try, marked as tried, and the first time that happens the team is told,
     with what the run said: whoever rejected a draft is not left waiting for a rewrite that isn't coming. A run that
-    broke off has not answered either way. Returns whether a draft was written from it and still stands."""
+    broke off has not answered either way. Returns whether this run wrote a draft from it that still stands."""
     if given is None:
         return False
-    written = select(Draft.meta).where(Draft.case_id == case_id)
-    if (since := asked_at(given)) is not None:
-        written = written.where(Draft.created_at >= since)
+    # Only this run's own drafts. One that an earlier run wrote and the customer overtook would otherwise count for
+    # every later run too: none of them would ever be the try, nobody would be told, and in "Each owner's own AI" the
+    # ticket would be run again each time it is raised (runtime._start_on_owners lets an untried instruction through).
+    had = set(before)
     with athena.db.session() as s:
-        made = [meta for meta in s.scalars(written) if (meta or {}).get("rework_of") == given["draft_id"]]
+        made = [meta or {} for draft_id, meta in s.execute(select(Draft.id, Draft.meta).where(Draft.case_id == case_id))
+                if draft_id not in had and (meta or {}).get("rework_of") == given["draft_id"]]
     drafted = any(not meta.get(SET_ASIDE) for meta in made)
     if drafted:
         if athena.db.kv_get(NS, case_id) == given:
