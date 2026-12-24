@@ -25,6 +25,7 @@ import weakref
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from . import ticket_changes
 from .tooling import Tool, ToolContext
 
 if TYPE_CHECKING:
@@ -77,6 +78,11 @@ class RunBridge:
             # No wait between the socket being kept above and the run being registered here, so close() never finds a
             # socket with no run.
             token = secrets.token_urlsafe(32)
+            # Each call gets its own copy of ctx.extra (_answer), so what the run was shown is kept in one dict they all
+            # share: a draft in a later call knows what an earlier get_case showed (issue 178). Both dicts, made here: one
+            # a call made would be lost with its copy.
+            for key in (ticket_changes.RUN_READ, ticket_changes.RUN_ROWS):
+                ctx.extra.setdefault(key, {})
             self._runs[token] = _Run(toolbox, ctx, extra, permission)
             return HOST, self._port, token
 

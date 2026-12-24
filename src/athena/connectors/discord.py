@@ -35,7 +35,7 @@ from ..events import InboundEvent
 from ..redact import forget_known
 from . import discord_api as dc
 from .base import Delivery, DeliveryUnknown, SendRefused, register
-from .chat_bot import Button, ChatBot, Posted, Row, approval_key
+from .chat_bot import TICKET_TOO_LONG, Button, ChatBot, Posted, Row, approval_key
 from .discord_api import Api, DiscordError, RateLimited, TokenRefused, Unclear, clip, size, snowflake, split_message
 from .discord_gateway import Gateway
 from .discord_intake import Intake
@@ -379,13 +379,18 @@ class Discord(ChatBot):
                 body += f"\n\n{self.markup(f'[Edit in console]({url})')}"
             if size(body) > 3700:
                 body = clip(body, 3600) + "\n_(truncated: the console shows the full text)_"
-            embeds = [{"description": clip(summary, 1900)}, {"description": body}]
+            shown = clip(summary, 1900)
+            embeds = [{"description": shown}, {"description": body}]
             if outcome:
                 lines.append(outcome)
             else:
                 value = approval_key(draft)
-                bars.append([Button(draft.get("approve_label") or "Approve", APPROVE, value, style="primary"),
-                             Button("Reject", REJECT, value, style="danger"), Button("Edit in console", "", url=url or None)])
+                fits = self.ticket_fits(shown, draft)  # issue 178: no Approve for a ticket change the card cuts off
+                if not fits:
+                    lines.append(TICKET_TOO_LONG)
+                approve = Button(draft.get("approve_label") or "Approve", APPROVE, value, style="primary") if fits else None
+                bars.append([b for b in (approve, Button("Reject", REJECT, value, style="danger"),
+                                         Button("Edit in console", "", url=url or None)) if b])
         for row in rows or []:
             if row.text:
                 lines.append(row.text)

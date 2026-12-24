@@ -39,7 +39,7 @@ from typing import Any, ClassVar
 
 from sqlalchemy import delete
 
-from .. import chat_intent, evidence, ledger
+from .. import chat_intent, evidence, ledger, ticket_changes
 from ..db import KV, Case, new_id, now
 from ..products import ProductStore
 from ..redact import redact
@@ -80,6 +80,9 @@ _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _PHONE = re.compile(r"(?<![\w+])(?:\+\d[\d\s().-]{7,16}\d|\(?\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}|0\d{9,10})(?![\w])")
 
 
+TICKET_TOO_LONG = "What this reply does to the ticket can't be shown here as it is: approve it in the console."
+
+
 def approval_key(draft: dict[str, Any]) -> str:
     """What an Approve button carries: the draft, the revision and the start of the hash the card showed."""
     return f"{draft['id']}:{draft['revision']}:{str(draft.get('content_hash') or '')[:16]}"
@@ -95,6 +98,17 @@ def button_value(value: str) -> tuple[str, str, str]:
 def private(text: str) -> str:
     """Team channels show case ids and names, not emails, phone numbers, keys or card numbers (PRD, Privacy)."""
     return _PHONE.sub("[phone]", _EMAIL.sub("[email]", redact(text)))
+
+
+def masks(text: str) -> bool:
+    """Whether a card would show this text changed by `private`, so not as it is."""
+    return private(text) != text
+
+
+def changes_ticket(draft: dict[str, Any]) -> bool:
+    """Whether approving this card's draft changes the ticket (a close, tags). A draft that only carries notes, such as
+    why a change was left out, changes nothing, so its card keeps Approve as before issue 178."""
+    return ticket_changes.change_line({ticket_changes.KEY: draft.get("ticket")}) is not None
 
 
 @dataclass
@@ -421,12 +435,26 @@ class ChatBot(Connector):
         where = f" on {draft['case_id']}" if draft.get("case_id") else ""
         return f"Approval needed (L{draft.get('level')}): {draft.get('kind')}{where}, draft {draft['id']} r{draft['revision']}"
 
+    def ticket_fits(self, shown: str, draft: dict[str, Any]) -> bool:
+        """Issue 178: whether the card's text, as the chat will show it (`shown`, after its cut), holds the whole ticket
+        line as it is. Approve does what that line says, so a card that cuts it, or masks part of it (a tag that looks
+        like an email address), doesn't offer Approve: a person approves that change in the console. The notes ride
+        along on the line, as they qualify the change; a draft with notes and no change keeps Approve."""
+        said = draft.get("ticket_line")
+        if not said or not changes_ticket(draft):
+            return True
+        return not masks(str(said)) and self.markup(f"Ticket: {self.escape(str(said))}") in shown
+
     def card_text(self, draft: dict[str, Any]) -> tuple[str, str]:
         """(summary, body) of an approval card, made safe for a team channel."""
         summary = (f"**{self.escape(self.headline(draft))}**\n"
                    f"Case: {self.escape(evidence.clip(private(draft.get('case_title') or draft.get('case_id') or '-'), 300))}\n"
-                   f"{self.escape(sure) + chr(10) if (sure := evidence.confidence_line(draft)) else ''}"
-                   f"Reviewer note: {self.escape(evidence.clip(private(draft.get('internal_summary') or '-'), MAX_NOTE))}")
+                   f"{self.escape(sure) + chr(10) if (sure := evidence.confidence_line(draft)) else ''}")
+        if draft.get("ticket_line"):
+            # Issue 178: closing the ticket and its tags are part of what Approve does. Above the reviewer note and the
+            # evidence, so neither can push it past the card's cut while the button stays.
+            summary += f"Ticket: {self.escape(private(str(draft['ticket_line'])))}\n"  # a tag name can hold an email
+        summary += f"Reviewer note: {self.escape(evidence.clip(private(draft.get('internal_summary') or '-'), MAX_NOTE))}"
         from .. import verification  # it imports the dispatcher, which imports the connectors
 
         if checked := verification.card_line(draft.get("verification")):  # the claim check (features.draft_verification)

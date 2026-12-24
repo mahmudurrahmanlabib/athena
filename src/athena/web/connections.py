@@ -488,9 +488,9 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 if not raw.lstrip("-").isdigit():
                     raise ValueError(f"{f.label} is a number")
                 out[f.key] = int(raw)
-            elif f.kind == "list":
+            elif f.kind in ("list", "words"):  # words (tag_prefixes) stay text, even "2024_"
                 items = [x.strip() for x in raw.replace("\n", ",").split(",") if x.strip()]
-                out[f.key] = [int(x) if x.lstrip("-").isdigit() else x for x in items]
+                out[f.key] = items if f.kind == "words" else [int(x) if x.lstrip("-").isdigit() else x for x in items]
             else:
                 out[f.key] = raw
         return out
@@ -746,11 +746,24 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                     return back(here, error=f"{key} is {' or '.join(allowed)}")
                 if key in settings:
                     settings[key] = str(settings[key]).lower()
-            for key in ("send_mailboxes", "assignees"):
+            for key in ("send_mailboxes", "assignees", "tag_prefixes"):  # an emptied list means "any" again
                 if current is not None and key in data and not settings.get(key):
                     remove = [*(remove or []), key]
             if (wrong := bad_assignees(settings)) is not None:
                 return back(here, error=wrong)
+            # Issue 178: what a reply may do to its ticket. Only known values.
+            if "status_after_reply" in settings:
+                settings["status_after_reply"] = str(settings["status_after_reply"]).lower()
+                if settings["status_after_reply"] not in ("active", "pending"):
+                    return back(here, error="status_after_reply is active or pending")
+            if "allow_close_on_send" in settings:
+                if str(settings["allow_close_on_send"]).lower() not in ("on", "off"):
+                    return back(here, error="allow_close_on_send is on or off")
+                settings["allow_close_on_send"] = str(settings["allow_close_on_send"]).lower() == "on"
+            if "allow_tags_on_send" in settings:
+                if str(settings["allow_tags_on_send"]).lower() not in ("on", "off"):
+                    return back(here, error="allow_tags_on_send is on or off")
+                settings["allow_tags_on_send"] = str(settings["allow_tags_on_send"]).lower() == "on"
             owner = str(data.get("belongs") or "")
             if owner in ("me", "team") or owner.startswith("team:"):
                 fields = {"owner_user_id": p.id if owner == "me" else None,
@@ -783,6 +796,31 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                 if not settings["assignees"]:
                     del settings["assignees"]
                     remove = ["assignees"] if current is not None else None
+            # Issue 178: what a sent reply may do to its ticket, as on the API module's form. Only known values; an
+            # emptied status or prefix list is removed (the status stays as it is; any tag the helpdesk has).
+            for key in ("allow_close_on_send", "allow_tags_on_send"):
+                if key in data:
+                    said = str(data.get(key) or "").strip().lower()
+                    if said not in ("on", "off"):
+                        return back(here, error=f"{key} is on or off")
+                    settings[key] = said == "on"
+            gone: list[str] = []
+            if "status_after_reply" in data:
+                chosen = str(data.get("status_after_reply") or "").strip().lower()
+                if chosen not in ("", "active", "pending"):
+                    return back(here, error="status_after_reply is active, pending, or empty to leave the status as it is")
+                if chosen:
+                    settings["status_after_reply"] = chosen
+                else:
+                    gone.append("status_after_reply")
+            if "tag_prefixes" in data:
+                prefixes = [x.strip() for x in str(data["tag_prefixes"]).split(",") if x.strip()]
+                if prefixes:
+                    settings["tag_prefixes"] = prefixes
+                else:
+                    gone.append("tag_prefixes")
+            if gone and current is not None:
+                remove = [*(remove or []), *gone]
             problem = await save("freescout_mcp", name, settings, p.id, remove=remove)
         if problem:
             return back(here, error=problem)

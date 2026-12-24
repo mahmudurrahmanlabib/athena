@@ -28,6 +28,7 @@ from . import (
     person_tools,
     product_voice,
     scope,
+    ticket_changes,
     tool_levels,
 )
 from . import connectors as _connectors  # noqa: F401  (registers connector types)
@@ -87,7 +88,7 @@ from .supervisor import Supervisor
 from .team import TeamDesk
 from .techwatch.runner import TechWatch
 from .tooling import MUTATING_KINDS, Tool, ToolContext
-from .tools import PermissionFn, Toolbox, case_snapshot, incident_snapshot
+from .tools import PermissionFn, Toolbox, case_read, case_snapshot, incident_snapshot, may_close
 from .upkeep import Upkeep
 from .verification import Verifier
 
@@ -805,7 +806,10 @@ class Athena:
                 return None
             case.needs_attention = False  # claim it; new activity will raise the flag again
             learning = bool((case.meta or {}).get("learning_pending"))
-        snapshot = case_snapshot(self, case_id)
+            connector = case.connector
+        run_ctx = ctx or ToolContext(origin="proactive", case_id=case_id)
+        snapshot, older, shown, rows, _ = case_read(self, case_id)
+        self.task_read(run_ctx.extra, connector, case_id, older, shown, rows)
         if learning:
             reason = "This case is closed. Put on the knowledge hat: capture anything reusable it taught, then stop."
         elif (snapshot["case"]["meta"] or {}).get("awaiting_approval"):
@@ -825,7 +829,6 @@ class Athena:
                     return adapted  # the answer waits for a person like any draft
                 reason += f" A verified knowledge entry ({route.knowledge_id}) may answer this: check it, and draft from it if it does."
         task = self._case_task(case_id, reason, snapshot=snapshot)
-        run_ctx = ctx or ToolContext(origin="proactive", case_id=case_id)
         routed = self._route(run_ctx, "draft", case_id, deep_triage=route is not None and route.model == "deep")
         result = await self._guarded_run(f"case:{case_id}", task, run_ctx, listener=listener, case_id=case_id, model_id=routed)
         self.triage.after_run(case_id, started)
@@ -838,6 +841,15 @@ class Athena:
                     case.meta = {k: v for k, v in (case.meta or {}).items() if k != "learning_pending"}
                     case.needs_attention = False
         return result
+
+    def task_read(self, extra: dict[str, Any], connector: str | None, case_id: str, older: list[str], shown: list[str] | None,
+                  rows: list[str]) -> None:
+        """Issue 178: a run's task holds the case record whole (case_read), so the run was shown every thread in it and
+        those before it, and the customer's messages from outside the helpdesk it shows. Kept only where the connection
+        may close its ticket: elsewhere a draft stores nothing of it. A record that cuts a message, or misses an older
+        customer one, records nothing to close from."""
+        if shown is not None and may_close(self, connector):
+            ticket_changes.ran_read(extra, case_id, [t for t in [*older, *shown] if t], [r for r in rows if r])
 
     def _case_task(self, case_id: str, reason: str, *, snapshot: dict[str, Any] | None = None, work: str = "Proactive work") -> str:
         """What a run on a case is told: the assignment, the case record, the voice the product's team set (its tone,
@@ -888,7 +900,7 @@ class Athena:
             case = s.get(Case, case_id)
             if case is None:
                 return None
-            product_id, wait = case.product_id, _this_wait(case)
+            product_id, wait, connector = case.product_id, _this_wait(case), case.connector
             before = set(s.scalars(select(Draft.id).where(Draft.case_id == case_id)))
             if background:
                 case.needs_attention = False  # claimed, as work_case claims it; new activity raises the flag again
@@ -904,7 +916,9 @@ class Athena:
         else:
             reason = f"{name} asked for a draft reply on this case. " + self.draft_steps(ctx)
             work = f"Draft requested by {name}"
-        task = self._case_task(case_id, reason, work=work)
+        snapshot, older, shown, rows, _ = case_read(self, case_id)
+        self.task_read(ctx.extra, connector, case_id, older, shown, rows)
+        task = self._case_task(case_id, reason, snapshot=snapshot, work=work)
         if run_env is None:  # the team's AI: Sonnet drafts, Opus takes heavy cases (features.model_routing)
             model_id = self._route(ctx, "draft", case_id, current=model_id) or model_id
         try:
@@ -1133,8 +1147,10 @@ class Athena:
         if product_id and (self.products.get(product_id) is None or (operator and not scope.scope_for(
                 self.identity.get(operator)).allows_knowledge(product_id))):
             product_id = None  # not a product, or not theirs: no way into another team's knowledge
+        # One record of what this run was shown, shared by all its tool calls (issue 178: a close on send). A new turn is
+        # a new run: a draft written from an earlier turn's get_case passes that answer's read_marker.
         ctx = ToolContext(origin=origin, actor=f"athena ({origin})", operator=operator, case_id=case_id, product_id=product_id,
-                          extra={"asker": asker} if asker else {})
+                          extra={ticket_changes.RUN_READ: {}, ticket_changes.RUN_ROWS: {}, **({"asker": asker} if asker else {})})
         model_id, run_env = ai_connections.for_chat(self, operator, model_id, origin=origin)
         # Tools that act as them (person_tools.py): their own FreeScout (one MCP session for this run, closed after) and,
         # in their own chat, their own Slack.

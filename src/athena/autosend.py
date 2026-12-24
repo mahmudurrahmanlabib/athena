@@ -12,8 +12,8 @@ Who allows it
 What qualifies (evaluate(), checked when the draft goes to reviewers and again when it is due)
 1. The draft is a reply, info_request or followup to a customer case, at exactly L3 (the customer-reply level). Never
    L4+, never actions, resolutions (they close the case) or community replies (public posts).
-2. It is still pending, the case isn't closed, and Athena wrote it on her own (a person's own draft or edit waits for
-   them, and so does a draft someone asked for in a chat, the CLI or an MCP client: `meta.requested_by`; and so does
+2. It is still pending, it doesn't change the helpdesk ticket (a draft's `close_ticket`, `tags_add` or `tags_remove`, issue 178; the connection's own `status_after_reply` isn't a change), the case isn't
+   closed, and Athena wrote it on her own (a person's own draft or edit waits for them, and so does a draft someone asked for in a chat, the CLI or an MCP client: `meta.requested_by`; and so does
    any draft on a case whose product code a run read with code_search or read_file). Only drafts
    from background work (origin proactive, no operator) and the supervisor's follow-up templates qualify.
    Its confidence is at least auto_send.min_confidence (0.8); a model draft without one waits. A model's draft also needs
@@ -61,6 +61,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import false, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
+from . import ticket_changes
 from .code_tools import READ_MARK as CODE_READ
 from .db import Case, Customer, Database, Draft, Knowledge, Message, Product, now
 from .db_autosend import AutoSend
@@ -99,6 +100,7 @@ REASONS = {
     "not_a_reply": "Only replies, questions and follow-ups to a customer go out on their own.",
     "level": "Only L3 customer replies go out on their own.",
     "not_pending": "The draft isn't waiting for approval any more.",
+    "changes_ticket": "A reply that changes the ticket (closes it, or adds or removes tags) waits for a person.",
     "case_closed": "The case is closed.",
     "answered_in_helpdesk": "A teammate already answered the customer in the helpdesk.",
     "no_person": "The case has no assignee to send it for.",
@@ -250,6 +252,10 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
     def held(reason: str, detail: str = "") -> Verdict:
         return _no(reason, detail, mode=mode, user_id=person.id)
 
+    # issue 178: a per-draft ticket change (a close or tags) always has a person approve it. A customer's message could
+    # talk the model into adding or removing a routing tag, and the reviewer is the one who sees the change.
+    if changes := ticket_changes.change_line(draft.meta):  # the same rule as dispatch.submit, so the two can't drift
+        return held("changes_ticket", f"A reply that changes the ticket waits for a person: {changes}.")
     if paused(db):  # the run-time off switch (pause/resume below), read every time
         return held("paused")
     policy = Policy(config)

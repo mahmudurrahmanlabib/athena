@@ -58,6 +58,13 @@ def cut(text: str, limit: int) -> str:
     return text.encode("utf-16-le", "surrogatepass")[:max(limit - 1, 0) * 2].decode("utf-16-le", "ignore").rstrip() + "…"
 
 
+def ticket_line(draft: dict[str, Any]) -> str:
+    """Issue 178: the card's line for what Approve does to the ticket, or "". Masked like the rest of the card."""
+    from .chat_bot import private
+
+    return f"Ticket: {private(str(draft['ticket_line']))}" if draft.get("ticket_line") else ""
+
+
 def card_text(text: str, draft: dict[str, Any]) -> str:
     """An approval card in one message. The headline, confidence, links and reply have their room first, less a line each for
     the evidence and the reviewer note, which share what is left: neither can push the reply or the links off the card."""
@@ -67,6 +74,9 @@ def card_text(text: str, draft: dict[str, Any]) -> str:
     title = cut(private(str(draft.get("case_title") or draft.get("case_id") or "-")), 300)
     sure = evidence.confidence_line(draft)
     top = f"{cut(text, 600)}\n\nCase: {title}" + (f"\n{sure}" if sure else "")
+    # Issue 178: what Approve does to the ticket sits in the top part, never cut; notify drops Approve when the
+    # message's own cut would still hide it.
+    top += f"\n{ticket_line(draft)}" if ticket_line(draft) else ""
     links = str(draft.get("console_url") or "")
     if (link := draft.get("case_link")) and str(link.get("url") or "").startswith("http"):  # round 10
         more = f"\n{link.get('title') or 'Open'} {link.get('label') or ''}: {link['url']}"
@@ -125,7 +135,7 @@ class Telegram(Connector):
                      kind: str | None = None) -> None:
         """Every team chat (or the routed one) hears it. A chat that refuses it doesn't stop the others; only when every
         chat refused it does this raise, so the dispatcher keeps the notice and tries again later."""
-        from .chat_bot import CLOSE_KINDS, private
+        from .chat_bot import CLOSE_KINDS, TICKET_TOO_LONG, changes_ticket, masks, private
 
         # Like Slack and Mattermost: the team chat sees the case, not the customer's email address or phone number.
         if draft is None and case and case.get("judgments"):  # features.jev_supervisor
@@ -137,10 +147,14 @@ class Telegram(Connector):
             from .chat_bot import approval_key
 
             key = approval_key(draft)  # a:drf_…:rev:hash16 stays inside Telegram's 64 bytes
-            markup = {"inline_keyboard": [[
-                {"text": f"✅ {draft.get('approve_label') or 'Approve'}", "callback_data": f"a:{key}"},
-                {"text": "✖️ Reject", "callback_data": f"r:{key}"},
-            ]]}
+            approve = {"text": f"✅ {draft.get('approve_label') or 'Approve'}", "callback_data": f"a:{key}"}
+            # Issue 178: no Approve for a ticket change the cut hides, or one masking changed (chat_bot.ticket_fits). A
+            # draft with notes and no change keeps Approve.
+            line = ticket_line(draft)
+            if line and changes_ticket(draft) and (line not in cut(text, MAX_TEXT) or masks(str(draft["ticket_line"]))):
+                approve = None
+                text = f"{TICKET_TOO_LONG} {draft.get('console_url') or ''}\n\n{text}"
+            markup = {"inline_keyboard": [[b for b in (approve, {"text": "✖️ Reject", "callback_data": f"r:{key}"}) if b]]}
             if web_address(str(draft.get("console_url") or "")):  # as on Slack's card: editing happens in the console
                 markup["inline_keyboard"].append([{"text": "✏️ Edit in console", "url": draft["console_url"]}])
         elif case and (link := case.get("link")) and str(link.get("url") or "").startswith("http"):  # round 10

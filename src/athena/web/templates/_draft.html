@@ -35,12 +35,24 @@
   {% if v.claims %}<ul class="note">{% for c in v.claims %}<li><span class="chip{% if c.status == 'supported' %} ok{% elif c.status == 'unsupported' %} bad{% endif %}">{{ c.status }}</span> {{ c.claim }}{% if c.evidence %} <span class="note">· evidence {{ c.evidence|join(', ') }}</span>{% endif %}{% if c.note %} <span class="note">· {{ c.note }}</span>{% endif %}</li>{% endfor %}</ul>{% if v.truncated %}<p class="note">More claims were found than are shown; the counts cover all of them.</p>{% endif %}{% endif %}
   {% endif %}</div>{% endif %}
   {% if d.subject %}<p><b>Subject:</b> {{ d.subject }}</p>{% endif %}
+  {% set ticket_says = d.meta|ticket_line %}
+  {% if ticket_says %}<p class="note fx-ticket"><b>Ticket:</b> {{ ticket_says }}</p>{% endif %}
   {% if d.status == 'pending' %}
   {% if no_reply or ((d.action or {}).get('tool') or '').startswith('browser_') %}{# no text to edit: the card says what approving does #}
   <pre class="body">{{ d.body }}</pre>
   {% else %}
   <form method="post" action="/ui/drafts/{{ d.id }}/edit">
     <textarea name="body">{{ d.body }}</textarea>
+    {% set tv = ticket_view(d) %}
+    {% if tv.ticket_editable %}{% set t = tv.ticket %}
+    {# issue 178: changing these makes a new revision too; the helpdesk's tag list is checked when it is saved #}
+    <input type="hidden" name="ticket_form" value="1">
+    <div class="actions fx-ticket-edit">
+      {% if tv.ticket_close_editable %}<label><input type="checkbox" name="close_ticket" value="1"{% if t.close %} checked{% endif %}> Close the ticket after sending</label>{% endif %}
+      {% if tv.ticket_tags_editable %}<input type="text" name="tags_add" value="{{ (t.tags_add or [])|join(', ') }}" placeholder="Tags to add, comma separated">
+      <input type="text" name="tags_remove" value="{{ (t.tags_remove or [])|join(', ') }}" placeholder="Tags to remove">{% endif %}
+    </div>
+    {% endif %}
     <input type="hidden" name="token" value="{{ csrf }}">
     <div class="actions"><button>Save as new revision</button><span class="note">Editing creates r{{ d.revision + 1 }}; approve that one.</span></div>
   </form>

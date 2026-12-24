@@ -6,7 +6,7 @@ import json
 from collections import Counter
 from typing import Any
 
-from . import permissions
+from . import permissions, ticket_changes
 from .dispatch import DispatchError, short_hash
 from .identity import read_only, read_only_words
 from .providers.base import Listener
@@ -107,7 +107,8 @@ async def run_command(athena: Any, text: str, listener: Listener, *, via: str, o
             for d in drafts:
                 how = (f"[Review in the console]({athena.dispatcher.describe(d)['console_url']})" if via in TEAM_CHAT
                        else f"`/approve {d.id} {d.revision} {short_hash(d.content_hash)}`")
-                await say(f"**{d.id}** r{d.revision} · {d.kind} · L{d.required_level} · case `{d.case_id}`\n"
+                ticket = f"Ticket: {said}\n" if (said := ticket_changes.line(d.meta)) else ""  # issue 178: /approve does this too
+                await say(f"**{d.id}** r{d.revision} · {d.kind} · L{d.required_level} · case `{d.case_id}`\n{ticket}"
                           f"> {d.internal_summary or '-'}\n\n{d.body}\n\n{how}\n\n---\n")
         elif name in ("approve", "reject"):
             if operator is None:

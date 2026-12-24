@@ -42,7 +42,7 @@ from rich.table import Table
 from rich.text import Text
 from sqlalchemy import select
 
-from . import __version__
+from . import __version__, ticket_changes
 from .brain import BrainUnavailable
 from .commands import COMMANDS, run_command
 from .config import athena_home
@@ -266,8 +266,10 @@ class Tui:
         self.status = _Status(
             attention=len(cases) + len(incidents),
             drafts=[(d.id, f"{d.kind} · L{d.required_level} · {_short(d.internal_summary or d.body, 50)}") for d in drafts],
+            # issue 178: picking one approves its ticket change too, so the hint says what that is first
             approvals=[(f"{d.id} {d.revision} {short_hash(d.content_hash)}",
-                        f"{d.kind} · L{d.required_level} · {_short(d.internal_summary or d.body, 50)}") for d in drafts],
+                        f"{d.kind} · L{d.required_level} · " + " · ".join(x for x in (
+                            ticket_changes.line(d.meta), _short(d.internal_summary or d.body, 50)) if x)) for d in drafts],
             cases=[(c.id, f"[{c.severity}] {_short(c.title, 50)}") for c in cases + [c for c in recent if c.id not in seen]],
         )
 

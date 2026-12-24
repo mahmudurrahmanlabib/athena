@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from .base import WebhookReply, register
-from .chat_bot import Button, ChatBot, ChatMessage, Field, Posted, Row, approval_key
+from .chat_bot import TICKET_TOO_LONG, Button, ChatBot, ChatMessage, Field, Posted, Row, approval_key
 
 log = logging.getLogger("athena.mattermost")
 
@@ -95,7 +95,8 @@ class Mattermost(ChatBot):
         edit = f"\n\n[Edit in console]({draft['console_url']})" if draft.get("console_url") else ""
         body = body[:4000]
         room = max(6998 - len(body) - len(edit), 1)  # the reply and the way to the console have their room first
-        text = f"{summary if len(summary) <= room else summary[:room - 1] + '…'}\n\n{body}{edit}"
+        shown = summary if len(summary) <= room else summary[:room - 1] + "…"
+        text = f"{shown}\n\n{body}{edit}"
         attachment: dict[str, Any] = {"fallback": self.headline(draft), "text": text}
         if found := self.evidence_block(draft, 3000):  # its own field, below the text: long evidence can't cut the reply
             attachment["fields"] = [{"title": found[0], "value": found[1], "short": False}]
@@ -103,10 +104,14 @@ class Mattermost(ChatBot):
             attachment["text"] += f"\n\n{outcome}"
         else:
             value = approval_key(draft)
-            attachment["actions"] = [
-                {"id": "approve", "name": draft.get("approve_label") or "Approve", "style": "primary", "integration": self._integration(APPROVE, value)},
-                {"id": "reject", "name": "Reject", "style": "danger", "integration": self._integration(REJECT, value)},
-            ]
+            approve = {"id": "approve", "name": draft.get("approve_label") or "Approve", "style": "primary",
+                       "integration": self._integration(APPROVE, value)}
+            if not self.ticket_fits(shown, draft):  # issue 178: no Approve for a ticket change the card cuts off (not the reply's)
+                approve = None
+                note = TICKET_TOO_LONG + (f" [Open the draft]({draft['console_url']})" if draft.get("console_url") else "")
+                attachment["text"] = f"{note}\n\n{text}"[:7000]
+            attachment["actions"] = [a for a in (approve, {"id": "reject", "name": "Reject", "style": "danger",
+                                                           "integration": self._integration(REJECT, value)}) if a]
         return [attachment]
 
     def attachments(self, rows: list[Row]) -> list[dict[str, Any]]:

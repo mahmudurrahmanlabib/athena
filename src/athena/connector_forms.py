@@ -1,6 +1,7 @@
 """The fields the setup wizard asks for per connector type, so a team never has to write YAML (PRD R1).
 
-Secret fields are stored encrypted (connector_store). `kind`: text | secret | number | list (comma-separated) | bool.
+Secret fields are stored encrypted (connector_store). `kind`: text | secret | number | list (comma-separated) | words (comma-separated, kept as text) | bool.
+`choices`: the only values a text field takes.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ class FormField:
     required: bool = False
     help: str = ""
     placeholder: str = ""
+    choices: tuple[str, ...] = ()
 
 
 TEAM_TYPES = {
@@ -56,6 +58,15 @@ CUSTOMER_TYPES = {
         FormField("sending", "Send replies", "text", False, "off stops every reply; cases still come in.", "on"),
         FormField("unmapped_sender", "Approver without a FreeScout user", "text", False,
                   "fallback (send as the user above) or refuse. Used with features.helpdesk_send_guard.", "fallback"),
+        FormField("status_after_reply", "Ticket status after a reply", "text", False,
+                  "active (the default) or pending. A question to the customer always leaves it pending, an acknowledgment active.",
+                  "active", ("active", "pending")),
+        FormField("allow_close_on_send", "Replies may close the ticket", "bool", False,
+                  "Off by default. On: a reviewer may approve a reply that closes its ticket when sent. Never sent on its own."),
+        FormField("allow_tags_on_send", "Replies may change the ticket's tags", "bool", False,
+                  "Off by default. On: a reply may add and remove tags the helpdesk already has, after it is sent."),
+        FormField("tag_prefixes", "Tags Athena may set start with", "words", False,
+                  "Empty: any tag the helpdesk has (with tags on). Athena never creates a tag."),
         FormField("webhook_secret", "Webhook secret", "secret", False,
                   "Needed only if FreeScout calls Athena's webhook. Without it the webhook answers 401 and Athena polls instead."),
     ]),
@@ -118,8 +129,17 @@ def parse(connector_type: str, form: dict[str, Any]) -> dict[str, Any]:
         elif f.kind == "list":
             items = [x.strip() for x in raw.replace("\n", ",").split(",") if x.strip()]
             out[f.key] = [int(x) if x.lstrip("-").isdigit() else x for x in items]
+        elif f.kind == "words":
+            out[f.key] = [x.strip() for x in raw.replace("\n", ",").split(",") if x.strip()]
         elif f.kind == "bool":
-            out[f.key] = raw in ("on", "true", "1", "yes")
+            word = raw.lower()
+            if word not in ("on", "true", "1", "yes", "off", "false", "0", "no"):
+                raise ValueError(f"{f.label} is on or off")
+            out[f.key] = word in ("on", "true", "1", "yes")
+        elif f.choices:
+            if raw.lower() not in f.choices:
+                raise ValueError(f"{f.label} is {' or '.join(f.choices)}")
+            out[f.key] = raw.lower()
         else:
             out[f.key] = raw
     if connector_type == "telegram" and (hint := telegram_minus_hint(out.get("team_chat_ids") or [])):

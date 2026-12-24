@@ -13,9 +13,9 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from . import routines
+from . import routines, ticket_changes
 from .connectors.base import ConnectorSet, Delivery, DeliveryUnknown, SendRefused
-from .db import Approval, Case, Customer, Database, Draft, Message, Outbound, Product, now
+from .db import Approval, AuditEvent, Case, Customer, Database, Draft, Message, Outbound, Product, now
 from .db_inbound import has_reply_channel
 from .db_notices import Notice
 from .evidence import as_list
@@ -109,9 +109,11 @@ def hash_matches(shown: str | None, draft_hash: str | None) -> bool:
 
 
 def content_hash(*, body: str, subject: str | None, connector: str | None, destination: str | None,
-                 action: dict[str, Any] | None) -> str:
-    blob = json.dumps({"body": body, "subject": subject, "connector": connector, "destination": destination,
-                       "action": action}, sort_keys=True)
+                 action: dict[str, Any] | None, ticket: dict[str, Any] | None = None) -> str:
+    fields = {"body": body, "subject": subject, "connector": connector, "destination": destination, "action": action}
+    if ticket:  # issue 178: closing the ticket or changing its tags is part of what a reviewer approves; absent, hashes stay as before
+        fields["ticket"] = ticket
+    blob = json.dumps(fields, sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
@@ -194,7 +196,8 @@ class Dispatcher:
                 connector=connector, destination=destination, subject=subject, body=body,
                 internal_summary=internal_summary, evidence=as_list(evidence), confidence=confidence, action=action,
                 required_level=int(required_level), meta=meta or {}, created_by=created_by,
-                content_hash=content_hash(body=body, subject=subject, connector=connector, destination=destination, action=action),
+                content_hash=content_hash(body=body, subject=subject, connector=connector, destination=destination, action=action,
+                                          ticket=(meta or {}).get("ticket")),
             )
             s.add(draft)
             if case is not None:
@@ -202,12 +205,18 @@ class Dispatcher:
                 if kind in AWAITING_KINDS and case.status not in ("resolved", "closed"):
                     case.meta = {**(case.meta or {}), "awaiting_approval": True}
         self.db.audit(self.org_id, created_by, "draft.created", case_id, draft_id=draft.id, kind=kind,
-                      revision=draft.revision, level=draft.required_level)
+                      revision=draft.revision, level=draft.required_level,
+                      **({"ticket": (meta or {})["ticket"]} if (meta or {}).get("ticket") else {}))  # issue 178: who asked to close or tag
         return draft
 
     async def submit(self, draft: Draft) -> Draft:
-        """Auto-execute what policy allows; route the rest to reviewers."""
-        if not self.policy.needs_human(draft.required_level):
+        """Auto-execute what policy allows; route the rest to reviewers. A draft that changes its ticket (issue 178: a
+        close, tags added or removed) always goes to a person, whatever the policy allows."""
+        changes = ticket_changes.change_line(draft.meta)
+        if changes and not self.policy.needs_human(draft.required_level):
+            self.db.audit(self.org_id, "policy", "draft.held_for_person", draft.case_id, draft_id=draft.id,
+                          reason="changes_ticket", detail=f"A reply that changes the ticket waits for a person: {changes}.")
+        if not changes and not self.policy.needs_human(draft.required_level):
             try:
                 actor = (self.auto_actor(draft) if self.auto_actor is not None else None) or "policy"
                 await self.execute(draft.id, actor=actor, strict_helpdesk_check=on_hold(draft))
@@ -330,22 +339,40 @@ class Dispatcher:
                                   meta={"stage": stage, **({"act_as": act_as} if act_as else {})})
         return await self.submit(draft)
 
-    def edit(self, draft_id: str, *, body: str, editor: str, subject: str | None = None) -> Draft:
+    def editable(self, draft_id: str, editor: str) -> Draft:
+        """The draft `editor` may make a new revision of, or DispatchError saying why not. Runs before anything else
+        about an edit (issue 178: checking a ticket change asks the helpdesk), so a person outside the draft's scope,
+        or a draft past review, learns nothing more than "not found" or "only pending drafts"."""
         old = self.get(draft_id)
-        if old is None or old.status != "pending":
-            raise DispatchError("only pending drafts can be edited")
-        if old.kind == "no_reply":  # approving closes without sending, so an edited body would be lost
-            raise DispatchError("a proposal to close without a reply can't be edited; approve or reject it")
+        if old is None:
+            raise DispatchError("draft not found")
+        # Who may see the draft comes first: a status or a kind is already something about it.
         person = self.identity.get(editor)
         if not self.policy.is_reviewer(person):
             raise DispatchError(f"'{editor}' is not a reviewer")
         with self.db.session() as s:
             if self._out_of_scope(s, old, person):
                 raise DispatchError("draft not found")
+        if old.status != "pending":
+            raise DispatchError("only pending drafts can be edited")
+        if old.kind == "no_reply":  # approving closes without sending, so an edited body would be lost
+            raise DispatchError("a proposal to close without a reply can't be edited; approve or reject it")
         if str((old.action or {}).get("tool") or "").startswith("browser_"):  # the text says what will happen; it doesn't decide it
             raise DispatchError("a step in the browser can't be edited: the change wouldn't reach the page. Approve or reject it")
+        return old
+
+    def edit(self, draft_id: str, *, body: str, editor: str, subject: str | None = None,
+             ticket: tuple[dict[str, Any], list[str]] | None = None) -> Draft:
+        """A reviewer's new revision. `ticket`: the ticket change and its notes, already checked (ticket_changes.check);
+        None keeps the old revision's."""
+        old = self.editable(draft_id, editor)
         # A claim check (verification.py) is of one revision's words: the edit says it wasn't checked, not the old result.
         meta = {k: v for k, v in (old.meta or {}).items() if k != "verification"}
+        if ticket is not None:
+            meta = {k: v for k, v in meta.items() if k not in ("ticket", "ticket_notes")}
+            meta.update({k: v for k, v in (("ticket", ticket[0]), ("ticket_notes", ticket[1])) if v})
+            if ticket[0].get("close"):
+                meta["needs_person"] = True  # a reply that closes the ticket is always a person's call
         checked = isinstance((old.meta or {}).get("verification"), dict)
         draft = self.create_draft(
             kind=old.kind, body=body, case_id=old.case_id, incident_id=old.incident_id, connector=old.connector,
@@ -494,13 +521,19 @@ class Dispatcher:
             self.audit_withdrawn(done)
         return done
 
-    def may_approve(self, draft_id: str, approver: str) -> None:
+    def may_approve(self, draft_id: str, approver: str, *, audit_scope: bool = False) -> None:
         """Raise unless this person could approve this draft now: a reviewer, the case in their scope, the level within
-        their cap. For callers that change a draft (a new revision) before approving it, so a refusal changes nothing."""
+        their cap. For callers that change a draft (a new revision) before approving it, so a refusal changes nothing.
+        `audit_scope`: a draft out of their scope is audited as approve audits it (`/approve` on a note reply, which
+        stops here instead of reaching approve)."""
         person = self.identity.get(approver)
         with self.db.session() as s:
             d = s.get(Draft, draft_id)
-            if d is None or (person is not None and self._out_of_scope(s, d, person)):
+            if d is not None and person is not None and self._out_of_scope(s, d, person):
+                if audit_scope:
+                    self.db.audit(self.org_id, approver, "approval.denied", d.case_id, draft_id=d.id, reason="out of scope")
+                raise DispatchError("draft not found")
+            if d is None:
                 raise DispatchError("draft not found")
             if not self.policy.can_approve(person, d.required_level, self._product_of(s, d)):  # is a reviewer, within their cap
                 self.db.audit(self.org_id, approver, "approval.denied", d.case_id, draft_id=d.id, reason="not authorized")
@@ -664,8 +697,12 @@ class Dispatcher:
                 o = s.get(Outbound, out_id)
                 o.status, o.error = "unknown", str(e)[:2000]
                 s.get(Draft, draft_id).status = "failed"
-            self.db.audit(self.org_id, actor, "dispatch.unknown", d.case_id, draft_id=draft_id, error=str(e)[:500])
-            await self.notify_team(f"Delivery for draft {draft_id} ({kind}) never confirmed: {e}. Check the conversation "
+            # Issue 178: what it would also have done to the ticket, so whoever checks the conversation checks that too.
+            change = ticket_changes.change_line(d.meta or {})
+            self.db.audit(self.org_id, actor, "dispatch.unknown", d.case_id, draft_id=draft_id, error=str(e)[:500],
+                          **({"ticket_change": change} if change else {}))
+            also = f" It was also to change the ticket: {change}." if change else ""
+            await self.notify_team(f"Delivery for draft {draft_id} ({kind}) never confirmed: {e}.{also} Check the conversation "
                                    "before sending again; Athena will not retry it by itself.", case=d.case_id, kind="delivery_unknown")
             raise DispatchError(f"not confirmed: {e}") from e
         except Exception as e:
@@ -711,10 +748,18 @@ class Dispatcher:
                 if kind == "info_request":
                     case.status = "awaiting_customer"
                 case.last_activity_at = now()
+                if note := ticket_changes.sent(kind, delivery.meta)[1]:  # issue 178: the status and tags the send set
+                    s.add(Message(case_id=case.id, direction="internal", author="athena", body=note))
             out = o
         sender = {k: delivery.meta[k] for k in ("sent_as", "sender_note", "send_warning") if delivery.meta.get(k)}  # who it went out as (plan 037)
         self.db.audit(self.org_id, actor, "dispatch.sent", d.case_id, draft_id=draft_id, kind=kind, provider_ref=out.provider_ref,
-                      **({"waited_min": waited} if waited is not None else {}), **sender)
+                      **({"waited_min": waited} if waited is not None else {}), **sender, **ticket_changes.sent(kind, delivery.meta)[0],
+                      **(ticket_changes.pending(kind, delivery.meta) if self._tag_step(connector_name) else {}))
+        if skipped := delivery.meta.get("ticket_close_skipped"):  # issue 178: approved to close, but left open
+            self.db.audit(self.org_id, actor, "dispatch.close_skipped", d.case_id, draft_id=draft_id, reason=str(skipped)[:500])
+        if ticket_changes.unreadable(d.meta):  # issue 178: sent as a plain reply; someone should know why nothing else happened
+            log.warning("draft %s holds a ticket change Athena can't read; it was sent without one", draft_id)
+            self.db.audit(self.org_id, actor, "dispatch.ticket_unreadable", d.case_id, draft_id=draft_id)
         if kind not in ("action", "no_reply"):
             await self._after_sent(connector_name, delivery, d.case_id, actor)
         for other in stale:  # after the send is recorded: a failure here must not undo it
@@ -727,6 +772,7 @@ class Dispatcher:
                 await cb(d)
             except Exception:
                 log.exception("on_sent hook failed for %s", draft_id)
+        await self._after_tags(connector_name, delivery, d.case_id, actor)
         return out
 
     def _refuse_resend(self, s: Any, d: Draft, out: Outbound | None) -> None:
@@ -788,6 +834,67 @@ class Dispatcher:
                 extra["resend_since"] = first.isoformat()
         return extra
 
+    def _tag_step(self, connector_name: str) -> Any:
+        try:
+            return getattr(self.connectors.get(connector_name), "apply_tags", None)
+        except Exception:  # noqa: BLE001 - a connection removed since: no tag step
+            return None
+
+    async def _after_tags(self, connector_name: str, delivery: Delivery, case_id: str | None, actor: str) -> None:
+        """Issue 178: the tags a sent reply asks for, set after its send is recorded, so a poll in between already knows
+        the reply is Athena's and a failure here can't touch the send. Audited and put on the case either way; never
+        retries, never re-opens the send. A step that is cancelled is recorded too, then the cancellation goes on; one
+        that never ends (the process stopped) is found by the supervisor (`tags_pending` on `dispatch.sent`)."""
+        if not ticket_changes.pending(delivery.kind, delivery.meta):
+            return
+        step = self._tag_step(connector_name)
+        if step is None:
+            return
+        try:
+            await step(delivery)
+        except Exception as e:  # noqa: BLE001 - apply_tags records its own failures; this is the one it didn't expect
+            delivery.meta["ticket_tags_error"] = f"{type(e).__name__}: {forget_known(str(e))[:300]}"  # redacted whole, then cut
+        except BaseException as e:  # cancelled or stopped mid-way: what was asked may or may not be on the ticket
+            delivery.meta["ticket_tags_unsure"] = True
+            delivery.meta["ticket_tags_error"] = f"the tag step was stopped ({type(e).__name__})"
+            self._record_tags(delivery, case_id, actor)
+            raise
+        self._record_tags(delivery, case_id, actor)
+
+    def _record_tags(self, delivery: Delivery, case_id: str | None, actor: str) -> None:
+        try:
+            action, fields, note = ticket_changes.tagged(delivery.meta)
+            if case_id:
+                with self.db.session() as s:
+                    s.add(Message(case_id=case_id, direction="internal", author="athena", body=note))
+            self.db.audit(self.org_id, actor, action, case_id, draft_id=delivery.draft_id, **fields)
+        except Exception:
+            log.exception("recording the tags of %s failed", delivery.draft_id)
+
+    def unrecorded_tags(self, at: datetime, *, after: timedelta = timedelta(minutes=5)) -> int:
+        """Issue 178, for the supervisor: a sent reply whose tags were due (`tags_pending`) and that has neither
+        `dispatch.tags_set` nor `dispatch.tags_failed` some minutes later stopped mid-way (the process died). Record it
+        as failed, with a timeline line saying the tags may not have been set. Never re-sends, never retries the tags."""
+        with self.db.session() as s:
+            sent = [a for a in s.scalars(select(AuditEvent).where(
+                AuditEvent.org_id == self.org_id, AuditEvent.action == "dispatch.sent",
+                AuditEvent.created_at <= at - after, AuditEvent.created_at >= at - timedelta(days=2)))
+                if (a.detail or {}).get("tags_pending")]
+            if not sent:
+                return 0
+            done = {(a.detail or {}).get("draft_id") for a in s.scalars(select(AuditEvent).where(
+                AuditEvent.org_id == self.org_id, AuditEvent.action.in_(("dispatch.tags_set", "dispatch.tags_failed")),
+                AuditEvent.created_at >= at - timedelta(days=2)))}
+            lost = [(a.detail["draft_id"], a.case_id) for a in sent if a.detail.get("draft_id") not in done]
+        for draft_id, case_id in lost:
+            error = "Athena stopped before the tag step finished"
+            if case_id:
+                with self.db.session() as s:
+                    s.add(Message(case_id=case_id, direction="internal", author="athena",
+                                  body=f"The reply was sent; its tags may not have been set: {error}. Check the ticket in FreeScout."))
+            self.db.audit(self.org_id, "supervisor", "dispatch.tags_failed", case_id, draft_id=draft_id, error=error, unsure=True)
+        return len(lost)
+
     def _refused(self, draft_id: str, out_id: str | None, actor: str, reason: str, *, keep: str | None = None) -> None:
         """A connector's guardrail refused the send (plan 037). Nothing left Athena, so this is not a failure: the draft
         goes back to review with its approvals for this revision withdrawn, the reason is put on the case for the
@@ -811,7 +918,9 @@ class Dispatcher:
         raise DispatchError(reason)
 
     def _verify_authorization(self, s: Any, d: Draft) -> None:
-        if not self.policy.needs_human(d.required_level):
+        """The revision being sent has the approvals its level needs. A ticket change (issue 178) needs a person's
+        approval of this revision whatever the level, so no path sends one on the policy alone."""
+        if not self.policy.needs_human(d.required_level) and not ticket_changes.change_line(d.meta):
             return
         valid = set()
         product_id = self._product_of(s, d)
@@ -826,6 +935,8 @@ class Dispatcher:
             if self.policy.can_approve(person, d.required_level, product_id):
                 valid.add(a.approver)
         if len(valid) < self.policy.approvals_required(d.required_level):
+            if not self.policy.needs_human(d.required_level):
+                raise DispatchError(f"draft {d.id} r{d.revision} changes the ticket and lacks a person's approval")
             raise DispatchError(f"draft {d.id} r{d.revision} lacks a valid approval for L{d.required_level}")
 
     # ----- queries and notifications ------------------------------------------------
@@ -870,6 +981,7 @@ class Dispatcher:
             "action": d.action, "console_url": f"{self.config.web.public_url.rstrip('/')}/drafts/{d.id}", "case_link": link,
             "investigation": (d.meta or {}).get("investigation"),  # an external agent handed it over (investigations.py)
             "verification": verification.view(d),  # the claim check of this revision, if one ran (verification.py)
+            **ticket_changes.view(self.connectors.get(d.connector), d.kind, d.meta),  # issue 178; nothing when it's off
         }
         written = ((d.meta or {}).get("model") or {}).get("label")
         if written:  # the named model that wrote it ("Sonnet 5.5"), when the run was routed (model_router.py)

@@ -6,6 +6,7 @@ FREESCOUT_REPLY_ENABLED on the real one, and set_status a newer version."""
 import json
 import os
 
+import anyio
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent
 
@@ -33,11 +34,25 @@ CONVERSATIONS = {
 }
 CALLS: dict[str, int] = {}
 PAGES: list[list] = []
-STATE = {"reply": "ok", "note": "ok", "broken": []}
+STATE = {"reply": "ok", "note": "ok", "broken": [], "tags": "search", "tag_write": "ok",
+         # Seconds a call waits on the server before it answers, so a client can cut it off for real: "close_read:<id>"
+         # is get_conversation of every thread (max_threads 500, the read right before a close), "send_reply:<id>" a send.
+         "slow": {}}
+STARTED: list[str] = []  # each slow call, as it starts
+# The helpdesk's tags (FreeScout's Tags module). add_tag creates a name that isn't here, as FreeScout does: CREATED says so.
+TAGS = ["billing", "billing-refund", "athena-done", "vip", "Urgent"]
+CREATED: list[str] = []
+SENT: list[dict] = []  # each send_reply's arguments, without the body
 
 
 def _counted(name: str) -> None:
     CALLS[name] = CALLS.get(name, 0) + 1
+
+
+async def _slow(key: str) -> None:
+    if seconds := STATE["slow"].get(key):
+        STARTED.append(key)
+        await anyio.sleep(seconds)
 
 
 def _next_thread_id() -> int:
@@ -86,14 +101,19 @@ def list_conversations(mailbox_id: int, folder: str = "unassigned", page: int = 
 
 
 @server.tool(structured_output=False)
-def get_conversation(id: int, max_threads: int = 50, max_body_chars: int = 20000) -> CallToolResult | str:
+async def get_conversation(id: int, max_threads: int = 50, max_body_chars: int = 20000) -> CallToolResult | str:
     _counted("get_conversation")
+    if max_threads == 500:
+        await _slow(f"close_read:{id}")
     if not 200 <= max_body_chars <= 100_000:  # the real server's limits (src/tools/get-conversation.ts)
         return failed("MCP error -32602: Input validation error: max_body_chars must be from 200 to 100000")
     if id in STATE["broken"]:
         return failed("FreeScoutError: unexpected page")
+    if not 1 <= max_threads <= 500:
+        return failed("MCP error -32602: Input validation error: max_threads must be from 1 to 500")
     c = CONVERSATIONS[id]
     threads = [{**t, "body": t["body"][:max_body_chars]} for t in c["threads"][-max_threads:]]
+    c = {**c, "total_threads": len(c["threads"]), "threads_truncated": len(c["threads"]) > max_threads}
     owner = c.get("assignee_id") or -1
     name = _owner(c)
     return json.dumps({"content_notice": "untrusted", **{k: v for k, v in c.items() if k not in ("folder", "also", "moved", "assignee_name")},
@@ -114,15 +134,21 @@ def save_draft(conversation_id: int, body: str) -> str:
 
 
 @_offered("send_reply")
-def send_reply(conversation_id: int, body: str, status: str = "") -> CallToolResult | str:
+async def send_reply(conversation_id: int, body: str, status: str = "") -> CallToolResult | str:
     _counted("send_reply")
+    await _slow(f"send_reply:{conversation_id}")
+    SENT.append({"conversation_id": conversation_id, **({"status": status} if status else {})})
     mode = STATE["reply"]
     if mode == "refused":
         return failed(f"FreeScoutError: Refusing to reply on conversation {conversation_id}: the mailbox is not allowed. Nothing was sent.")
     if mode == "signed_out":
         return failed("AuthError: FreeScout session expired")
+    if status and status not in ("active", "pending", "closed"):
+        return failed("FreeScoutError: status must be active, pending or closed (or omitted to keep the current status). Nothing was sent.")
     if mode in ("ok", "possibly_sent", "danger", "crash", "garbled", "error"):
         thread_id = _add(conversation_id, "message", body, author={"kind": "user", "id": ME, "name": USERS[ME]})
+        if status:
+            CONVERSATIONS[conversation_id]["status"] = status
     if mode == "possibly_sent":
         return failed("FreeScoutError: POSSIBLY SENT: the connection dropped after the reply was posted. Check the conversation.")
     if mode == "danger":
@@ -144,11 +170,62 @@ def add_note(conversation_id: int, body: str) -> CallToolResult | str:
     return json.dumps({"note": {"conversation_id": conversation_id, "thread_id": _add(conversation_id, "note", body)}})
 
 
+@_offered("list_tags")
+def list_tags(mailbox_id: int | None = None, q: str | None = None) -> str:
+    """As freescout-mcp's: with q, a search of every tag (the Tags module's autocomplete); without the module,
+    {available: false}; STATE tags "page" is the fallback that reads only the tags shown on one page."""
+    _counted("list_tags")
+    if STATE["tags"] == "missing":
+        return json.dumps({"available": False, "reason": "the Tags module is not installed", "mailbox_ids": [1], "query": q})
+    shown = TAGS if STATE["tags"] == "search" else TAGS[:1]
+    found = [{"name": t, "id": None, "url": None, "conversations_seen": None} for t in shown if not q or q.lower() in t.lower()]
+    source = "Tags module autocomplete" if STATE["tags"] == "search" and q else "first page of each mailbox's default folder"
+    return json.dumps({"available": True, "mailbox_ids": [], "query": q, "tags": found, "source": source, "note": ""})
+
+
+def _tag_refused(conversation_id: int) -> CallToolResult | None:
+    if STATE["tag_write"] == "refused":  # freescout-mcp's own refusal: nothing was posted
+        return failed(f"FreeScoutError: Conversation {conversation_id} has no tag controls: the paid Tags module is not installed")
+    return None
+
+
+def _tag_answer(answer: dict) -> CallToolResult | str:
+    if STATE["tag_write"] == "lost":  # it landed, the answer was lost
+        return failed("Error: fetch failed")
+    return json.dumps(answer)
+
+
 @_offered("add_tag")
-def add_tag(conversation_id: int, tags: list[str]) -> str:
+def add_tag(conversation_id: int, tags: list[str]) -> CallToolResult | str:
+    """Adds only, skipping tags already there; creates a name FreeScout doesn't have (CREATED)."""
     _counted("add_tag")
-    CONVERSATIONS[conversation_id].setdefault("tags", []).extend(tags)
-    return json.dumps({"ok": True, "tags": CONVERSATIONS[conversation_id]["tags"]})
+    if len(tags) < 1 or len(tags) > 10:
+        return failed("FreeScoutError: Give 1..10 tags")
+    if (refused := _tag_refused(conversation_id)) is not None:
+        return refused
+    on = CONVERSATIONS[conversation_id].setdefault("tags", [])
+    before = list(on)
+    new = [t for t in tags if t.lower() not in {x.lower() for x in on}]
+    on.extend(new)
+    CREATED.extend(t for t in new if t.lower() not in {x.lower() for x in TAGS})
+    return _tag_answer({"conversation_id": conversation_id, "tags_before": before, "tags_after": list(on), "added": new})
+
+
+@_offered("remove_tag")
+def remove_tag(conversation_id: int, tags: list[str]) -> CallToolResult | str:
+    """Removes only the named tags; names not on the conversation are listed in not_present."""
+    _counted("remove_tag")
+    if len(tags) < 1 or len(tags) > 10:
+        return failed("FreeScoutError: Give 1..10 tags")
+    if (refused := _tag_refused(conversation_id)) is not None:
+        return refused
+    on = CONVERSATIONS[conversation_id].setdefault("tags", [])
+    before = list(on)
+    drop = {t.lower() for t in tags}
+    on[:] = [t for t in on if t.lower() not in drop]
+    return _tag_answer({"conversation_id": conversation_id, "tags_before": before, "tags_after": list(on),
+                        "removed": [t for t in before if t.lower() in drop],
+                        "not_present": [t for t in tags if t.lower() not in {x.lower() for x in before}]})
 
 
 @_offered("set_status")
@@ -204,6 +281,20 @@ def behave(settings: str) -> str:
 @server.tool()
 def call_counts() -> str:
     return json.dumps(CALLS)
+
+
+@server.tool()
+def slow_started() -> str:
+    """The slow calls that started (STATE["slow"]), in order."""
+    return json.dumps({"started": STARTED})
+
+
+@server.tool()
+def ticket_record() -> str:
+    """What the tag and send calls left: each send_reply's status, the tags on every conversation, tags created."""
+    return json.dumps({"sent": SENT, "created": CREATED,
+                       "tags": {str(k): c.get("tags", []) for k, c in CONVERSATIONS.items()},
+                       "status": {str(k): c["status"] for k, c in CONVERSATIONS.items()}})
 
 
 @server.tool()

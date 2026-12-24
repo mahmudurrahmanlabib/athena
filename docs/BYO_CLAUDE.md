@@ -91,7 +91,7 @@ Then run `/mcp` in Claude Code and choose **athena → Authenticate**.
 | Operator | `search_knowledge`, `my_goals` |
 
 - **Scope:** everything is limited to your teams' products when per-team access is on (`team_scope`). Another team's case is "unknown case".
-- **`approve_draft`:** goes through the same dispatcher as the console. It approves only up to your level on that product, and binds to the revision and hash you reviewed (`my_queue` shows them).
+- **`approve_draft`:** goes through the same dispatcher as the console. It approves only up to your level on that product, and binds to the revision and hash you reviewed (`my_queue` shows them). A draft that closes the helpdesk ticket or changes its tags is refused here: a person approves it in Athena. `my_queue` marks it `approve_in_athena`, with its `console_url` instead of a `content_hash`.
 - **`draft_reply`:** creates a draft authored by you. It still needs a reviewer, and if it's L5, a reviewer other than you.
 - **`my_goals`:** returns today's quests. Goals (PRD R16) come with Phase 4.
 - **`find_case` and `submit_investigation`** (reviewers, with `features: {external_investigation: true}`): for your own

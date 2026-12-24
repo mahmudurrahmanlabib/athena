@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 
-from .. import attachments, model_health, observability, permissions, verification
+from .. import attachments, model_health, observability, permissions, ticket_changes, verification
 from ..connectors.base import WebhookReply
 from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, Product, now
 from ..dispatch import DispatchError
@@ -95,6 +95,9 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     templates.env.filters["confidence_line"] = lambda d: confidence_line(  # the same words as on the chat cards
         {"confidence": d.confidence, "evidence": d.evidence, "verification": verification.view(d)})
     templates.env.filters["verification_view"] = verification.view  # the claim check of a draft's revision, if one ran
+    templates.env.filters["ticket_line"] = ticket_changes.line  # issue 178: what a reply does to its helpdesk ticket
+    # The ticket controls a reviewer gets on a draft: only what its connection allows (the same rule as the chat app's card)
+    templates.env.globals["ticket_view"] = lambda d: ticket_changes.view(athena.connectors.get(d.connector), d.kind, d.meta)
 
     @app.middleware("http")
     async def _revalidate_static(request: Request, call_next: Any) -> Response:
@@ -457,10 +460,20 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     async def api_edit(draft_id: str, payload: dict[str, Any], r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
         acting(r)
         try:
-            d = athena.dispatcher.edit(draft_id, body=payload["body"], subject=payload.get("subject"), editor=r.id)
-        except (DispatchError, KeyError) as e:
+            body = payload["body"]
+            ticket = await ticket_edit(draft_id, payload, r.id)
+            d = athena.dispatcher.edit(draft_id, body=body, subject=payload.get("subject"), editor=r.id, ticket=ticket)
+        except (DispatchError, KeyError, ValueError) as e:
             raise HTTPException(409, str(e)) from e
         return athena.dispatcher.describe(d)
+
+    async def ticket_edit(draft_id: str, given: dict[str, Any], editor: str) -> tuple[dict[str, Any], list[str]] | None:
+        """Issue 178: a reviewer's change to whether the reply closes the ticket and which tags it sets, checked against
+        the helpdesk before the new revision is made. The edit's own checks come first (scope, pending, kind), so
+        nobody reads a helpdesk's tags through a draft they can't edit. Raises ValueError for a tag the helpdesk
+        doesn't have."""
+        old = athena.dispatcher.editable(draft_id, editor)
+        return await ticket_changes.revise(athena.connectors.get(old.connector), old.kind, old.meta, given)
 
     @app.get("/api/metrics")
     async def api_metrics(days: int = 7, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
@@ -729,6 +742,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     @app.post("/ui/drafts/{draft_id}/{verb}")
     async def ui_decide(draft_id: str, verb: str, request: Request, revision: int = Form(0), body: str = Form(""),
                         note: str = Form(""), token: str = Form(""), content_hash: str = Form(""),
+                        ticket_form: str = Form(""), close_ticket: str = Form(""), tags_add: str = Form(""), tags_remove: str = Form(""),
                         r: Reviewer = Depends(reviewer)) -> RedirectResponse:
         check_csrf(r, token)
         acting(r)
@@ -740,11 +754,13 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             elif verb == "reject":
                 await athena.dispatcher.reject(draft_id, r.id, note=note, via="web")
             elif verb == "edit":
-                athena.dispatcher.edit(draft_id, body=body, editor=r.id)
+                # The card's ticket fields come only on a draft whose connection can change the ticket (_draft.html)
+                given = {"close_ticket": close_ticket, "tags_add": tags_add, "tags_remove": tags_remove} if ticket_form else {}
+                athena.dispatcher.edit(draft_id, body=body, editor=r.id, ticket=await ticket_edit(draft_id, given, r.id))
             else:
                 raise HTTPException(404)
-        except DispatchError as e:
-            return RedirectResponse(f"{back}?error={e}", status_code=303)
+        except (DispatchError, ValueError) as e:  # a tag name may hold & or #: the message goes in encoded
+            return RedirectResponse(f"{back}?{urlencode({'error': str(e)})}", status_code=303)
         return RedirectResponse(back, status_code=303)
 
     from . import knowledge as knowledge_web  # everyday slice: /knowledge; /account/profile, hours, calendar
