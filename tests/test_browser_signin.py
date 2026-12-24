@@ -22,7 +22,7 @@ from test_browser_service import RUN, Site, executable, make, ref_of, refused, s
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy" / "browser"))
 
 from athena_browser.netguard import Policy  # noqa: E402
-from athena_browser.signin import Secrets, forms_of, kind_of  # noqa: E402
+from athena_browser.scrub import Secrets, forms_of  # noqa: E402
 
 PASSWORD = "correct horse+battery/9"
 SEED = "JBSWY3DPEHPK3PXP"
@@ -127,8 +127,8 @@ async def test_a_code_with_one_box_per_digit_is_filled_in(site: Site, make: Any)
 
 
 async def test_a_code_that_was_used_already_is_never_sent_again(monkeypatch: pytest.MonkeyPatch) -> None:
-    from athena_browser import signin
-    from athena_browser.signin import Login, SignIn
+    signin = pytest.importorskip("athena_browser.signin", reason="Playwright is not installed", exc_type=ImportError)
+    Login, SignIn = signin.Login, signin.SignIn
 
     at = [1000 * 30 + 5.0]
     work = SignIn(None, Login("u", "n", PASSWORD, None, {1001: "111111"}, True), Secrets(time.monotonic), clock=lambda: at[0])  # type: ignore[arg-type]
@@ -235,7 +235,8 @@ async def test_plain_http_gets_no_password_unless_private_addresses_are_allowed(
 @pytest.mark.parametrize("about", [{"type": "search"}, {"type": "text", "name": "q"}, {"type": "text", "role": "searchbox"}, {"type": "text", "words": "Zip code"},
                                    {"type": "text", "words": "Promo code"}, {"tag": "textarea", "words": "Email"}, {"type": "password", "off": True}])
 def test_a_search_box_or_another_field_is_never_taken_for_a_sign_in_field(about: dict[str, Any]) -> None:
-    assert kind_of({"tag": "input", "type": "", "name": "", "id": "", "auto": "", "role": "", "words": "", "off": False, "one": False, **about}) == ""
+    signin = pytest.importorskip("athena_browser.signin", reason="Playwright is not installed", exc_type=ImportError)
+    assert signin.kind_of({"tag": "input", "type": "", "name": "", "id": "", "auto": "", "role": "", "words": "", "off": False, "one": False, **about}) == ""
 
 
 # ----- typed by reference, after an approval ---------------------------------------------------------------------------------

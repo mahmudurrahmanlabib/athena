@@ -25,8 +25,9 @@ from playwright.async_api import Error as PlaywrightError
 
 from .netguard import Policy, Refused, check_url
 from .proxy import PolicyProxy
+from .scrub import Secrets
 from .signin import SHOWN as SHOWN_TEXT
-from .signin import Login, Secrets, SignIn, SignInProblem, Sites, keep_inside
+from .signin import Login, SignIn, SignInProblem, Sites, keep_inside
 
 log = logging.getLogger("athena.browser")
 
