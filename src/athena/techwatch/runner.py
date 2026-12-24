@@ -18,7 +18,7 @@ from ..db_techwatch import VulnItem
 from ..owner_sla import send_private
 from ..ownership import owner_now
 from .advisories import SEVERITY_TO_CASE, Advisory, Affected, Verdict, classify
-from .sources import SourceError, Sources, fetch_manifests
+from .sources import SourceError, Sources, fetch_manifests, manifest_path
 from .stack import ManifestError, StackItem, merge, stack_from_files
 
 if TYPE_CHECKING:
@@ -88,6 +88,10 @@ class TechWatch:
             raise ValueError(f"'{security_owner}' is not a known person")
         if sources_off is not None and set(sources_off) - {"osv", "ghsa", "nvd", "feeds"}:
             raise ValueError("sources_off takes osv, ghsa, nvd and feeds")
+        if manifests is not None and not (isinstance(manifests, list) and all(isinstance(m, str) for m in manifests)):
+            raise ValueError("manifests is a list of file paths, like composer.json")
+        if bad := [m for m in manifests or [] if m.strip() and manifest_path(m) is None]:
+            raise ValueError(f"'{bad[0][:120]}' is not a file path inside the repository")
         with self.db.session() as s:
             product = s.get(Product, product_id)
             if product is None:

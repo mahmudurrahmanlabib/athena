@@ -133,6 +133,12 @@ class Sources:
             raise SourceError("an internal_kb source is always trust: internal")
         if schedule not in SCHEDULES:
             raise SourceError(f"schedule must be one of {', '.join(SCHEDULES)}")
+        if (asked := (settings or {}).get("requested_schedule")) is not None and asked not in SCHEDULES:  # one that waits for approval
+            raise SourceError(f"schedule must be one of {', '.join(SCHEDULES)}")
+        for key in ("exclude", "include"):
+            patterns = (settings or {}).get(key)
+            if patterns is not None and not (isinstance(patterns, list) and all(isinstance(x, str) for x in patterns)):
+                raise SourceError(f'settings.{key} is a list of patterns, like ["drafts/*"]')
         url = (url or "").strip() or None
         mcp_server = (mcp_server or "").strip() or None
         if url and urlparse(url).scheme not in ("http", "https"):
@@ -160,6 +166,15 @@ class Sources:
             s.add(src)
         self.db.audit(self.org_id, actor or "athena", "source.added", source_id=src.id, product_id=product_id, kind=kind, url=url)
         return src
+
+    def approve(self, source_id: str, *, actor: str) -> None:
+        """A source that waited may be read from now on, on the schedule it was proposed with."""
+        with self.db.session() as s:
+            row = s.get(ProductSource, source_id)
+            settings = {k: v for k, v in (row.settings or {}).items() if k not in ("requested_schedule", "pending_approval")}
+            row.schedule = (row.settings or {}).get("requested_schedule", "nightly")
+            row.settings = settings
+        self.db.audit(self.org_id, actor, "source.approved", source_id=source_id)
 
     def list(self, product_id: str) -> list[ProductSource]:
         with self.db.session() as s:

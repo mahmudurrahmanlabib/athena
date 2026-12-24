@@ -34,7 +34,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import select
 from starlette.routing import Match
 
-from .. import chat_voice, health, permissions
+from .. import chat_voice, health, permissions, product_reach
 from ..accounts import AccountError
 from ..connector_forms import CUSTOMER_TYPES, TEAM_TYPES, FormField
 from ..connector_store import row as connector_row
@@ -916,25 +916,37 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
     @app.post(f"{BASE}/github/projects", include_in_schema=False)
     async def github_projects(request: Request, p: Principal = Depends(manager)) -> Response:
         """Each project's repo (its github_repo source) and how its issues are filed (settings.issue_level 3 or 2)."""
-        from ..db_sources import ProductSource
+        from ..db_sources import ProductSource, approved
+        from ..issues import _repo_from_url
         from ..sources import SourceError
 
         data = await form_of(request, p)
+        wanted = {x.id: _repo(str(data.get(f"repo_{x.id}") or "")) for x in products() if f"repo_{x.id}" in data}
+        new = [repo for pid, repo in wanted.items() if repo and repo != project_repo(pid)[1]]
+        if new and (refused := product_reach.repos_refusal(athena, athena.identity.get(p.id) or p, new)):
+            return back(f"{BASE}/github", error=refused)
         for product in products():
             level = str(data.get(f"level_{product.id}") or "")
             if level in ("2", "3") and int(level) != int((product.settings or {}).get("issue_level") or 3):
                 set_product(product.id, p.id, issue_level=int(level))
-            if f"repo_{product.id}" not in data:
+            if product.id not in wanted:
                 continue
-            repo = _repo(str(data.get(f"repo_{product.id}") or ""))
+            repo = wanted[product.id]
             source_id, current = project_repo(product.id)
             if repo == current:
+                continue
+            waiting = next((x for x in athena.sources.list(product.id) if repo and x.kind == "github_repo" and not approved(x)
+                            and (_repo_from_url(x.url or "") or "").lower() == repo.lower()), None)
+            if waiting is not None and source_id is None:  # someone proposed this very repository: saving it here approves it
+                athena.sources.approve(waiting.id, actor=p.id)
                 continue
             if source_id is not None:
                 with athena.db.session() as s:
                     src = s.get(ProductSource, source_id)
                     if repo:
                         src.url = f"https://github.com/{repo}"
+                        if waiting is not None:  # the proposal for the same repository has nothing left to ask
+                            s.delete(s.get(ProductSource, waiting.id))
                     elif not (src.settings or {}).get("docs"):
                         s.delete(src)
                 athena.db.audit(athena.config.organization_id, p.id, "source.updated", source_id=source_id, product_id=product.id,

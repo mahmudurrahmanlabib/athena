@@ -8,6 +8,7 @@ import importlib
 import re
 from typing import Any
 
+import httpx
 import pytest
 from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
@@ -19,6 +20,7 @@ from athena.accounts import NotAllowed
 from athena.automation.levels import LevelNotAllowed
 from athena.config import McpServerConfig
 from athena.db import AuditEvent, Case, Knowledge, Product
+from athena.db_connectors import ConnectorRecord
 from athena.db_sources import ProductSource
 from athena.events import InboundEvent
 from athena.identity import CLI
@@ -26,6 +28,7 @@ from athena.permissions import DEFAULTS, PermissionStore
 from athena.products import product_for_repo
 from athena.runtime import Athena
 from athena.scope import scope_for
+from athena.techwatch.sources import fetch_manifests
 from athena.tooling import ToolContext
 from athena.tools import _product_repos
 from athena.web import knowledge as knowledge_page
@@ -175,7 +178,8 @@ def test_a_reset_and_another_roles_choice_dont_hold_the_new_defaults_back(athena
     assert athena.db.kv_get("permissions", "roles") is None
 
 
-@pytest.mark.parametrize("stored", [None, [], {"engineer": None}, {"engineer": {}}, {"engineer": {"perms": None, "cap": 2}}])
+@pytest.mark.parametrize("stored", [None, [], {"engineer": None}, {"engineer": {}}, {"engineer": {"perms": None, "cap": 2}},
+                                    {"engineer": {"perms": {"products": "no"}}}])
 def test_the_upgrade_survives_malformed_records_and_keeps_the_choice(athena, stored):
     athena.db.audit("test", "ada", "permissions.updated", changes="?")
     with athena.db.session() as s:
@@ -187,8 +191,8 @@ def test_the_upgrade_survives_malformed_records_and_keeps_the_choice(athena, sto
 
 
 def test_the_upgrade_leaves_a_stored_engineer_entry_alone(athena):
-    PermissionStore(athena.db).save({"engineer": {"perms": {"settings": True}}}, actor=athena.identity.get("ada"))
-    before = athena.db.kv_get("permissions", "roles")
+    before = {"engineer": {**DEFAULTS["engineer"].as_dict(), "cap": 2}}  # as earlier versions saved one: every switch
+    athena.db.kv_set("permissions", "roles", before)
     _saved(athena, products=False)
     _after_upgrade(athena)
     assert athena.db.kv_get("permissions", "roles") == before
@@ -290,6 +294,10 @@ def test_an_inbox_that_also_serves_a_hidden_product_stays_and_the_form_still_sav
     assert _owner(athena, "dokan-desk") == _owner(athena, "spare-chat") == klasio and _settings(athena, "klasio")["slack_channel"] == "#klasio"
     r = _access(sam, klasio, ["klasio-chat"])  # they couldn't add it back, so they can't take it off
     assert _refused(r) and _owner(athena, "dokan-desk") == klasio and _owner(athena, "spare-chat") == klasio
+    with athena.db.session() as s:  # its address says as much as its name
+        row = s.get(ConnectorRecord, athena.connector_store.get("dokan-desk").record.id)
+        row.settings = {**row.settings, "base_url": "https://help.dokan.example"}
+    assert "help.dokan.example" in clients("kim").get("/products").text
     assert "dokan" not in sam.get("/products").text.lower()
     assert not _refused(_access(clients("kim"), klasio, ["klasio-chat"])) and _owner(athena, "dokan-desk") is None
 
@@ -761,3 +769,66 @@ def test_the_rule_is_checked_against_the_persons_products_now(athena):
         athena.access.set_user_projects("sam", [_pid(athena, "dokan")], by="sam")
     with athena.db.session() as s:
         assert len(list(s.scalars(select(Product)))) == 2
+
+
+@pytest.mark.parametrize("path", ["%2e%2e/%2e%2e/dokan/contents/composer.json", "../../dokan/contents/x", "a?ref=x", "a#b", "a\\..\\b", "./a"])
+async def test_a_tech_watch_manifest_path_never_leaves_its_repository(athena, clients, path):
+    r = clients("sam").put("/api/techwatch/products/klasio", json={"manifests": [path]})
+    assert r.status_code == 400 and not _settings(athena, "klasio").get("techwatch")
+    asked: list[str] = []
+
+    def github(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        return httpx.Response(200, text="{}")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(github)) as http:  # one saved before this was checked
+        await fetch_manifests(http, "acme/klasio", token="fake", paths=[path, "my app/composer.json"])
+    assert asked == ["https://api.github.com/repos/acme/klasio/contents/my%20app/composer.json"]
+
+
+@pytest.mark.parametrize("manifests", ["composer.json", [5], {"a": 1}])
+def test_tech_watch_manifests_must_be_a_list_of_paths(athena, clients, manifests):
+    assert clients("sam").put("/api/techwatch/products/klasio", json={"manifests": manifests}).status_code == 400
+
+
+@pytest.mark.parametrize("wrong", [{"schedule": ["nightly"]}, {"schedule": "bogus"}, {"settings": {"exclude": 5}},
+                                   {"settings": {"include": [1]}}])
+def test_a_malformed_source_is_refused_when_added_even_if_it_would_wait(athena, clients, wrong):
+    klasio = _pid(athena, "klasio")
+    r = clients("sam").post(f"/api/products/{klasio}/sources", json={"kind": "github_repo", "url": "https://github.com/acme/new", **wrong},
+                            headers={"X-CSRF-Token": _token(clients("sam"))})
+    assert r.status_code == 400 and athena.sources.list(klasio) == []
+    assert clients("ada").get("/knowledge?tab=sources").status_code == 200
+
+
+def test_saving_a_proposed_repository_in_connections_approves_it(athena, clients):
+    klasio, path = _pid(athena, "klasio"), "/settings/connections/github/projects"
+    waits = product_reach.proposed("sam", "weekly")
+    athena.sources.add(klasio, kind="github_repo", url="https://github.com/acme/new", schedule="manual", settings=waits, actor="sam")
+    assert "error=" not in _post(clients("ada"), path, **{f"repo_{klasio}": "Acme/New"}).headers["location"]
+    [src] = athena.sources.list(klasio)
+    assert src.schedule == "weekly" and not (src.settings or {}).get("pending_approval")
+    # changing the repository to one that waits leaves one source, not two
+    athena.sources.add(klasio, kind="github_repo", url="https://github.com/acme/next", schedule="manual", settings=waits, actor="sam")
+    _post(clients("ada"), path, **{f"repo_{klasio}": "acme/next"})
+    assert [x.url for x in athena.sources.list(klasio)] == ["https://github.com/acme/next"]
+
+
+def test_an_engineer_who_manages_connections_cant_approve_their_own_repository_there(athena, clients):
+    athena.permissions.save({"engineer": {"perms": {"connections": True}}}, actor=athena.identity.get("ada"))
+    klasio, path = _pid(athena, "klasio"), "/settings/connections/github/projects"
+    athena.sources.add(_pid(athena, "dokan"), kind="github_repo", url="https://github.com/acme/dokan", actor=CLI)
+    athena.sources.add(klasio, kind="github_repo", url="https://github.com/acme/new", schedule="manual",
+                       settings=product_reach.proposed("sam", "nightly"), actor="sam")
+    for repo in ("acme/new", "acme/dokan", "acme/unused"):
+        assert _refused(_post(clients("sam"), path, **{f"repo_{klasio}": repo, f"level_{klasio}": "2"})), repo
+    [src] = athena.sources.list(klasio)
+    assert src.settings["pending_approval"] and "issue_level" not in _settings(athena, "klasio")
+
+
+def test_changing_only_the_cap_doesnt_give_engineers_every_product_when_team_scope_goes_off(athena):
+    ada = athena.identity.get("ada")
+    athena.permissions.save({"engineer": {"perms": {"goals": False}, "cap": 2}}, actor=ada)
+    unscoped = PermissionStore(athena.db, per_product=False).read()["engineer"]
+    assert unscoped.cap == 2 and not any(unscoped.perms[k] for k in OWN)
+    assert athena.permissions.read()["engineer"].perms == {**DEFAULTS["engineer"].perms, "goals": False}

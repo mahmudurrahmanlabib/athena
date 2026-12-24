@@ -540,13 +540,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             refused = approval_refusal(athena.identity.get(p.id) or p, src)
             if refused:
                 raise HTTPException(403, refused)
-            settings = dict(src.settings or {})
-            schedule = settings.pop("requested_schedule", "nightly")
-            settings.pop("pending_approval", None)
-            with athena.db.session() as s:
-                row = s.get(ProductSource, source_id)
-                row.settings, row.schedule = settings, schedule
-            athena.db.audit(org, p.id, "source.approved", source_id=source_id)
+            athena.sources.approve(source_id, actor=p.id)
         elif verb != "sync":
             raise HTTPException(404)
         elif (src.settings or {}).get("pending_approval"):

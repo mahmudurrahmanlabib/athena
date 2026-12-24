@@ -248,7 +248,7 @@ class PermissionStore:
 
     def _write(self, after: dict[str, RoleConfig], before: dict[str, RoleConfig], *, actor: Any, action: str) -> list[dict[str, Any]]:
         changed = diff(before, after)
-        stored = {r: after[r].as_dict() for r in CONFIGURABLE if after[r] != self.base[r]}
+        stored = {r: self._choices(r, after[r]) for r in CONFIGURABLE if after[r] != self.base[r]}
         self.db.kv_set(NS, KEY, stored)
         moved = {}
         for role in CONFIGURABLE:
@@ -260,6 +260,12 @@ class PermissionStore:
             extra = {"moved": {r: n for r, n in moved.items() if n}} if any(moved.values()) else {}
             self.db.audit(self.org_id, who, action, changes=changed, **extra)
         return changed
+
+    def _choices(self, role: str, config: RoleConfig) -> dict[str, Any]:
+        """What to store for a role: its cap, and the switches that aren't at their default. One at its default isn't
+        written down as an Admin's choice, or it would stay on for every product when team_scope is turned off."""
+        return {"perms": {k: on for k, on in config.as_dict()["perms"].items()
+                          if on != self.base[role].perms[k] or on != DEFAULTS[role].perms[k]}, "cap": config.cap}
 
     def _raise_levels(self, role: str, old: int, new: int) -> int:
         """People at the role's old cap move up with it (an Admin's narrower level for one person stays)."""

@@ -6,6 +6,7 @@ import logging
 import re
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -131,20 +132,26 @@ class Sources:
 
 # ----- repo manifests through GitHub ---------------------------------------------------
 
+def manifest_path(path: str) -> str | None:
+    """A manifest's path inside its repository, or None when it could lead somewhere else (another repository, another request)."""
+    clean = path.strip().lstrip("/")
+    return clean if clean and not re.search(r"[%?#\\\x00-\x1f]", clean) and not {".", ".."} & set(clean.split("/")) else None
+
+
 async def fetch_manifests(http: httpx.AsyncClient, repo: str, *, token: str | None, paths: list[str] | None = None,
                           ref: str | None = None) -> dict[str, str]:
     """Raw text of each manifest the repo has (root-level ones by default). Missing files are skipped."""
-    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or {".", ".."} & set(repo.split("/")):
         raise SourceError(f"'{repo}' is not an owner/repo name")
     headers = {"Accept": "application/vnd.github.raw+json", "X-GitHub-Api-Version": "2022-11-28"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     files: dict[str, str] = {}
     for path in paths or list(MANIFEST_NAMES):
-        clean = path.strip().lstrip("/")
-        if not clean or ".." in clean.split("/"):
+        clean = manifest_path(path)
+        if clean is None:
             continue
-        r = await http.get(f"{GITHUB_API}/repos/{repo}/contents/{clean}", params={"ref": ref} if ref else None, headers=headers)
+        r = await http.get(f"{GITHUB_API}/repos/{repo}/contents/{quote(clean)}", params={"ref": ref} if ref else None, headers=headers)
         if r.status_code == 404:
             continue
         _check(r, f"GitHub {repo}/{clean}")

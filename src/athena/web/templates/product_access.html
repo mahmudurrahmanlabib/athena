@@ -65,7 +65,7 @@
     {% if members %}<ul class="list">{% for m in members %}<li class="row">{{ ui.avatar(m.user, 32) }}<span class="row-main"><span class="row-title">{{ m.name }}</span><span class="row-meta">{{ m.reach }}</span></span></li>{% endfor %}</ul>
     {% else %}<p class="pj-muted">Only Admins so far.</p>{% endif %}
     <h3 class="eyebrow">Inboxes</h3>
-    {% if attached %}<ul class="list">{% for i in attached %}<li class="row">{% if i.brand %}{{ ui.brand_tile(i.brand, 28) }}{% else %}{{ ui.tile('inbox', 'sm') }}{% endif %}<span class="row-main"><span class="row-title">{{ i.label }}</span><span class="row-meta">{{ i.name }}</span></span></li>{% endfor %}</ul>
+    {% if attached %}<ul class="list">{% for i in attached %}<li class="row">{% if i.brand %}{{ ui.brand_tile(i.brand, 28) }}{% else %}{{ ui.tile('inbox', 'sm') }}{% endif %}<span class="row-main"><span class="row-title">{{ i.label }}</span><span class="row-meta">{{ i.title or i.blocked }}</span></span></li>{% endfor %}</ul>
     {% else %}<p class="pj-muted">No inbox attached yet.</p>{% endif %}
     <ul class="pj-kv">
       <li><span class="k">Team chat channel</span><span class="v">{{ (p.settings or {}).get('slack_channel') or 'Not set' }}</span></li>
