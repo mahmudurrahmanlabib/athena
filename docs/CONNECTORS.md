@@ -231,7 +231,7 @@ no change: the reply is sent plain and the audit log has `dispatch.ticket_unread
     "This ticket has customer messages older than the ones shown here, so it can't be closed from here. A person can
     close it in FreeScout.", and a run Athena starts from that record records nothing. Both connectors.
   - Some customer messages have no FreeScout thread: a survey rating or comment given on the survey page, a review
-    opt-out from a channel without message ids, a verified voice caller's note, a call transcript, a voice callback
+    opt-out, a verified voice caller's note, a call transcript, a voice callback
     request. A call carries the voice system's id, not a FreeScout thread's: Athena counts a customer message as from
     FreeScout only when its id is a FreeScout thread id (a whole number) and it came in through the case's own
     connection. An event posted to `/api/events` without a message id is stored under Athena's own event id
@@ -248,7 +248,8 @@ no change: the reply is sent plain and the audit log has `dispatch.ticket_unread
     or a review opt-out the customer emails in FreeScout is kept without its thread (as Athena reads it: for a survey answer the
     rating and a comment cut at 2,000 characters, without quoted text or anything below it; for an opt-out the message
     cut at 2,000 characters), so Athena can't close that ticket: FreeScout has a thread the writer's record
-    doesn't, and a person closes it. Only the draft's own case is
+    doesn't, and a person closes it. The close is then skipped as "the customer wrote after this reply's writer read
+    the ticket", even when the writer was shown that answer: there is no other message to look for. Only the draft's own case is
     checked: a message on another Athena case of the same conversation isn't. With `allow_close_on_send` off a draft
     stores no record of what it was read from and nothing is looked at.
   - **A draft that waits for approval before the tool runs** (a product that asks before `draft_reply`): the record
