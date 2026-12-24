@@ -523,3 +523,27 @@ def test_an_admin_gone_while_their_form_arrives_allows_no_public_repository(cons
     assert r.status_code == 403
     settings = athena.sources.get(src.id).settings or {}
     assert "store_public" not in settings and settings.get("store_folder") != "kb"
+
+
+def test_only_an_admin_adds_a_source_that_saves_to_a_public_repository(console, signed_in):
+    athena, _, src = console
+    lead, admin, product = signed_in("nadia@example.com"), signed_in("ada@example.com"), pid(athena)
+    api, body = f"/api/products/{product}/sources", {"kind": "internal_kb", "url": "https://github.com/acme/open"}
+    r = lead.post(api, json={**body, "settings": {"store": True, "store_public": True}})
+    assert r.status_code == 403 and "only an Admin" in r.json()["detail"]
+    r = lead.post(f"/ui/products/{product}/sources", data={"token": token(lead), **body, "settings": '{"store_public": true}'},
+                  follow_redirects=False)
+    assert "store_public" in said(r)
+    assert [s.id for s in athena.sources.list(product)] == [src.id]
+    assert lead.post(api, json={**body, "settings": {"store": True, "exclude": ["drafts/*"]}}).status_code == 201
+    r = admin.post(api, json={"kind": "internal_kb", "url": "https://github.com/acme/public", "settings": {"store_public": True}})
+    assert r.status_code == 201 and athena.sources.get(r.json()["id"]).settings == {"store_public": True}
+
+
+@pytest.mark.parametrize("settings", [{"pending_approval": False}, {"proposed_by": "nadia"}, {"requested_schedule": "x"},
+                                      {"uploads": True}, ["store_public"], "[1]"])
+def test_nobody_sends_the_settings_athena_writes_on_a_source_herself(console, signed_in, settings):
+    athena, _, src = console
+    r = signed_in("ada@example.com").post(f"/api/products/{pid(athena)}/sources", json={
+        "kind": "docs", "url": "https://docs.example.com", "settings": settings})
+    assert r.status_code == 400 and [s.id for s in athena.sources.list(pid(athena))] == [src.id]

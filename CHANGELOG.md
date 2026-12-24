@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Only an Admin lets knowledge into a public repository
+
+- **Fixed:** a Lead could add a source with `store_public` through `POST /api/products/{id}/sources` or the product page's *Settings (JSON)*, although Knowledge → Sources keeps that choice for Admins. Both now refuse it, and nobody can send the settings Athena writes herself (`pending_approval`, `requested_schedule`, `proposed_by`, `uploads`). Sources that already have `store_public` keep it: an Admin can check them in Knowledge → Sources.
+
 ### The first reply goes out at once, the next one waits for you
 
 - **First reply** (`features: {first_reply: true}`, off by default): a new ticket or chat nobody owns goes to `first_reply.person`, and the customer hears back in their name. An answer that auto-send clears is the first reply; otherwise a short fixed text goes out and the answer waits for approval. `auto_send: {first_reply_only: true}` keeps every later message for a person.
