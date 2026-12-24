@@ -499,9 +499,10 @@ def case_read(athena: Athena, case_id: str, *, messages: int = 30
     """The case record, and for a close on send (issue 178) the helpdesk threads behind it: those older than the
     newest `messages` (not in the record), and those of the messages it shows, newest first ("" for one without a
     helpdesk id). Then, beside the shown threads, the customer's messages from outside the case's helpdesk, by
-    Message.id, "" for every other message: one with no id (a survey answer, a review opt-out, a caller's note) or one
-    another connection brought in (a call transcript, a voice callback request), whose id is that system's, not a
-    FreeScout thread. FreeScout can't show those, so the close checks them in Athena, and their ids stay out of the
+    Message.id, "" for every other message: one with no id (a survey answer, a review opt-out, a caller's note), one
+    another connection brought in (a call transcript, a voice callback request), whose id is that system's, or one
+    whose id isn't a FreeScout thread's (an event posted without a message id): ticket_changes.outside_helpdesk.
+    FreeScout can't show those, so the close checks them in Athena, and their ids stay out of the
     shown threads. All from one read of the case's messages, so a message stored meanwhile is in none.
     The shown threads are None, with the reason last, when nothing read from this record may close the ticket: it cuts
     a message (MESSAGE_CHARS), so that message wasn't read whole; or a customer message lies outside the record, so

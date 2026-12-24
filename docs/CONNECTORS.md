@@ -245,8 +245,9 @@ no change: the reply is sent plain and the audit log has `dispatch.ticket_unread
     (a rating, a review answer, a call or a caller's note) this reply's writer hadn't read"). A draft saved before Athena kept
     this list skips the close on any such message. A message kept under a connection's old name (renamed after it was
     stored) counts as from outside FreeScout, so its thread is never among those read and the close is skipped. A survey answer
-    or a review opt-out the customer emails in FreeScout is kept without its thread (as Athena reads it: a rating and a
-    comment cut at 2,000 characters), so Athena can't close that ticket: FreeScout has a thread the writer's record
+    or a review opt-out the customer emails in FreeScout is kept without its thread (as Athena reads it: for a survey answer the
+    rating and a comment cut at 2,000 characters, without quoted text or anything below it; for an opt-out the message
+    cut at 2,000 characters), so Athena can't close that ticket: FreeScout has a thread the writer's record
     doesn't, and a person closes it. Only the draft's own case is
     checked: a message on another Athena case of the same conversation isn't. With `allow_close_on_send` off a draft
     stores no record of what it was read from and nothing is looked at.

@@ -32,7 +32,7 @@ from test_freescout_status_tags import (  # noqa: F401  (fake is a fixture)
 )
 from test_freescout_ticket_review9 import get_case, rows
 from test_freescout_ticket_review14 import SKIPPED, rest, survey
-from test_freescout_ticket_review15 import callback, transcript_event
+from test_freescout_ticket_review15 import callback, external_id, transcript_event
 from test_helpdesk_truth_r10 import case_for, thread
 
 UNSHOWN = "PLEASE DO NOT CLOSE, the export is still broken"
@@ -159,15 +159,31 @@ def test_an_event_without_a_message_id_shown_whole_closes_and_its_id_is_not_a_fr
     assert not any(str(t).startswith("evt_") for t in d.meta[ticket_changes.SEEN])
 
 
+@pytest.mark.parametrize("ext,connector,home,outside", [
+    ("123", "freescout", "freescout", False),
+    ("123", "voice", "freescout", True),
+    ("123", None, "freescout", True),
+    ("123", "", "", True),  # no connection name on either side is no match
+    ("evt_1", "freescout", "freescout", True),
+    ("", "freescout", "freescout", True),
+    ("\u00b2", "freescout", "freescout", True),
+])
+def test_only_a_whole_number_id_from_the_cases_own_connection_is_a_freescout_thread(ext, connector, home, outside):
+    assert ticket_changes.outside_helpdesk("inbound", ext, connector, home) is outside
+    assert ticket_changes.outside_helpdesk("outbound", ext, connector, home) is False
+
+
 # ----- voice messages shown whole ----------------------------------------------------------------------------------------
 
 
 def test_a_callback_request_shown_whole_lets_the_close_through(tmp_path, monkeypatch, fake):
     athena, case_id = rest(tmp_path, monkeypatch, fake)
     row = callback(athena, case_id)
+    stored = external_id(athena, row)
+    assert stored
     assert not draft_reply(athena, close_ticket=True).is_error
     d = last_draft(athena)
-    assert d.meta[ticket_changes.SEEN_ROWS] == [row] and "v1" not in d.meta[ticket_changes.SEEN]
+    assert d.meta[ticket_changes.SEEN_ROWS] == [row] and stored not in d.meta[ticket_changes.SEEN]
     closes(athena, fake, d)
 
 

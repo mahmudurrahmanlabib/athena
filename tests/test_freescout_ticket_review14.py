@@ -62,7 +62,7 @@ def comment(athena, case_id: str) -> str:
 
 def opt_out(athena, case_id: str) -> str:
     """A "stop" answer to the review invite on the resolved case, claimed by the real Feedback.intercept. It came in on
-    a channel with no message id (a FreeScout email keeps its thread: review 15)."""
+    a channel with no message id (one emailed in FreeScout is kept without its thread too: review 16)."""
     athena.config.features["review_prompts"] = True
     with athena.db.session() as s:
         case = s.get(Case, case_id)
