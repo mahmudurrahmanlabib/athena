@@ -18,7 +18,8 @@ What qualifies (evaluate(), checked when the draft goes to reviewers and again w
    from background work (origin proactive, no operator) and the supervisor's follow-up templates qualify.
    Its confidence is at least auto_send.min_confidence (0.8); a model draft without one waits. A model's draft also needs
    the claim check (features.draft_verification, verification.py) of its current revision to have finished with no
-   unsupported claim: no check, a failed one or an old one means it waits. The supervisor's follow-up templates
+   unsupported claim: no check, a failed one or an old one means it waits. When the product has reply rules
+   (product_voice.py), that check must also have read them and found none broken (issue #177). The supervisor's follow-up templates
    (created_by "supervisor" and meta.template one of TEMPLATE_IDS) are code's words and skip both. Nothing goes out while
    an Admin has paused auto-send (pause()/resume(), the kv marker auto_send/paused).
 3. The person could approve it themselves: a reviewer cleared for L3 on that product, with the case in their scope.
@@ -61,6 +62,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import false, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
+from . import product_voice
 from .code_tools import READ_MARK as CODE_READ
 from .db import Case, Customer, Database, Draft, Knowledge, Message, Product, now
 from .db_autosend import AutoSend
@@ -117,6 +119,8 @@ REASONS = {
     "customer_risk": "The customer wrote about a refund, a cancellation or legal action.",
     "money_or_promise": "The reply mentions money (refund, credit, discount) or promises a date.",
     "internal_knowledge": "The reply repeats internal knowledge.",
+    "internal_list": "The reply repeats a list from internal knowledge. A list may be repeated only in a reply a person approves.",
+    "reply_rules": "The claim check found that the reply breaks one of the product's reply rules, or didn't read them.",
     "no_citations": "Routine replies must cite verified knowledge, and this one cites none.",
     "unverified_citation": "Routine replies may cite only verified, public knowledge for this product.",
     "uncited_evidence": "Routine replies rest only on cited knowledge, and this one has other evidence.",
@@ -271,6 +275,9 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
         problem = _unverified(draft)
         if problem:
             return held("not_verified", problem)
+        problem = _rules_broken(draft, product) if config.feature("product_reply_rules") else ""
+        if problem:
+            return held("reply_rules", problem)
     with db.session() as s:
         flagged = _flags(s, case, config)
         inbound = list(s.scalars(select(Message.body).where(Message.case_id == case.id, Message.direction == "inbound")
@@ -287,9 +294,22 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
     words = matches(_MONEY, draft.body) + matches(_PROMISE, draft.body)
     if words:
         return held("money_or_promise", "Words: " + ", ".join(words[:5]) + ".")
-    quoted = KnowledgeStore(db, config.organization_id).internal_quote(draft.body)
+    # Never the list exception on its own (knowledge.LIST_ITEM_WORDS): a reply that passes only because its repeated
+    # words read as a list waits for a person, who sees the line it carries (knowledge.listed_line).
+    store = KnowledgeStore(db, config.organization_id)
+    rules_on, lists = config.feature("product_reply_rules"), config.feature("internal_quote_lists")
+    quoted = store.internal_quote(draft.body, case.id, reply_rules=rules_on, strip_tags=lists)
     if quoted is not None:
-        return held("internal_knowledge", f"It repeats {quoted.id}.")
+        prose = store.internal_quote(draft.body, case.id, a_person_reads=True, reply_rules=rules_on, strip_tags=True) if lists else quoted
+        if prose is None:
+            return held("internal_list", f"It repeats a list from {quoted.id}.")
+        return held("internal_knowledge", f"It repeats {prose.id}.")  # the note it quotes, not a list it also repeats
+    # The draft's own record holds it too: with internal_quote_lists turned off, the reading above may no longer find
+    # what an edit was found to quote while it was on. The note it quotes word for word comes first, as above.
+    if (draft.meta or {}).get("internal_quote"):
+        return held("internal_knowledge", "It repeats an internal note word for word.")
+    if (draft.meta or {}).get("internal_list"):
+        return held("internal_list", "It repeats a list from an internal note.")
     if mode == "routine":
         problem = _routine(db, draft, case, config)
         if problem is not None:
@@ -340,6 +360,23 @@ def _unverified(draft: Draft) -> str:
     unsupported = int((v.get("counts") or {}).get("unsupported") or 0)
     if unsupported:
         return f"{unsupported} claim{'s' * (unsupported != 1)} not supported by the evidence."
+    return ""
+
+
+def _rules_broken(draft: Draft, product: Product | None) -> str:
+    """Why the product's reply rules keep this revision from going out on its own ("" when they don't): the product's
+    rules changed since the claim check read them, the check found a broken rule, or the product has rules and the check
+    didn't read them (issue #177). Rules cleared after the check count as changed: whoever cleared them didn't see this
+    reply, so a person sends it."""
+    v = (draft.meta or {}).get("verification") or {}
+    rules = product_voice.rules_of(product)
+    if v.get("rules_checked") and v.get("rules_hash") != product_voice.rules_hash(rules):
+        return "The product's reply rules changed after the claim check of this revision read them."
+    broken = [x for x in v.get("rule_violations") or [] if isinstance(x, dict)]
+    if broken:
+        return "It breaks: " + "; ".join(str(x.get("rule") or "")[:120] for x in broken[:3]) + "."
+    if rules and not v.get("rules_checked"):
+        return "The product has reply rules and the claim check of this revision didn't read them."
     return ""
 
 

@@ -85,6 +85,24 @@ def approval_key(draft: dict[str, Any]) -> str:
     return f"{draft['id']}:{draft['revision']}:{str(draft.get('content_hash') or '')[:16]}"
 
 
+CONSOLE_ONLY = ("Approve in the console: this reply repeats internal knowledge, and this card can't show the whole "
+                "warning and the whole reply.")
+
+
+def approvable_card(draft: dict[str, Any], *shown: tuple[str, int], shortened: bool = False) -> bool:
+    """Whether a chat card may carry Approve. A reply that repeats internal knowledge (knowledge.listed_line, the draft's
+    "internal_list" line) is approved only by someone who saw the whole line and the whole reply, so its card has no
+    Approve when the reply is shortened (MAX_BODY), any (text, limit) the surface cuts its message at doesn't fit, or
+    the surface says it shortened either itself, or when private() masks part of the line or the reply (what the card
+    shows is then not what goes out). Every chat surface asks this one question (Slack, Mattermost, Telegram, Discord)."""
+    if not draft.get("internal_list"):
+        return True
+    body, line = str(draft.get("body") or ""), str(draft["internal_list"])
+    if private(body) != body or private(line) != line:
+        return False
+    return not shortened and len(body) <= MAX_BODY and all(len(text) <= limit for text, limit in shown)
+
+
 def button_value(value: str) -> tuple[str, str, str]:
     """(draft id, revision, hash) from approval_key. A card posted before buttons carried the hash can still reject, but
     its Approve is refused as stale."""
@@ -425,7 +443,8 @@ class ChatBot(Connector):
         """(summary, body) of an approval card, made safe for a team channel."""
         summary = (f"**{self.escape(self.headline(draft))}**\n"
                    f"Case: {self.escape(evidence.clip(private(draft.get('case_title') or draft.get('case_id') or '-'), 300))}\n"
-                   f"{self.escape(sure) + chr(10) if (sure := evidence.confidence_line(draft)) else ''}"
+                   + (f"{self.escape(private(draft['internal_list']))}\n" if draft.get("internal_list") else "")  # whole: knowledge.listed_line
+                   + f"{self.escape(sure) + chr(10) if (sure := evidence.confidence_line(draft)) else ''}"
                    f"Reviewer note: {self.escape(evidence.clip(private(draft.get('internal_summary') or '-'), MAX_NOTE))}")
         from .. import verification  # it imports the dispatcher, which imports the connectors
 

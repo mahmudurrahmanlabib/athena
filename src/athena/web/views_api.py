@@ -48,6 +48,7 @@ from ..evidence import as_list
 from ..identity import Principal, sees_all
 from ..inbox_stats import BY_SLUG, KINDS, LABEL, _row, ago_words, classify, connector_types, inbox_stats, open_cases, sla_words, via_name
 from ..investigations import evidence_text, evidence_view
+from ..knowledge import listed_hint, listed_line
 from ..overview import KIND_WORDS, LEVEL_WORDS, whos_on_what
 from ..policy import Policy
 from ..scope import scope_for
@@ -353,7 +354,7 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
         for e in evidence:  # a screenshot opens in the console, which the chat app may reach at another address
             if (e["url"] or "").startswith("/"):
                 e["url"] = athena.config.web.public_url.rstrip("/") + e["url"]
-        checked = verification.view(d)  # the claim check of this revision (features.draft_verification)
+        checked = verification.view_for(athena.config, athena.db, d)  # features.draft_verification, held against the rules now
         return {
             "id": d.id, "revision": d.revision, "content_hash": d.content_hash, "kind": d.kind, "kind_words": word,
             "title": title, "status": d.status, "level": level, "level_words": LEVEL_WORDS.get(level, f"Level {level}"),
@@ -369,8 +370,11 @@ def views_router(athena: Athena, reviewer: Callable[..., Principal]) -> APIRoute
                                           any(k["internal"] for k in knowledge)),
                                          ("It cites knowledge nobody has verified yet.",
                                           any(k["status"] in ("proposed", "needs_review") for k in knowledge)),
-                                         ((checked or {}).get("warning") or "", bool((checked or {}).get("warning")))) if on],
+                                         ((checked or {}).get("warning") or "", bool((checked or {}).get("warning"))),
+                                         ((checked or {}).get("rules_warning") or "", bool((checked or {}).get("rules_warning")))) if on],
             "verification": checked,
+            "internal_list": listed_line(d.meta) or None,  # it repeats a list from an internal note (knowledge.reply_check)
+            "internal_list_hint": listed_hint(d.meta) or None,  # what to check: a list's labels, or a quote's note
             "scheduled": scheduled,
         }
 

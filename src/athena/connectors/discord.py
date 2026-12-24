@@ -35,7 +35,7 @@ from ..events import InboundEvent
 from ..redact import forget_known
 from . import discord_api as dc
 from .base import Delivery, DeliveryUnknown, SendRefused, register
-from .chat_bot import Button, ChatBot, Posted, Row, approval_key
+from .chat_bot import CONSOLE_ONLY, Button, ChatBot, Posted, Row, approvable_card, approval_key
 from .discord_api import Api, DiscordError, RateLimited, TokenRefused, Unclear, clip, size, snowflake, split_message
 from .discord_gateway import Gateway
 from .discord_intake import Intake
@@ -377,6 +377,7 @@ class Discord(ChatBot):
             url = str(draft.get("console_url") or "")
             if not web_address(url) and url:
                 body += f"\n\n{self.markup(f'[Edit in console]({url})')}"
+            whole = approvable_card(draft, shortened=size(summary) > 1900 or size(body) > 3700)
             if size(body) > 3700:
                 body = clip(body, 3600) + "\n_(truncated: the console shows the full text)_"
             embeds = [{"description": clip(summary, 1900)}, {"description": body}]
@@ -384,8 +385,9 @@ class Discord(ChatBot):
                 lines.append(outcome)
             else:
                 value = approval_key(draft)
-                bars.append([Button(draft.get("approve_label") or "Approve", APPROVE, value, style="primary"),
-                             Button("Reject", REJECT, value, style="danger"), Button("Edit in console", "", url=url or None)])
+                approve = [Button(draft.get("approve_label") or "Approve", APPROVE, value, style="primary")] if whole else []
+                lines.insert(0, "" if whole else CONSOLE_ONLY)  # before the headline, as Mattermost and Telegram: the cut can't take it
+                bars.append([*approve, Button("Reject", REJECT, value, style="danger"), Button("Edit in console", "", url=url or None)])
         for row in rows or []:
             if row.text:
                 lines.append(row.text)

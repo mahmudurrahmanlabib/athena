@@ -108,6 +108,7 @@ draft.
 | The conversation is closed | Nothing is pushed: a closed case in Athena is closed in FreeScout (round 10). Unverified: whether FreeScout would reopen a closed conversation for a draft created through the API |
 | Two Athena drafts race | The wait is claimed in `case.meta["helpdesk_draft"]` before the call, so in one process only one is pushed. Two processes (`athena serve` and `athena acp`) could both read before either writes. The full build should claim with a unique row (for example a key-value insert that fails on a duplicate) |
 | The draft goes out on its own (auto-send scheduled it) | Not pushed: a reply Athena is about to send must not also wait in the ticket |
+| The reply repeats a list from an internal note (`meta.internal_list`, flag `internal_quote_lists`) | Not pushed: sent from FreeScout, it would skip the "Repeats a list from an internal note" line a reviewer sees in Athena. Audits `draft.helpdesk_save_skipped` (reason `internal_list`) once per draft. A later plain draft for the same wait is pushed as usual |
 
 Found while designing, and needed before the flag goes on:
 

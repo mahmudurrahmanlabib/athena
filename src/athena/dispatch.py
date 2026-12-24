@@ -21,6 +21,7 @@ from .db_notices import Notice
 from .evidence import as_list
 from .helpdesk import ATHENA, freescout_user_id, team_answered
 from .identity import ConfigIdentityProvider, IdentityProvider
+from .knowledge import KnowledgeStore, listed_hint, listed_line
 from .policy import Level, Policy
 from .redact import forget_known
 from .scope import Scope, scope_for
@@ -34,6 +35,8 @@ CUSTOMER_KINDS = ("reply", "info_request", "followup", "resolution", "ack", "hol
 # Customer messages that answer what the customer is waiting on (round 10, helpdesk.py): sending one ends the wait, and
 # one is never sent once a teammate has answered in the helpdesk. An acknowledgment or a survey answers nothing.
 ANSWER_KINDS = ("reply", "info_request", "resolution", "community_reply")
+# What a person's edit is checked again for (Dispatcher.edit): every kind whose words reach a customer.
+EDIT_CHECKED_KINDS = tuple(dict.fromkeys((*CUSTOMER_KINDS, "review_invite")))
 # Customer messages that hold the customer without answering them: the wait and its clocks go on (round 10 D11, holding.py).
 HOLDING_KINDS = ("ack", "holding")
 UNSURE = "an earlier message on this case may or may not have reached the customer, so the next one needs a person"
@@ -77,6 +80,7 @@ NOTICE_KINDS = (
     "backup_failed",     # a scheduled backup failed or was missed (backups.py)
 )
 IN_FLIGHT_GRACE = timedelta(minutes=10)
+HELPDESK_LIST_SKIP_NS = "helpdesk_list_skip"  # drafts kept out of FreeScout because they repeat a list from an internal note
 # The team notice outbox (db_notices.py). A channel that failed CIRCUIT_AFTER times in a row isn't tried with every new
 # notice (its circuit is open): new notices wait for its next try, which backs off up to an hour.
 NOTIFY_HEALTH_NS = "notify_health"
@@ -205,9 +209,20 @@ class Dispatcher:
                       revision=draft.revision, level=draft.required_level)
         return draft
 
+    def needs_person(self, d: Draft) -> bool:
+        """Whether a person must approve this revision before it goes out: its level under policy, or a reply that
+        repeats a list from an internal note (meta "internal_list", knowledge.reply_check) or, after a person's edit, an
+        internal note word for word (meta "internal_quote", edit): a person always reads those, whatever the policy lets
+        run on its own."""
+        meta = d.meta or {}
+        return self.policy.needs_human(d.required_level) or bool(meta.get("internal_list") or meta.get("internal_quote"))
+
     async def submit(self, draft: Draft) -> Draft:
         """Auto-execute what policy allows; route the rest to reviewers."""
-        if not self.policy.needs_human(draft.required_level):
+        if not self.policy.needs_human(draft.required_level) and self.needs_person(draft):
+            self.db.audit(self.org_id, "athena", "draft.needs_person", draft.case_id, draft_id=draft.id,
+                          revision=draft.revision, reason="internal_quote" if (draft.meta or {}).get("internal_quote") else "internal_list")
+        if not self.needs_person(draft):
             try:
                 actor = (self.auto_actor(draft) if self.auto_actor is not None else None) or "policy"
                 await self.execute(draft.id, actor=actor, strict_helpdesk_check=on_hold(draft))
@@ -257,6 +272,14 @@ class Dispatcher:
             if ((case.meta or {}).get("helpdesk_draft") or {}).get("wait") == wait:
                 return None  # one was saved (or is being saved) for this wait already
             owner, thread_ref, connector = case.assignee, case.thread_ref, case.connector
+        if (draft.meta or {}).get("internal_list") or (draft.meta or {}).get("internal_quote"):
+            # It repeats a list from an internal note: someone could send it from FreeScout without the warning a
+            # reviewer sees in Athena, so it stays in Athena (once per draft in the audit log, whatever its revisions).
+            if not self.db.kv_get(HELPDESK_LIST_SKIP_NS, draft.id):
+                self.db.kv_set(HELPDESK_LIST_SKIP_NS, draft.id, True)
+                self.db.audit(self.org_id, "athena", "draft.helpdesk_save_skipped", draft.case_id, draft_id=draft.id,
+                              owner=owner, reason="internal_quote" if (draft.meta or {}).get("internal_quote") else "internal_list")
+            return None
         user = freescout_user_id(self.db, connector or "", owner)
         if user is None or not str(user).isdigit():
             self.db.audit(self.org_id, "athena", "draft.helpdesk_save_skipped", draft.case_id, draft_id=draft.id,
@@ -346,6 +369,12 @@ class Dispatcher:
             raise DispatchError("a step in the browser can't be edited: the change wouldn't reach the page. Approve or reject it")
         # A claim check (verification.py) is of one revision's words: the edit says it wasn't checked, not the old result.
         meta = {k: v for k, v in (old.meta or {}).items() if k != "verification"}
+        # Checked again with the flag on, and also when the reply already carries a record (the flag turned off while it
+        # waits): the warning follows the new words, never the old ones.
+        recorded = bool((old.meta or {}).get("internal_list") or (old.meta or {}).get("internal_quote"))
+        if old.kind in EDIT_CHECKED_KINDS and (self.config.feature("internal_quote_lists") or recorded):
+            meta = {k: v for k, v in meta.items() if k not in ("internal_list", "internal_quote")}
+            meta.update(self._quote_record(body, old.case_id))
         checked = isinstance((old.meta or {}).get("verification"), dict)
         draft = self.create_draft(
             kind=old.kind, body=body, case_id=old.case_id, incident_id=old.incident_id, connector=old.connector,
@@ -361,6 +390,19 @@ class Dispatcher:
                                                                  "reason": "edited", "at": now().isoformat(timespec="seconds") + "Z"}}
             draft = self.get(draft.id) or draft
         return draft
+
+    def _quote_record(self, body: str, case_id: str | None) -> dict[str, Any]:
+        """What an edited reply's new words repeat from internal knowledge (features.internal_quote_lists), for its meta:
+        a list (as reply_check records it), or a note word for word. A person's edit is never refused (edits never
+        were), but either record keeps the reply waiting for a person (needs_person) and shows every approver why."""
+        quotes, listed = KnowledgeStore(self.db, self.org_id).every_quote(
+            body, case_id, reply_rules=self.config.feature("product_reply_rules"))
+        meta: dict[str, Any] = {}
+        if quotes:  # every note it repeats, each once, so the card names them all
+            meta["internal_quote"] = [{"knowledge_id": q.entry.id, "title": (q.entry.title or "")[:200]} for q in quotes]
+        if listed:
+            meta["internal_list"] = [x.meta() for x in listed]
+        return meta
 
     # ----- decisions --------------------------------------------------------------
 
@@ -494,13 +536,19 @@ class Dispatcher:
             self.audit_withdrawn(done)
         return done
 
-    def may_approve(self, draft_id: str, approver: str) -> None:
+    def may_approve(self, draft_id: str, approver: str, *, audit_scope: bool = False) -> None:
         """Raise unless this person could approve this draft now: a reviewer, the case in their scope, the level within
-        their cap. For callers that change a draft (a new revision) before approving it, so a refusal changes nothing."""
+        their cap. For callers that change a draft (a new revision) before approving it, so a refusal changes nothing.
+        `audit_scope`: a draft out of their scope is audited as approve audits it (`/approve` on a note reply, which
+        stops here instead of reaching approve)."""
         person = self.identity.get(approver)
         with self.db.session() as s:
             d = s.get(Draft, draft_id)
-            if d is None or (person is not None and self._out_of_scope(s, d, person)):
+            if d is not None and person is not None and self._out_of_scope(s, d, person):
+                if audit_scope:
+                    self.db.audit(self.org_id, approver, "approval.denied", d.case_id, draft_id=d.id, reason="out of scope")
+                raise DispatchError("draft not found")
+            if d is None:
                 raise DispatchError("draft not found")
             if not self.policy.can_approve(person, d.required_level, self._product_of(s, d)):  # is a reviewer, within their cap
                 self.db.audit(self.org_id, approver, "approval.denied", d.case_id, draft_id=d.id, reason="not authorized")
@@ -811,7 +859,7 @@ class Dispatcher:
         raise DispatchError(reason)
 
     def _verify_authorization(self, s: Any, d: Draft) -> None:
-        if not self.policy.needs_human(d.required_level):
+        if not self.needs_person(d):
             return
         valid = set()
         product_id = self._product_of(s, d)
@@ -869,8 +917,14 @@ class Dispatcher:
             "internal_summary": d.internal_summary, "confidence": d.confidence, "evidence": d.evidence,
             "action": d.action, "console_url": f"{self.config.web.public_url.rstrip('/')}/drafts/{d.id}", "case_link": link,
             "investigation": (d.meta or {}).get("investigation"),  # an external agent handed it over (investigations.py)
-            "verification": verification.view(d),  # the claim check of this revision, if one ran (verification.py)
+            # the claim check of this revision, if one ran, held against the product's reply rules as they are now
+            "verification": verification.view_for(self.config, self.db, d),
         }
+        # A reply that repeats a list from an internal note, or a note word for word: the reviewer reads the line first,
+        # then what to check. Both are always said (None when it repeats nothing), so a card that saved an edit drops a
+        # warning the edit took out.
+        out["internal_list"] = listed_line(d.meta) or None
+        out["internal_list_hint"] = listed_hint(d.meta) or None
         written = ((d.meta or {}).get("model") or {}).get("label")
         if written:  # the named model that wrote it ("Sonnet 5.5"), when the run was routed (model_router.py)
             out["model"] = written

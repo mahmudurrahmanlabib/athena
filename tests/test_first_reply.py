@@ -133,3 +133,20 @@ async def test_a_failed_send_is_not_tried_again_and_leaves_no_card(tmp_path):
     assert (await tick(athena, now() + LATER))["sent"] == 0
     with athena.db.session() as s:
         assert [d.status for d in s.scalars(select(Draft))] == ["failed"]
+
+
+# The first reply is the fixed text it creates and approves itself, at the revision it made: never a reply that repeats
+# an internal note. Such a reply waits for a person, and the fixed text goes out in its place (round 8 of #177).
+async def test_a_reply_that_repeats_an_internal_note_is_never_the_first_reply(tmp_path):
+    athena = await desk(tmp_path)
+    cid = await write(athena)
+    await tick(athena)
+    listed = {"internal_list": [{"knowledge_id": "k1", "title": "Panel fields", "labels": ["memory limit", "upload size"]}]}
+    answer = await reply(athena, cid, evidence=[kb(athena)], meta=listed)
+    assert rows(athena) == []  # auto-send never plans it
+    assert (await tick(athena, now() + LATER))["sent"] == 1
+    (d,) = sent(athena)
+    assert d.kind == "ack" and d.body != ANSWER and d.meta["stage"] == "first"
+    assert not d.meta.get("internal_list") and not d.meta.get("internal_quote")
+    with athena.db.session() as s:
+        assert s.get(Draft, answer.id).status == "pending"

@@ -400,3 +400,22 @@ def test_the_form_saves_the_two_switches(tmp_path, monkeypatch):
         assert saved(send_replies="on")["send_replies"] is False
 
 
+
+
+# ----- a reply that repeats an internal note (issues #177, #179) --------------------------------------------------------
+
+@pytest.mark.parametrize("record", [
+    {"internal_list": [{"knowledge_id": "k1", "title": "Panel fields", "labels": ["Site name", "PHP version"]}]},
+    {"internal_quote": [{"knowledge_id": "k1", "title": "Ticket note"}]},
+], ids=["a list", "a quote"])
+async def test_a_reply_repeating_an_internal_note_is_neither_sent_nor_saved_in_freescout_without_a_person(open_world, record):
+    w = await open_world(policy={"human_approval_from": 4, "auto_allowed_up_to": 3})  # replies go out on their own
+    w.athena.config.features.update(helpdesk_drafts=True, internal_quote_lists=True)
+    plain = await w.athena.dispatcher.submit(w.draft("Thanks, all fixed now.", thread_key="plain"))
+    assert w.get(plain).status == "sent" and await w.calls("send_reply") == 1  # the policy really lets one go
+    d = await w.athena.dispatcher.submit(w.draft(meta=record))
+    assert w.get(d).status == "pending" and await w.calls("send_reply") == 1
+    assert await w.calls("save_draft") == 0 and await w.threads("draft") == []
+    with pytest.raises(DispatchError, match="lacks a valid approval"):
+        await w.athena.dispatcher.execute(d.id)
+    assert (await w.approve(d)).status == "sent" and await w.calls("send_reply") == 2  # a person who saw the line sends it

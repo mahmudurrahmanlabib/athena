@@ -48,6 +48,7 @@ from .commands import COMMANDS, run_command
 from .config import athena_home
 from .db import Case
 from .dispatch import short_hash
+from .knowledge import repeats_a_note
 from .tooling import Tool
 
 ACCENT = "#9c86ff"
@@ -98,6 +99,14 @@ def _short(value: Any, width: int = 60) -> str:
     text = value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
     text = " ".join(text.split())
     return text if len(text) <= width else text[: width - 1] + "…"
+
+
+def _draft_hint(d: Any) -> str:
+    """A draft's line in the /approve and /draft suggestions. A reply that repeats internal knowledge says so first, so
+    nobody approves it from the suggestion without knowing (knowledge.listed_line has the full line)."""
+    meta = d.meta or {}
+    mark = "[internal note] " if meta.get("internal_quote") else "[internal list] " if meta.get("internal_list") else ""
+    return f"{d.kind} · L{d.required_level} · {mark}{_short(d.internal_summary or d.body, 50)}"
 
 
 def tool_title(name: str, tool_input: dict[str, Any], width: int = 90) -> str:
@@ -265,9 +274,9 @@ class Tui:
         seen = {c.id for c in cases}
         self.status = _Status(
             attention=len(cases) + len(incidents),
-            drafts=[(d.id, f"{d.kind} · L{d.required_level} · {_short(d.internal_summary or d.body, 50)}") for d in drafts],
-            approvals=[(f"{d.id} {d.revision} {short_hash(d.content_hash)}",
-                        f"{d.kind} · L{d.required_level} · {_short(d.internal_summary or d.body, 50)}") for d in drafts],
+            drafts=[(d.id, _draft_hint(d)) for d in drafts],
+            # A reply that repeats an internal note isn't offered to /approve, which refuses it: the console shows its warning.
+            approvals=[(f"{d.id} {d.revision} {short_hash(d.content_hash)}", _draft_hint(d)) for d in drafts if not repeats_a_note(d.meta)],
             cases=[(c.id, f"[{c.severity}] {_short(c.title, 50)}") for c in cases + [c for c in recent if c.id not in seen]],
         )
 

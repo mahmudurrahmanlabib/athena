@@ -37,12 +37,13 @@ from mcp.server.auth.provider import (
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from sqlalchemy import select
 
-from . import investigations, permissions
+from . import investigations, permissions, product_voice
 from .db import Case, new_id, now
 from .db_mcp import OAuthClient, OAuthCode, OAuthRequest
 from .db_mcp import OAuthToken as TokenRow
 from .dispatch import DispatchError
 from .identity import Principal, read_only
+from .knowledge import listed_line, repeats_a_note
 from .policy import NOT_REVIEWERS
 from .scope import scope_for
 from .tooling import ToolContext
@@ -292,6 +293,14 @@ DESCRIPTIONS = {
                   "is sent, approved, redrafted or dismissed. Omit draft_ids to check every draft waiting in your view.",
 }
 
+# With internal_quote_lists on, approve_draft also says what it refuses; with it off the tool list reads as before.
+NOTE_REPLIES = " A reply that repeats an internal note has no content_hash in my_queue: a person approves it in Athena."
+
+
+def _described(name: str, text: str, config: Any) -> str:
+    text = product_voice.described(text, config)
+    return text + NOTE_REPLIES if name == "approve_draft" and config.feature("internal_quote_lists") else text
+
 
 def tools_for(p: Principal, athena: Athena | None = None) -> list[str]:
     """Which tools a person gets: Viewers only read; everyone else also notes and drafts issues; reviewers (Admins,
@@ -355,6 +364,15 @@ async def call_tool(athena: Athena, p: Principal, name: str, args: dict[str, Any
                 case_id, refused = d.case_id, "external_investigation"
                 raise DispatchError("an external agent handed this draft over, so a person approves it in Athena (Approvals), "
                                     "not through this connection")
+            if d is not None and repeats_a_note(d.meta):
+                # It repeats an internal note: a list reply_check let through only because a person reads it, or a quote a
+                # person's edit added. An agent holding this token could have drafted it itself, so a person approves it
+                # in Athena, where the whole warning and the whole reply are shown. Out of scope it is "draft not found",
+                # audited as approve audits it.
+                athena.dispatcher.may_approve(d.id, p.id, audit_scope=True)
+                case_id, refused = d.case_id, "internal_note"
+                raise DispatchError("this reply repeats an internal note, so a person approves it in Athena (the console or "
+                                    f"the chat app), not through this connection: {_draft_url(athena, d.id)}")
             # Both come from what the agent read: defaulting to the current ones would approve a draft it never saw.
             d = await athena.dispatcher.approve(str(args["draft_id"]), p.id, revision=int(args["revision"]),
                                                 content_hash=str(args["content_hash"]), via="mcp", note=str(args.get("note") or ""))
@@ -413,12 +431,27 @@ def my_queue(athena: Athena, p: Principal) -> dict[str, Any]:
                 Case.id.in_({d.case_id for d in athena.dispatcher.pending(scope=scope) if d.case_id})))}
         for d in athena.dispatcher.pending(scope=scope):
             if athena.policy.can_approve(p, d.required_level, products.get(d.case_id or "")):
-                drafts.append({"draft_id": d.id, "revision": d.revision, "content_hash": d.content_hash, "kind": d.kind,
-                               "level": d.required_level, "case_id": d.case_id, "body": d.body[:1500],
+                # A reply that repeats an internal note has no hash: approve_draft refuses it, a person approves it in Athena.
+                drafts.append({"draft_id": d.id, "revision": d.revision, "kind": d.kind,
+                               **({"approve_in_athena": _draft_url(athena, d.id)} if repeats_a_note(d.meta) else {"content_hash": d.content_hash}),
+                               "level": d.required_level, "case_id": d.case_id, **_body(d, 1500),
                                "internal_summary": d.internal_summary,
+                               **({"internal_list": listed} if (listed := listed_line(d.meta)) else {}),  # knowledge.reply_check
                                # A hand-over from an external agent: approve_draft refuses it here, a person approves it in Athena.
                                **({"from_external_agent": True} if investigations.of(d) else {})})
     return {"cases": rows[:50], "approvals": drafts[:30], "you": {"id": p.id, "role": p.role, "max_level": p.max_level}}
+
+
+def _draft_url(athena: Athena, draft_id: str) -> str:
+    return f"{athena.config.web.public_url.rstrip('/')}/drafts/{draft_id}"
+
+
+def _body(d: Any, limit: int) -> dict[str, Any]:
+    """A draft's body for an agent: cut to `limit` characters, except a reply that repeats an internal note, which comes
+    whole and says so: the agent sees what a person will be asked to approve in Athena."""
+    if repeats_a_note(d.meta):
+        return {"body": d.body, "body_is_whole": True}
+    return {"body": d.body[:limit]}
 
 
 def my_goals(athena: Athena, p: Principal) -> dict[str, Any]:
@@ -455,7 +488,7 @@ def build_server(athena: Athena) -> Any:
     async def list_tools(ctx: Any, _params: Any) -> types.ListToolsResult:
         p, _ = who(ctx)
         names = tools_for(p, athena) if p else []
-        described = {**DESCRIPTIONS, **investigations.DESCRIPTIONS}
+        described = {n: _described(n, text, athena.config) for n, text in {**DESCRIPTIONS, **investigations.DESCRIPTIONS}.items()}
         return types.ListToolsResult(tools=[types.Tool(name=n, description=described[n], input_schema=tool_schema(athena, n))
                                             for n in names])
 

@@ -36,7 +36,8 @@ def _key(monkeypatch):
 
 def build(tmp_path: Any, *, on: bool = True, project: str = "all", person: str = "all", permitted: bool = True,
           cap: int = 50, checked: bool = True, **features: bool) -> Athena:
-    cfg = make_config(tmp_path, products=["Klasio", "Dokan"], features={"accounts": True, "auto_send": on, **features})
+    cfg = make_config(tmp_path, products=["Klasio", "Dokan"], features={"accounts": True, "auto_send": on, "product_reply_rules": True,
+                                                                                 "internal_quote_lists": True, **features})
     athena = Athena(cfg, client=FakeClient([]))
     with athena.db.session() as s:
         s.get(Product, klasio(athena)).settings = {"auto_send": project}
@@ -336,6 +337,51 @@ async def test_internal_knowledge_is_never_sent_on_its_own(tmp_path):
     kb(athena, visibility="internal", body=secret)
     d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=f"Hi! {secret}.", case_id=await new_case(athena))
     assert verdict(athena, d).reason == "internal_knowledge"
+
+
+async def test_a_reply_that_repeats_an_internal_list_waits_for_a_person(tmp_path):
+    athena = build(tmp_path)
+    fields = "memory limit, upload size, max file uploads, max execution time, max input time"
+    entry = kb(athena, visibility="internal", body=f"PHP settings form, in panel order: {fields}. The legacy plan dispute stays with us.")
+    body = f"Hi! Please raise these under PHP settings: {fields}. Then try the upload again."
+    d = await reply(athena, await new_case(athena), body)  # submitted: reviewers are told, and the hold is audited
+    v = verdict(athena, d)
+    assert v.reason == "internal_list" and entry in v.detail and rows(athena) == []
+    held = audits(athena)[-1]
+    assert held.action == "autosend.held" and held.detail["reason"] == "internal_list"
+    assert athena.knowledge.internal_quote(body, d.case_id, a_person_reads=True) is None  # a person may approve it as it is
+    assert athena.knowledge.internal_quote(body, d.case_id) is not None  # lists count only when a person reads the reply
+
+
+async def test_terse_notes_written_as_a_list_are_never_sent_on_their_own(tmp_path):
+    athena = build(tmp_path)
+    terse = "legacy server broken, rack nine overheating, ops restarted daemon, billing queue stuck, vendor silent"
+    kb(athena, visibility="internal", body=f"Status: {terse}.")
+    d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=f"Hi! Here is where things stand: {terse}.", case_id=await new_case(athena))
+    assert verdict(athena, d).reason == "internal_list"
+    assert athena.knowledge.internal_quote(d.body, d.case_id) is not None
+
+
+async def test_with_the_list_exception_off_a_list_reply_is_held_as_internal_knowledge(tmp_path):
+    athena = build(tmp_path, internal_quote_lists=False)
+    fields = "memory limit, upload size, max file uploads, max execution time, max input time"
+    kb(athena, visibility="internal", body=f"PHP settings form, in panel order: {fields}. The legacy plan dispute stays with us.")
+    d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=f"Hi! Please raise these: {fields}. Then try again.",
+                                       case_id=await new_case(athena))
+    assert verdict(athena, d).reason == "internal_knowledge"
+
+
+@pytest.mark.parametrize("records, reason", [(["internal_list"], "internal_list"), (["internal_quote"], "internal_knowledge"),
+                                             (["internal_list", "internal_quote"], "internal_knowledge")],
+                         ids=["a list", "a quote", "both"])
+async def test_a_recorded_note_reply_waits_for_a_person_with_the_list_flag_off(tmp_path, records, reason):
+    # The record alone holds the draft: with internal_quote_lists turned off, the reading as a customer sees it no
+    # longer finds the quote, and nothing else here holds it (pre-PR review, 2). The note it quotes word for word
+    # comes first, as everywhere else (round 11).
+    athena = build(tmp_path, internal_quote_lists=False)
+    meta = {record: [{"knowledge_id": "k1", "title": "Ticket note"}] for record in records}
+    d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=ANSWER, case_id=await new_case(athena), meta=meta)
+    assert verdict(athena, d).reason == reason
 
 
 async def test_routine_rules(tmp_path):
@@ -644,3 +690,100 @@ def test_the_word_lists():
     assert matches(PROMISE, "Wait 5 minutes, then refresh the page.") == []
     assert matches(PROMISE, "Clear the cache in Settings.") == []
     assert matches(PROMISE, "on March 3") == ["on March 3"]
+
+
+# ----- the product's reply rules (issue #177) ------------------------------------------------------------------------------
+
+
+async def test_a_reply_that_breaks_or_skipped_the_reply_rules_waits_for_a_person(tmp_path):
+    from athena import product_voice
+
+    athena = build(tmp_path, checked=False)
+    product_voice.save_rules(athena.db, "default", klasio(athena), "Never promise a date.", actor="lead", via="test")
+    d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=ANSWER, case_id=await new_case(athena), evidence=[kb(athena)])
+
+    def checked_as(**check: Any) -> Draft:
+        with athena.db.session() as s:
+            row = s.get(Draft, d.id)
+            row.meta = {**(row.meta or {}), "verification": {"revision": row.revision, **PASSED_CHECK, **check}}
+        return athena.dispatcher.get(d.id)  # type: ignore[return-value]
+
+    skipped = verdict(athena, checked_as())
+    assert skipped.reason == "reply_rules" and "didn't read them" in skipped.detail
+    read = product_voice.rules_hash("Never promise a date.")
+    broken = verdict(athena, checked_as(rules_checked=True, rules_hash=read,
+                                        rule_violations=[{"rule": "Never promise a date.", "quote": "by Friday"}]))
+    assert broken.reason == "reply_rules" and "Never promise a date." in broken.detail
+    assert verdict(athena, checked_as(rules_checked=True, rules_hash=read, rule_violations=[])).plan is not None
+
+
+async def checked_draft(athena: Athena, rules_read: str | None) -> Draft:
+    """A draft whose claim check passed: with `rules_read`, it also read those reply rules and found none broken."""
+    from athena import product_voice
+
+    d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=ANSWER, case_id=await new_case(athena), evidence=[kb(athena)])
+    check: dict[str, Any] = {} if rules_read is None else {"rules_checked": True, "rules_hash": product_voice.rules_hash(rules_read),
+                                                           "rule_violations": []}
+    with athena.db.session() as s:
+        row = s.get(Draft, d.id)
+        row.meta = {**(row.meta or {}), "verification": {"revision": row.revision, **PASSED_CHECK, **check}}
+    return athena.dispatcher.get(d.id)  # type: ignore[return-value]
+
+
+def save_rules(athena: Athena, text: str) -> None:
+    from athena import product_voice
+
+    product_voice.save_rules(athena.db, "default", klasio(athena), text, actor="lead", via="test")
+
+
+async def test_a_reply_checked_before_the_check_kept_a_fingerprint_waits_for_a_person(tmp_path):
+    athena = build(tmp_path, checked=False)
+    save_rules(athena, "Never promise a date.")
+    d = await checked_draft(athena, "Never promise a date.")
+    with athena.db.session() as s:
+        row = s.get(Draft, d.id)
+        check = dict(row.meta["verification"])
+        del check["rules_hash"]  # what a check stored before it kept the fingerprint
+        row.meta = {**row.meta, "verification": check}
+    v = verdict(athena, d)
+    assert v.reason == "reply_rules" and "changed after the claim check" in v.detail
+
+
+async def test_a_reply_waits_when_the_rules_changed_after_its_check(tmp_path):
+    athena = build(tmp_path, checked=False)
+    save_rules(athena, "Never promise a date.")
+    d = await checked_draft(athena, "Never promise a date.")
+    assert verdict(athena, d).plan is not None
+    save_rules(athena, "Never promise a date.\nNever mention the roadmap.")
+    held = verdict(athena, d)
+    assert held.reason == "reply_rules" and "changed after the claim check" in held.detail
+
+
+async def test_a_reply_checked_before_the_product_had_rules_waits_once_rules_are_added(tmp_path):
+    athena = build(tmp_path, checked=False)
+    d = await checked_draft(athena, None)
+    assert verdict(athena, d).plan is not None
+    save_rules(athena, "Never promise a date.")
+    held = verdict(athena, d)
+    assert held.reason == "reply_rules" and "didn't read them" in held.detail
+
+
+async def test_a_reply_checked_against_rules_that_were_cleared_waits_for_a_person(tmp_path):
+    athena = build(tmp_path, checked=False)
+    save_rules(athena, "Never promise a date.")
+    d = await checked_draft(athena, "Never promise a date.")
+    save_rules(athena, "")
+    held = verdict(athena, d)
+    assert held.reason == "reply_rules" and "changed after the claim check" in held.detail
+
+
+async def test_a_hold_names_the_note_a_reply_quotes_not_a_list_it_also_repeats(tmp_path):
+    athena = build(tmp_path)
+    fields = "memory limit, upload size, max file uploads, max execution time, max input time"
+    listed = kb(athena, visibility="internal", body=f"PHP settings form, in panel order: {fields}. The legacy plan dispute stays with us.")
+    secret = "Our upstream host rate limits us at four hundred requests per minute so we throttle the import worker quietly"
+    quoted = kb(athena, visibility="internal", body=secret)
+    d = athena.dispatcher.create_draft(confidence=SURE, kind="reply", body=f"Hi! Please raise these: {fields}. {secret}.",
+                                       case_id=await new_case(athena))
+    v = verdict(athena, d)
+    assert v.reason == "internal_knowledge" and quoted in v.detail and listed not in v.detail

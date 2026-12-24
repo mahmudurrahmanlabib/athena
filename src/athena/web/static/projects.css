@@ -10,6 +10,7 @@
 .pj-note .tile { flex: none; }
 .pj-muted { color: var(--tx-3); font-size: 14px; line-height: 1.5; margin: 0; }
 .pj-meta { color: var(--tx-4); font-size: 13px; }
+.pj-rules { margin: 0; padding: 10px 12px; border-radius: var(--r); background: var(--glass-2); border: 1px solid var(--line); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
 .pj-h { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -.01em; }
 .pj-sub { margin: 4px 0 0; font-size: 14px; color: var(--tx-3); line-height: 1.5; }
 

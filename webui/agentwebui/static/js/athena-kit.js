@@ -5,6 +5,7 @@ import { html, useState, useEffect, useRef, store, useStore, toast, cx, ago, nav
 import { Icon } from './icons.js';
 import { pageHref } from './athena-embed.js';
 import { ProductPicker, showAllProducts } from './athena-product.js';
+import { afterSave } from './athena-draft.js';
 
 const POLL_MS = 30000;
 const REFRESH = 'awl:athena-refresh';
@@ -355,12 +356,20 @@ function ClaimCheck({ check, id }) {
   }
   const n = check.counts || {};
   const claims = Array.isArray(check.claims) ? check.claims : [];
+  // The team's reply rules for the product (issue #177): what the checker says the draft breaks. The warning line
+  // itself comes with the draft's warnings; this lists each broken rule. Advice only: approving is still the person's.
+  const broken = Array.isArray(check.rule_violations) ? check.rule_violations : [];
   return html`<section class="ath-sources" aria-labelledby=${`${id}-chk`}>
     <h4 id=${`${id}-chk`} class="cap">Claim check<span class="meta">${n.supported || 0} supported · ${n.unsupported || 0} unsupported · ${n.unverifiable || 0} unverifiable</span></h4>
     ${claims.length > 0 && html`<ul>${claims.map((c, i) => html`<li key=${`c${i}`} class="ath-source">
       <span class=${cx('pill', CLAIM_PILL[c.status] || 'warn')}>${show(c.status)}</span>
       <span class="ath-grow ath-wrapline">${show(c.claim)}${c.note ? html` <span class="meta">${show(c.note)}</span>` : null}</span>
       ${Array.isArray(c.evidence) && c.evidence.length > 0 && html`<span class="tn">evidence ${c.evidence.join(', ')}</span>`}</li>`)}</ul>`}
+    ${broken.length > 0 && html`<p class="meta">Reply rules this draft breaks:</p><ul>${broken.map((v, i) => html`<li key=${`r${i}`} class="ath-source">
+      <span class="pill bad">breaks</span>
+      <span class="ath-grow ath-wrapline">${show(v.rule)}${v.quote ? html` <span class="meta">“${show(v.quote)}”</span>` : null}${v.note ? html` <span class="meta">${show(v.note)}</span>` : null}</span></li>`)}</ul>`}
+    ${check.rules_checked && broken.length === 0 ? html`<p class="meta"><span class="pill ok">Rules kept</span> The team's reply rules were checked too.</p>` : null}
+    ${check.rules_changed ? html`<p class="meta"><span class="pill warn">Rules changed since this check</span> The product's reply rules were saved after this revision was checked.</p>` : null}
     ${check.by ? html`<p class="meta">Checked by ${show(check.by)}${check.fallback ? ` (the team's checker: ${show(check.fallback)})` : ''}.</p>` : null}
     ${check.same_as_writer ? html`<p class="meta"><span class="pill warn">Same model</span> The model that wrote this draft also checked it.</p>` : null}
   </section>`;
@@ -423,7 +432,7 @@ export function DraftCard({ draft, onChanged, withCase = true, head = true }) {
     onChanged?.();
   });
   const save = () => act('edit', hasSubject ? { body, subject } : { body }, (next) => {
-    setShown({ ...shown, ...next });
+    setShown(afterSave(shown, next)); // a warning the edit took out goes with the old revision
     setChanged(false);
     setMode(null);
     setBody(next.body || '');
@@ -458,6 +467,8 @@ export function DraftCard({ draft, onChanged, withCase = true, head = true }) {
     ${(shown.connector || shown.destination) && html`<div class="ath-dest"><${Icon} name="arrow-right" size=${13} />
       <span>${shown.connector ? `Through ${shown.connector}` : 'Goes'}${shown.destination ? ` to ${shown.destination}` : ''}</span></div>`}
     <${HandedOver} from=${shown.investigation} />
+    ${shown.internal_list && html`<div class="nt warn ath-inline" role="note"><${Icon} name="unverified" /><div><b>${show(shown.internal_list)}</b>
+      <p>${shown.internal_list_hint || 'Check that it names only what the customer sees on their own screen.'}</p></div></div>`}
     ${shown.internal_summary && html`<div class="ath-summary"><div class="cap">For the reviewer</div><${Text}>${shown.internal_summary}<//></div>`}
     ${mode === 'edit' ? html`<div class="ath-draft-body ath-form" onKeyDown=${escape}>
         ${hasSubject && html`<div class="f"><label for=${`${id}-subj`}>Subject</label>

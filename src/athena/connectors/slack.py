@@ -20,7 +20,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from .base import WebhookReply, register
-from .chat_bot import SLASH_COMMANDS, Button, ChatBot, ChatMessage, Field, Posted, Row, approval_key
+from .chat_bot import CONSOLE_ONLY, SLASH_COMMANDS, Button, ChatBot, ChatMessage, Field, Posted, Row, approvable_card, approval_key
 
 log = logging.getLogger("athena.slack")
 
@@ -139,6 +139,9 @@ class Slack(ChatBot):
             {"type": "button", "action_id": REJECT, "style": "danger", "value": value,
              "text": {"type": "plain_text", "text": "Reject"}},
         ]
+        if not approvable_card(draft, (summary, 2900), (body, 2900)):
+            buttons = buttons[1:]
+            blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": CONSOLE_ONLY}]})
         if draft.get("console_url"):
             buttons.append({"type": "button", "action_id": CONSOLE, "url": draft["console_url"],
                             "text": {"type": "plain_text", "text": "Edit in console"}})

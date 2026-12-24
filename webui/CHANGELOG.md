@@ -35,6 +35,11 @@ change settings or behavior, and its entry says how.
 
 ### Added
 
+- The claim check on an Athena approval card lists the team's reply rules the draft breaks (the rule, the words that
+  break it, a note), or says the rules were kept; "Rules changed since this check" when the product's rules changed
+  after the check. Advice only: approving works as before.
+- An Athena draft that repeats a list from an internal note says so on its card, before the note for the reviewer:
+  "Repeats a list from an internal note: <entry title>".
 - With Athena's ElevenLabs voice set up (Athena's Settings → Connections → Voice): Read aloud, automatic reading and
   voice mode play the team's voice through Athena (`/api/athena/voice/speak`, streamed through the bridge), with pause
   and the sentence being read highlighted; the microphone records and Athena transcribes (`voice/transcribe`), with a

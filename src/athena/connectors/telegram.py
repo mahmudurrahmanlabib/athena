@@ -67,6 +67,8 @@ def card_text(text: str, draft: dict[str, Any]) -> str:
     title = cut(private(str(draft.get("case_title") or draft.get("case_id") or "-")), 300)
     sure = evidence.confidence_line(draft)
     top = f"{cut(text, 600)}\n\nCase: {title}" + (f"\n{sure}" if sure else "")
+    if draft.get("internal_list"):  # knowledge.listed_line; a cut one leaves the card without Approve (notify)
+        top += f"\n{cut(private(str(draft['internal_list'])), 1500)}"
     links = str(draft.get("console_url") or "")
     if (link := draft.get("case_link")) and str(link.get("url") or "").startswith("http"):  # round 10
         more = f"\n{link.get('title') or 'Open'} {link.get('label') or ''}: {link['url']}"
@@ -125,7 +127,7 @@ class Telegram(Connector):
                      kind: str | None = None) -> None:
         """Every team chat (or the routed one) hears it. A chat that refuses it doesn't stop the others; only when every
         chat refused it does this raise, so the dispatcher keeps the notice and tries again later."""
-        from .chat_bot import CLOSE_KINDS, private
+        from .chat_bot import CLOSE_KINDS, CONSOLE_ONLY, approvable_card, private
 
         # Like Slack and Mattermost: the team chat sees the case, not the customer's email address or phone number.
         if draft is None and case and case.get("judgments"):  # features.jev_supervisor
@@ -133,7 +135,12 @@ class Telegram(Connector):
         text = private(text)
         markup = None
         if draft:
-            text = card_text(text, draft)
+            card = card_text(text, draft)
+            listed, reply = private(str(draft.get("internal_list") or "")), private(str(draft.get("body") or ""))
+            shortened = (units(card) > MAX_TEXT or units(reply) > MAX_REPLY or listed not in card
+                         or f"\n---\n{reply}\n---\n" not in card)  # card_text gives the reply less room when the rest is long
+            whole = approvable_card(draft, shortened=shortened)
+            text = card if whole else card_text(f"{CONSOLE_ONLY}\n\n{text}", draft)  # first, so no cut can take it
             from .chat_bot import approval_key
 
             key = approval_key(draft)  # a:drf_…:rev:hash16 stays inside Telegram's 64 bytes
@@ -141,6 +148,8 @@ class Telegram(Connector):
                 {"text": f"✅ {draft.get('approve_label') or 'Approve'}", "callback_data": f"a:{key}"},
                 {"text": "✖️ Reject", "callback_data": f"r:{key}"},
             ]]}
+            if not whole:
+                markup["inline_keyboard"][0] = markup["inline_keyboard"][0][1:]
             if web_address(str(draft.get("console_url") or "")):  # as on Slack's card: editing happens in the console
                 markup["inline_keyboard"].append([{"text": "✏️ Edit in console", "url": draft["console_url"]}])
         elif case and (link := case.get("link")) and str(link.get("url") or "").startswith("http"):  # round 10

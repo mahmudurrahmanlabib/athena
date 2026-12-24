@@ -18,6 +18,8 @@
   {% set gone = (d.meta or {}).get('withdrawn') %}
   {% if gone %}<p class="note"><span class="chip warn">{{ 'Dismissed' if gone.dismissed else 'Withdrawn' }}</span> by {{ gone.by }}{% if gone.at %} · {{ gone.at }}{% endif %}{% if gone.via %} · via {{ gone.via }}{% endif %}: {{ gone.reason }}. Nothing was sent.</p>{% endif %}
   {% if handed %}<p class="note"><b>Handed over by {{ handed.submitted_by_name or handed.submitted_by }}'s agent</b>{% if handed.client %} ({{ handed.client }}){% endif %}. Athena did not check it. Nothing is sent until a person approves.</p>{% endif %}
+  {% set listed = d.meta|listed_line %}
+  {% if listed %}<p class="fx-note-warn"><b>{{ listed }}</b>. {{ d.meta|listed_hint }}</p>{% endif %}
   {% set sure = d|confidence_line %}
   {% if sure %}<p class="note"><b>{{ sure.split(':')[0] }}:</b>{{ sure.split(':', 1)[1] }}</p>{% endif %}
   {% if d.internal_summary %}<p class="note"><b>For the reviewer:</b> {{ d.internal_summary }}</p>{% endif %}
@@ -30,6 +32,8 @@
   {% elif v.status == 'not_verified' %}<p class="note"><span class="chip warn">Not verified</span>{% if v.reason %} {{ v.reason }}.{% endif %}{% if v.fallback and v.reason != v.fallback %} ({{ v.fallback }}){% endif %} Check the claims against the evidence yourself.</p>
   {% else %}<p class="note"><b>Claim check</b>{% if v.by or v.model %} ({{ v.by or v.model }}){% endif %}: <span class="chip ok">{{ v.counts.supported }} supported</span> <span class="chip{% if v.counts.unsupported %} bad{% endif %}">{{ v.counts.unsupported }} unsupported</span> <span class="chip">{{ v.counts.unverifiable }} unverifiable</span>{% if v.capped_from is not none %} · confidence lowered from {{ '%.0f' % (v.capped_from * 100) }}%{% endif %}</p>
   {% if v.warning %}<p class="fx-note-warn"><b>Warning:</b> {{ v.warning }}</p>{% endif %}
+  {% if v.rule_violations %}<p class="fx-note-warn"><b>Reply rules:</b> {{ v.rules_warning }}</p><ul class="note">{% for x in v.rule_violations %}<li><span class="chip bad">breaks</span> {{ x.rule }}{% if x.quote %} <span class="note">· “{{ x.quote }}”</span>{% endif %}{% if x.note %} <span class="note">· {{ x.note }}</span>{% endif %}</li>{% endfor %}</ul>{% elif v.rules_checked %}<p class="note"><span class="chip ok">Reply rules kept</span></p>{% endif %}
+  {% if v.rules_changed %}<p class="note"><span class="chip warn">Rules changed since this check</span> The product's reply rules were saved after this revision was checked.</p>{% endif %}
   {% if v.same_as_writer %}<p class="note"><span class="chip warn">Same model</span> The model that wrote this draft also checked it.</p>{% endif %}
   {% if v.fallback %}<p class="note">Checked by the team's checker: {{ v.fallback }}.</p>{% endif %}
   {% if v.claims %}<ul class="note">{% for c in v.claims %}<li><span class="chip{% if c.status == 'supported' %} ok{% elif c.status == 'unsupported' %} bad{% endif %}">{{ c.status }}</span> {{ c.claim }}{% if c.evidence %} <span class="note">· evidence {{ c.evidence|join(', ') }}</span>{% endif %}{% if c.note %} <span class="note">· {{ c.note }}</span>{% endif %}</li>{% endfor %}</ul>{% if v.truncated %}<p class="note">More claims were found than are shown; the counts cover all of them.</p>{% endif %}{% endif %}

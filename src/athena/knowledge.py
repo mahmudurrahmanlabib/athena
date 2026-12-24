@@ -14,15 +14,18 @@ the current text stays live.
 
 from __future__ import annotations
 
+import html
 import re
 import unicodedata
 from collections.abc import Collection
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sqlalchemy import column, false, func, or_, select, table, text
 
-from .db import Database, Knowledge, Product, now
+from .db import Case, Database, Knowledge, Message, Product, now
 from .db_everyday import KnowledgeVersion
+from .product_voice import approved_wording
 from .products import product_named
 
 VISIBILITIES = ("public", "internal")
@@ -60,10 +63,15 @@ def _bare_link(token: str) -> bool:
             and all(_HOST_LABEL.fullmatch(label) for label in labels))
 
 
-def _pieces(text_: str) -> list[tuple[str, str]]:
-    """A text as ("w", word) and ("u", link) pieces in order. A link is lower-cased without its trailing slash."""
+# How a text is read (see _BARE_TAG).
+AS_WRITTEN, AS_HTML_SHOWS_IT, AS_TEXT_SHOWS_IT = 0, 1, 2
+
+
+def _pieces(text_: str, plain: int = AS_WRITTEN) -> list[tuple[str, str]]:
+    """A text as ("w", word) and ("u", link) pieces in order. A link is lower-cased without its trailing slash.
+    `plain`: which reading (AS_WRITTEN, AS_HTML_SHOWS_IT, AS_TEXT_SHOWS_IT; see _plain)."""
     out: list[tuple[str, str]] = []
-    for token in text_.split():
+    for token in _plain(text_, plain).split():
         found = _LINK_START.search(token)
         if found is not None:
             before, link = token[:found.start()], token[found.start():]
@@ -103,6 +111,401 @@ def _draft_words(pieces: list[tuple[str, str]], shared: set[str]) -> list[str]:
 def _grams(words: list[str]) -> set[str]:
     n = INTERNAL_QUOTE_WORDS
     return {" ".join(words[i:i + n]) for i in range(len(words) - n + 1)}
+
+
+def _text_grams(body: str, shared: set[str], plain: int = AS_WRITTEN) -> set[str]:
+    """Every run of words in a text the draft may repeat (a public entry, an earlier reply, approved wording): each
+    stretch between its links, and its words with the links the draft shares skipped, as the draft's are read."""
+    pieces = _pieces(body, plain)
+    out: set[str] = set()
+    for run in (*_entry_runs(pieces), _draft_words(pieces, shared)):
+        out |= _grams(run)
+    return out
+
+
+# A list of labels (issue #179). A reply that names the fields of a settings form in the order the panel shows them
+# repeats any internal note that lists them the same way, yet quotes nothing: they are words the customer sees on their
+# own screen. Whether such a run of words is a list is decided on the internal entry's side only, from the run of words
+# the reply and the entry have in common, taken as far as it goes both ways (the maximal run). The run is let through
+# when every word of it lies inside one list of the entry; what the reply puts around or between the labels (its own
+# words, a colon, backticks, bold, bullets, "and") is the reply's own text and doesn't matter.
+# - In the entry a list is a stretch whose gaps are spaces (inside an item) or exactly one separator: a comma, a
+#   semicolon, a pipe, or a line break followed by a bullet ("- ", "* ", "+ ", "\u2022 ", indented or not). Anything else
+#   (sentence punctuation, a bare line break, a table row boundary) ends the stretch.
+# - Its items are labels: at most LIST_ITEM_WORDS words ("and"/"or" may open one), none of them a word of _NOT_A_LABEL
+#   or _SECRET_WORDS, and no digit. The first and last items may follow or run into prose with no punctuation between
+#   ("The form has memory limit, ..."): only the label words next to the list count as the item, so a run that reaches
+#   one word further is into the entry's prose and is refused. After the last separator, one "and"/"or" may add one
+#   more item ("a, b and c"); a second one ends the list ("a, b and c and d": "and d" is prose), so a single comma
+#   can't make a chain of short clauses a list. A list has at most LIST_MAX_ITEMS items.
+# - The exception is off by default (KnowledgeStore.check, a_person_reads=False) and only with
+#   features.internal_quote_lists does a caller turn it on (reply_check): a reply that passes only through it always
+#   waits for a person, who sees "Repeats a list from an internal note" on the draft. Auto-send never uses it.
+LIST_ITEM_WORDS = 3
+# At most this many items in one list of the entry: a longer one is read as the entry's prose.
+LIST_MAX_ITEMS = 12
+# The labels a person is shown for one entry (ListedFrom): if the run can't be shown in full, it isn't a list.
+LIST_SHOWN_LABELS, LIST_LABEL_CHARS = 20, 80
+_LIST_JOINERS = frozenset(("and", "or"))
+# A second line of defence, not the rule (the shapes above are): articles, pronouns, auxiliaries and negations make
+# a clause ("we restarted it", "do not tell"), not a label on a form, so an item that holds one is never a label.
+_NOT_A_LABEL = frozenset((
+    "a an the it its this that these those i me my mine we us our ours you your yours he him his she her hers they "
+    "them their theirs who whom whose which what is are was were be been being am has have had do does did will "
+    "would can could should shall must not never because until unless").split())
+# Words that make an item a credential, not a label, matched as whole words; a digit anywhere in an item does the same.
+# Underscores stay: setting names such as upload_max_filesize are what the exception is for. Each part of such a name
+# is checked too, so db_password, api_key or client_secret is a credential (round 7).
+_SECRET_WORDS = frozenset((
+    "password passwords passwd passwds pass passphrase passphrases passcode passcodes pwd pwds pin pins token tokens secret "
+    "secrets key keys login logins credential credentials auth bearer otp otps").split())
+# A part of a camelCase name counts only when it can't be part of an ordinary name: PassThrough and HotKeys are labels.
+# apiKey is caught by its ending below, and an underscored name (hot_keys) is read as before, part by part.
+_SECRET_NAME_PARTS = _SECRET_WORDS - {"pass", "pin", "pins", "key", "keys", "login", "logins", "auth"}
+# A name run together ends in one (PGPASSWORD, AWSSECRET, dbpasswords). Short words such as key or pass aren't checked
+# this way: too many ordinary words end in them (monkey, compass, bypass).
+_SECRET_ENDINGS = ("password", "passwords", "passwd", "passwds", "passphrase", "passphrases", "passcode", "passcodes",
+                   "secret", "secrets", "token", "tokens", "apikey", "apikeys", "credential", "credentials")
+# Where a camelCase setting name splits into words (dbPassword, OAuthToken).
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_IN_ITEM = re.compile(r"[ \t]+")
+_ENTRY_SEPARATOR = re.compile(r"[ \t]*[,;|][ \t]*|[ \t]*\r?\n[ \t]*[-*+\u2022][ \t]+")
+# How a text is read. Every text is first read exactly as written (AS_WRITTEN: each tag's name and each entity's name
+# a word), as the guard always has. With features.internal_quote_lists it is also read the two ways a customer can see
+# it, and a reply is refused when any reading finds a quote; each reading's exceptions only ever turn its own refusal
+# into a pass, so the extra readings can only add refusals. The entry, public entries and earlier replies are read the
+# same way as the draft in each reading.
+# - AS_HTML_SHOWS_IT: bare HTML tags (<b>, </code>, <li>, <br/>, <finance>) are spaces, as a mail client shows nothing
+#   for them; then entities are decoded (&nbsp;, &#160;, &lt;); then every unicode space is a space and format
+#   characters (zero-width spaces, soft hyphens, bidi marks: category Cf) are deleted, so a word split by one is one
+#   word. A tag with attributes stays text. Decoding comes after the tags go, as a mail client shows "&lt;finance&gt;"
+#   as the word in brackets.
+# - AS_TEXT_SHOWS_IT: tags and entities as written, unicode spaces and format characters as above: what a plain-text
+#   channel shows. It catches words wrapped in brackets next to a zero-width character elsewhere.
+_BARE_TAG = re.compile(r"</?[A-Za-z][A-Za-z0-9]{0,9}[ \t]*/?>")
+# A numeric character reference as html.unescape reads it. One with more digits than any character has (after its
+# leading zeros) is left as written: no browser shows it as a character either, and html.unescape would raise on one of
+# thousands of digits (Python's limit on converting long numbers), failing every reply checked against that note.
+_NUMERIC_REF = re.compile(r"&#(?:([xX])([0-9a-fA-F]+)|([0-9]+))")
+
+
+def _numeric_ref(m: re.Match[str]) -> str:
+    digits = (m.group(2) if m.group(1) else m.group(3)).lstrip("0")
+    if len(digits) > (6 if m.group(1) else 7):  # U+10FFFF is 6 hex or 7 decimal digits: anything longer is no character
+        return "&amp;" + m.group(0)[1:]
+    return f"&#{m.group(1) or ''}{digits or '0'}"
+
+
+def _unescape(text_: str) -> str:
+    """html.unescape that cannot raise: a reference to no character stays as written, as a browser shows it."""
+    return html.unescape(_NUMERIC_REF.sub(_numeric_ref, text_)) if "&#" in text_ else html.unescape(text_)
+# How much work the list check may do, per word of the reply and the entry together. Real lists need about two; a
+# text that repeats itself over and over runs out and is read as a quote, so the check stays linear.
+LIST_WORK = 4
+# How a refused run repeats its entry, for the refusal (InternalQuote.how). Never the entry's words.
+HOW = {
+    "prose": "word for word",
+    "past_list": "as a list that runs on into the note's own words",
+    "secret": "as a list whose items hold numbers or words such as password, key or token",
+}
+
+
+def _plain(text_: str, how: int = AS_HTML_SHOWS_IT) -> str:
+    """A text as one reading sees it (see AS_WRITTEN)."""
+    if how == AS_WRITTEN:
+        return text_
+    if how == AS_HTML_SHOWS_IT:
+        text_ = _unescape(_BARE_TAG.sub(" ", text_))
+    if text_.isascii():
+        return text_
+    return "".join("" if (cat := unicodedata.category(c)) == "Cf" else " " if cat == "Zs" else "\n" if cat in ("Zl", "Zp")
+                   else c for c in text_)
+
+
+class _Words:
+    """A text's words (lower-cased, and as written), what stands between each word and the next, and where each run of
+    INTERNAL_QUOTE_WORDS words starts."""
+
+    def __init__(self, text_: str, plain: int = AS_HTML_SHOWS_IT) -> None:
+        plain = _plain(text_, plain)
+        found = list(_WORD.finditer(plain))
+        self.written = [m.group() for m in found]
+        self.words = [w.lower() for w in self.written]
+        self.gaps = [plain[a.end():b.start()] for a, b in zip(found, found[1:], strict=False)]
+        self.at: dict[str, list[int]] = {}
+        n = INTERNAL_QUOTE_WORDS
+        for i in range(len(self.words) - n + 1):
+            self.at.setdefault(" ".join(self.words[i:i + n]), []).append(i)
+
+
+def _secret(written: str) -> bool:
+    """Whether an item's word, as the note writes it, is a credential word or holds a digit."""
+    if any(c.isdigit() for c in written):
+        return True
+    # Each underscored part is read the way a whole word is, so db_PasswordHash and pgpassword_host count as their
+    # parts PasswordHash and pgpassword do (pre-PR review).
+    for part in written.split("_"):
+        word = part.lower()
+        if (word in _SECRET_WORDS or word.endswith(_SECRET_ENDINGS)
+                or any(piece.lower() in _SECRET_NAME_PARTS for piece in _CAMEL.split(part))):
+            return True
+    return False
+
+
+def _usable(word: str) -> bool:
+    """A word an item at the edge of a list may take: not a clause word or a joiner."""
+    return word not in _NOT_A_LABEL and word not in _LIST_JOINERS
+
+
+def _item_spans(words: list[str], items: list[tuple[int, int]]) -> list[tuple[int, int, bool]]:
+    """The label each item of one stretch could be, as (first word, last word, is a label). The first item is its
+    label words next to the list (prose may come before them), the last its label words next to the list (prose may
+    follow, and an "and"/"or" in it starts one more item); every item in between is whole."""
+    spans: list[tuple[int, int, bool]] = []
+    for t, (a, b) in enumerate(items):
+        if t == 0:
+            c = b
+            while c >= a and _usable(words[c]):
+                c -= 1
+            spans.append((c + 1, b, 0 < b - c <= LIST_ITEM_WORDS))  # a longer run is prose, never cut down to a label
+        elif t < len(items) - 1:
+            item = words[a:b + 1]
+            body = item[1:] if len(item) > 1 and item[0] in _LIST_JOINERS else item
+            spans.append((a, b, 0 < len(body) <= LIST_ITEM_WORDS and not _NOT_A_LABEL.intersection(item)))
+        else:
+            c, joined = a, False
+            while True:  # an item, then one more after a single "and"/"or": the list ends at its final item
+                start = c
+                opener = 1 if words[c] in _LIST_JOINERS else 0
+                joined = joined or bool(opener)
+                c += opener
+                while c <= b and _usable(words[c]):
+                    c += 1
+                label = 0 < c - start - opener <= LIST_ITEM_WORDS
+                spans.append((start, c - 1, label))
+                if not label or joined or c > b or words[c] not in _LIST_JOINERS:
+                    break
+    return spans
+
+
+def _entry_lists(entry: _Words) -> tuple[list[int], list[bool]]:
+    """Where an internal entry has lists of labels: for each word, the list it is in (-1 when it is in none), and
+    whether it sits in an item refused for a number or a credential word (so a refusal can say why)."""
+    words, gaps, n = entry.words, entry.gaps, len(entry.words)
+    owner, secret = [-1] * n, [False] * n
+    lists, start = 0, 0
+    while start < n:
+        end = start
+        while end < n - 1 and (_IN_ITEM.fullmatch(gaps[end]) or _ENTRY_SEPARATOR.fullmatch(gaps[end])):
+            end += 1
+        items, first = [], start
+        for k in range(start, end):
+            if _ENTRY_SEPARATOR.fullmatch(gaps[k]):
+                items.append((first, k))
+                first = k + 1
+        items.append((first, end))
+        if len(items) > 1:
+            run: list[tuple[int, int]] = []
+            for a, b, label in [*_item_spans(words, items), (0, -1, False)]:  # the last one closes the final run
+                if label and any(_secret(w) for w in entry.written[a:b + 1]):
+                    secret[a:b + 1] = [True] * (b + 1 - a)
+                    label = False
+                if label:
+                    run.append((a, b))
+                    continue
+                if 1 < len(run) <= LIST_MAX_ITEMS:  # a longer one is the entry's prose
+                    owner[run[0][0]:run[-1][1] + 1] = [lists] * (run[-1][1] + 1 - run[0][0])
+                    lists += 1
+                run = []
+        start = end + 1
+    return owner, secret
+
+
+def _list_runs(draft: _Words, entry: _Words, grams: set[str]) -> tuple[str, list[tuple[int, int]]]:
+    """("", the entry's stretches the runs cover) when every run of words the reply shares with the entry, taken as far
+    as it goes both ways, lies inside one list of the entry; else why not (a key of HOW) and nothing."""
+    owner, secret = _entry_lists(entry)
+    dw, ew, n = draft.words, entry.words, INTERNAL_QUOTE_WORDS
+    work = LIST_WORK * (len(dw) + len(ew))
+    done: set[tuple[int, int]] = set()  # (diagonal, entry word) already inside a run that was read
+    runs: list[tuple[int, int]] = []
+    for gram in grams:
+        in_draft, in_entry = draft.at.get(gram), entry.at.get(gram)
+        if not in_draft or not in_entry:
+            return "prose", []  # the run crosses a link on one side: read it as a quote
+        for d in in_draft:
+            for e in in_entry:
+                work -= 1
+                if work < 0:
+                    return "prose", []
+                if (d - e, e) in done:
+                    continue
+                a, b = d, e
+                while a > 0 and b > 0 and dw[a - 1] == ew[b - 1]:
+                    a, b = a - 1, b - 1
+                c, f = d + n - 1, e + n - 1
+                while c + 1 < len(dw) and f + 1 < len(ew) and dw[c + 1] == ew[f + 1]:
+                    c, f = c + 1, f + 1
+                work -= f + 1 - b
+                if work < 0:
+                    return "prose", []  # too repetitive to read in linear time: a quote
+                done.update((d - e, x) for x in range(b, f + 1))
+                if owner[b] < 0 or owner[b] != owner[f]:
+                    span = range(b, f + 1)
+                    return ("secret" if any(secret[x] for x in span)
+                            else "past_list" if any(owner[x] >= 0 for x in span) else "prose"), []
+                runs.append((b, f))
+    return "", runs
+
+
+def _labels(entry: _Words, runs: list[tuple[int, int]]) -> list[str] | None:
+    """The entry's labels that the runs repeat, as the entry writes them, in order, each once; None when they can't
+    all be shown in full (more than LIST_SHOWN_LABELS, or one longer than LIST_LABEL_CHARS): the person who approves
+    must see every label the reply repeats, so then the run is not let through as a list."""
+    out: list[str] = []
+    for b, f in sorted(set(runs)):
+        item: list[str] = []
+        for x in range(b, f + 1):
+            item.append(entry.written[x])
+            if x == f or _ENTRY_SEPARATOR.fullmatch(entry.gaps[x]):
+                label = " ".join(item)
+                if len(label) > LIST_LABEL_CHARS:
+                    return None
+                if label not in out:
+                    out.append(label)
+                    if len(out) > LIST_SHOWN_LABELS:  # already too many to show: the rest can't change that
+                        return None
+                item = []
+    return out
+
+
+def _words_of(grams: set[str], words: list[str]) -> str:
+    """The draft's words that the matched runs cover, as the stretches they make in the draft (at most two)."""
+    n = INTERNAL_QUOTE_WORDS
+    covered = [False] * len(words)
+    for i in range(len(words) - n + 1):
+        if " ".join(words[i:i + n]) in grams:
+            covered[i:i + n] = [True] * n
+    stretches: list[str] = []
+    i = 0
+    while i < len(words):
+        if covered[i]:
+            j = i
+            while j < len(words) and covered[j]:
+                j += 1
+            stretches.append(" ".join(words[i:j]))
+            i = j
+        else:
+            i += 1
+    if not stretches:  # every run went through a link the draft shares: show one run as it matched
+        return sorted(grams)[0]
+    shown = " … ".join(f"\u201c{x[:300]}\u201d" for x in stretches[:2])
+    return shown + (f" and {len(stretches) - 2} more" if len(stretches) > 2 else "")
+
+
+@dataclass(frozen=True)
+class InternalQuote:
+    """An internal entry a customer-facing text repeats, and the repeated words as the text has them."""
+
+    entry: Knowledge
+    words: str
+    kind: str = "prose"  # how the text repeats it: a key of HOW
+
+    @property
+    def how(self) -> str:
+        return HOW.get(self.kind, HOW["prose"])
+
+
+@dataclass(frozen=True)
+class ListedFrom:
+    """An internal entry a reply repeats only as a list of labels (issue #179): a person reads the reply before it goes
+    out, and sees this on the draft (meta "internal_list")."""
+
+    entry_id: str
+    title: str
+    labels: list[str]
+    # How to refuse the reply instead, when the labels every reading finds in this entry are too many to show a person.
+    refusal: InternalQuote | None = field(default=None, compare=False, repr=False)
+
+    def meta(self) -> dict[str, Any]:
+        return {"knowledge_id": self.entry_id, "title": self.title[:200], "labels": self.labels}
+
+
+def _merge_listed(listed: dict[str, ListedFrom], more: list[ListedFrom]) -> None:
+    """An entry's labels from every reading, in order and each once: a later reading may find a list the earlier ones
+    didn't (one note holding a plain list and an HTML one), and the person approving must see all of them."""
+    for x in more:
+        had = listed.get(x.entry_id)
+        listed[x.entry_id] = x if had is None else replace(had, labels=[*had.labels, *(y for y in x.labels if y not in had.labels)])
+
+
+def reply_check(store: KnowledgeStore, config: Any, text_: str, case_id: str | None) -> tuple[InternalQuote | None, dict[str, Any]]:
+    """The one check every writer of a customer reply uses before the draft is made (tools.draft_reply,
+    draft_resolution, knowledge_answers). Returns the internal entry the reply repeats (refuse it), else None and the
+    meta to create the draft with. Lists of labels (#179) count only with features.internal_quote_lists, and a reply that
+    passes only through one carries meta "internal_list": the dispatcher then makes a person approve it, whatever the
+    policy lets run on its own (Dispatcher.needs_person), and every approval card says so."""
+    lists = config.feature("internal_quote_lists")
+    found, listed = store.check(text_, case_id, a_person_reads=lists, reply_rules=config.feature("product_reply_rules"),
+                                strip_tags=lists)
+    if found is not None or not listed:
+        return found, {}
+    return None, {"internal_list": [x.meta() for x in listed]}  # every one: the person approving sees them all
+
+
+def repeats_a_note(meta: dict[str, Any] | None) -> bool:
+    """Whether a draft carries a record that it repeats an internal note (a list, or a word-for-word quote after an edit).
+    Such a reply is approved only where the whole warning and the whole reply are shown (chat_bot.approvable_card, the
+    console, the chat app): never from a place that shows a title or part of it."""
+    meta = meta or {}
+    return bool(meta.get("internal_list") or meta.get("internal_quote"))
+
+
+def listed_line(meta: dict[str, Any] | None) -> str:
+    """The line every approval surface shows for a reply that repeats a list from an internal note, or (after a person's
+    edit, Dispatcher.edit) an internal note word for word; "" otherwise."""
+    quoted = (meta or {}).get("internal_quote")
+    quoted = [quoted] if isinstance(quoted, dict) else [x for x in quoted if isinstance(x, dict)] if isinstance(quoted, list) else []
+    listed = [x for x in (meta or {}).get("internal_list") or [] if isinstance(x, dict)]
+    lines = []
+    if quoted:  # every note a person's edit repeats, up to as many as a list may show
+        names = "; ".join(_title(x) for x in quoted[:LIST_SHOWN_LABELS])
+        more = f"; and {len(quoted) - LIST_SHOWN_LABELS} more" if len(quoted) > LIST_SHOWN_LABELS else ""
+        lines.append(f"Repeats an internal note word for word: {names}{more}")
+    if listed:
+        # Every label the reply repeats, in full: check lets a list through only when all of them fit (at most
+        # LIST_SHOWN_LABELS, each at most LIST_LABEL_CHARS), so the person approving sees exactly what goes out.
+        lines.append("Repeats a list from an internal note: " + "; ".join(_title(x) + _shown_labels(x.get("labels")) for x in listed))
+    return " · ".join(lines)
+
+
+LIST_HINT = "Check that it names only what the customer sees on their own screen."
+QUOTE_HINT = "Take that out, or approve only if the note may reach the customer."
+
+
+def listed_hint(meta: dict[str, Any] | None) -> str:
+    """What the person approving should check, for the line listed_line gives: a list's labels are checked against the
+    customer's own screen; a word-for-word quote is taken out or let go knowingly. "" when there is no line."""
+    meta = meta or {}
+    quoted, listed = meta.get("internal_quote"), meta.get("internal_list")
+    return " ".join(hint for hint, on in ((QUOTE_HINT, quoted), (LIST_HINT, listed)) if on) if listed_line(meta) else ""
+
+
+def _title(x: dict[str, Any]) -> str:
+    return _one_line(str(x.get("title") or x.get("knowledge_id") or ""))
+
+
+def _shown_labels(labels: Any) -> str:
+    shown = [_one_line(str(x), LIST_LABEL_CHARS) for x in labels or [] if str(x).strip()] if isinstance(labels, list) else []
+    return f" ({', '.join(shown)})" if shown else ""
+
+
+def _one_line(title: str, limit: int = 80) -> str:
+    """An entry title as one short line: a title's line breaks or control characters must not forge another line (a
+    "Reviewer note: …") on an approval card."""
+    title = "".join(" " if unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") else c for c in title)
+    title = " ".join(title.split())
+    return title if len(title) <= limit else title[:limit - 1].rstrip() + "…"
 
 
 class KnowledgeError(ValueError):
@@ -426,39 +829,140 @@ class KnowledgeStore:
         self._index(s, entry)
         return live.version + 1
 
-    def internal_quote(self, text_: str) -> Knowledge | None:
-        """The internal entry a customer-facing text repeats word for word, if any (INTERNAL_QUOTE_WORDS in a row).
-        A link the entry also has doesn't count: linking the same public doc as a ticket note is not quoting it. Nor do
-        words a verified public entry of the same product has too: an internal proposal that repeats our public docs must
-        not stop every reply that says the same."""
-        pieces = _pieces(text_)
+    def internal_quote(self, text_: str, case_id: str | None = None, *, a_person_reads: bool = False,
+                       reply_rules: bool = False, strip_tags: bool = False) -> Knowledge | None:
+        """The internal entry a customer-facing text repeats word for word, if any (check)."""
+        found = self.check(text_, case_id, a_person_reads=a_person_reads, reply_rules=reply_rules, strip_tags=strip_tags)[0]
+        return found.entry if found is not None else None
+
+    def internal_match(self, text_: str, case_id: str | None = None, *, a_person_reads: bool = False,
+                       reply_rules: bool = False) -> InternalQuote | None:
+        """The internal entry a customer-facing text repeats, with the repeated words and how (check)."""
+        return self.check(text_, case_id, a_person_reads=a_person_reads, reply_rules=reply_rules)[0]
+
+    def check(self, text_: str, case_id: str | None = None, *, a_person_reads: bool = False,
+              reply_rules: bool = False, strip_tags: bool = False) -> tuple[InternalQuote | None, list[ListedFrom]]:
+        """The internal entry a customer-facing text repeats (INTERNAL_QUOTE_WORDS words in a row), with the repeated
+        words, or None; and the entries it repeats only as a list of labels. A matched run of words doesn't count when:
+        - it is a link the entry also has: linking the same public doc as a ticket note is not quoting it (#88);
+        - a verified public entry of the entry's product has it too: an internal proposal that repeats our public docs
+          must not stop every reply that says the same;
+        - (with `case_id` and `reply_rules`, features.product_reply_rules) it lies inside a ``` code block of the reply
+          rules of the case's product: wording the team approved for customers (#177). Another product's rules exempt
+          nothing;
+        - (with `case_id`) an earlier reply stored on the case already sent it to this customer (#179). Only replies
+          whose text Athena has count; the helpdesk isn't asked;
+        - (with `a_person_reads`) it lies inside a list of short labels in the entry, such as the field names of a
+          settings form (#179; see LIST_ITEM_WORDS). Off unless the caller says a person reads this exact text before it
+          goes out: reply_check is the one caller that does, and it makes sure of it.
+        Each exception covers only the runs it matches: the rest of the text is still checked. The text is read as
+        written, and with `strip_tags` also as HTML and as plain text show it (AS_WRITTEN): any reading's quote refuses
+        it."""
+        listed: dict[str, ListedFrom] = {}
+        for plain in (AS_WRITTEN, AS_HTML_SHOWS_IT, AS_TEXT_SHOWS_IT) if strip_tags else (AS_WRITTEN,):
+            found, more = self._check_reading(text_, case_id, plain, a_person_reads=a_person_reads, reply_rules=reply_rules)
+            if found is not None:
+                return found, []
+            _merge_listed(listed, more)
+        for x in listed.values():
+            if len(x.labels) > LIST_SHOWN_LABELS and x.refusal is not None:  # too many to show a person: a quote after all
+                return x.refusal, []
+        return None, list(listed.values())
+
+    def every_quote(self, text_: str, case_id: str | None = None, *, reply_rules: bool = False,
+                    strip_tags: bool = True) -> tuple[list[InternalQuote], list[ListedFrom]]:
+        """Every internal entry a text repeats word for word, and every one it repeats only as lists of labels, read
+        as check reads it with `a_person_reads`. For a person's edit (Dispatcher.edit), which is kept whatever it repeats,
+        so the card names all of them rather than the first."""
+        quotes: dict[str, InternalQuote] = {}
+        listed: dict[str, ListedFrom] = {}
+        for plain in (AS_WRITTEN, AS_HTML_SHOWS_IT, AS_TEXT_SHOWS_IT) if strip_tags else (AS_WRITTEN,):
+            found: list[InternalQuote] = []
+            _, more = self._check_reading(text_, case_id, plain, a_person_reads=True, reply_rules=reply_rules, every=found)
+            for q in found:
+                quotes.setdefault(q.entry.id, q)
+            _merge_listed(listed, more)
+        for x in listed.values():
+            if len(x.labels) > LIST_SHOWN_LABELS and x.refusal is not None:
+                quotes.setdefault(x.entry_id, x.refusal)
+        return list(quotes.values()), [x for x in listed.values() if x.entry_id not in quotes]
+
+    def _check_reading(self, text_: str, case_id: str | None, plain: int, *, a_person_reads: bool,
+                       reply_rules: bool, every: list[InternalQuote] | None = None) -> tuple[InternalQuote | None, list[ListedFrom]]:
+        """check, for one reading of the texts (`plain`, see AS_WRITTEN). With `every`, each quoted entry is added to
+        it and the reading goes on to the next entry instead of stopping at the first."""
+        pieces = _pieces(text_, plain)
         links = {value for kind, value in pieces if kind == "u"}
         everything = _grams(_draft_words(pieces, set()))  # no shared link: every link read as words
         if not everything:
-            return None  # fewer words than a run, even with every link read as words
+            return None, []  # fewer words than a run, even with every link read as words
+        draft_words: _Words | None = None
+        listed: list[ListedFrom] = []
         with self.db.session() as s:
+            public: dict[tuple[str | None, frozenset[str]], set[str]] = {}
+            on_case: dict[frozenset[str], set[str]] = {}
             stmt = select(Knowledge).where(Knowledge.org_id == self.org_id, Knowledge.visibility == "internal",
                                            Knowledge.status.in_(("verified", "proposed", "needs_review")))
             for entry in s.scalars(stmt):
                 learned = qa_parts(entry.body)  # its question is a customer's words: repeating those quotes nothing of ours
-                entry_pieces = _pieces(learned[1] if learned else entry.body)
+                said = learned[1] if learned else entry.body
+                entry_pieces = _pieces(said, plain)
                 shared = links & {value for kind, value in entry_pieces if kind == "u"}
                 grams = _grams(_draft_words(pieces, shared)) if shared else everything
                 quoted = {g for run in _entry_runs(entry_pieces) for g in _grams(run) if g in grams}
-                if quoted and not quoted <= self._public_grams(s, entry.product_id, shared):
-                    return entry
-        return None
+                if not quoted:
+                    continue
+                # Everything below is read only once a reply matched an internal entry, and once per set of shared links.
+                key = frozenset(shared)
+                if (entry.product_id, key) not in public:
+                    public[(entry.product_id, key)] = self._public_grams(s, entry.product_id, shared, plain)
+                quoted -= public[(entry.product_id, key)]
+                if quoted and case_id:
+                    if key not in on_case:
+                        on_case[key] = self._case_grams(s, case_id, shared, plain, reply_rules=reply_rules)
+                    quoted -= on_case[key]
+                kind = "prose"
+                if quoted and a_person_reads:  # only now is the entry read for lists: once per matched entry
+                    draft_words = draft_words or _Words(text_, plain)
+                    entry_words = _Words(said, plain)
+                    kind, runs = _list_runs(draft_words, entry_words, quoted)
+                    labels = _labels(entry_words, runs) if not kind else None
+                    if labels is not None:
+                        refusal = InternalQuote(entry=entry, words=_words_of(quoted, _draft_words(pieces, shared)), kind="prose")
+                        listed.append(ListedFrom(entry.id, entry.title or "", labels, refusal))
+                        continue
+                    kind = kind or "prose"  # too many or too long labels to show a person: read as a quote
+                if quoted:
+                    found = InternalQuote(entry=entry, words=_words_of(quoted, _draft_words(pieces, shared)), kind=kind)
+                    if every is None:
+                        return found, listed
+                    every.append(found)
+        return None, listed
 
-    def _public_grams(self, s: Any, product_id: str | None, shared: set[str]) -> set[str]:
+    def _public_grams(self, s: Any, product_id: str | None, shared: set[str], plain: int = AS_WRITTEN) -> set[str]:
         """Every run of words in the product's verified public entries. Read only once a reply matched an internal one."""
         out: set[str] = set()
         for body in s.scalars(select(Knowledge.body).where(
                 Knowledge.org_id == self.org_id, Knowledge.product_id == product_id, Knowledge.status == "verified",
                 Knowledge.customer_id.is_(None), or_(Knowledge.visibility.is_(None), Knowledge.visibility != "internal"))):
             said = qa_parts(body)
-            pieces = _pieces(said[1] if said else body)
-            for run in (*_entry_runs(pieces), _draft_words(pieces, shared)):
-                out |= _grams(run)
+            out |= _text_grams(said[1] if said else body, shared, plain)
+        return out
+
+    def _case_grams(self, s: Any, case_id: str, shared: set[str], plain: int = AS_WRITTEN, *, reply_rules: bool = False) -> set[str]:
+        """Runs of words a draft on this case may repeat: the approved wording in its product's reply rules (with
+        `reply_rules`), and the replies already sent on it whose text Athena has."""
+        case = s.get(Case, case_id)
+        if case is None or case.org_id != self.org_id:
+            return set()
+        out: set[str] = set()
+        product = s.get(Product, case.product_id) if case.product_id and reply_rules else None
+        if product is not None:
+            for wording in approved_wording(product.reply_rules):
+                out |= _text_grams(wording, shared, plain)
+        for body in s.scalars(select(Message.body).where(Message.case_id == case_id, Message.direction == "outbound")):
+            if body:
+                out |= _text_grams(body, shared, plain)
         return out
 
     def set_status(self, entry_id: str, status: str, actor: str) -> Knowledge | None:

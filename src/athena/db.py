@@ -316,6 +316,10 @@ class Product(Base):
     brief: Mapped[str | None] = mapped_column(Text, default="")  # the onboarding brief; every claim cites a knowledge id
     brief_meta: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=dict)
     onboarded_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # Added by migrations/1702 (issue #177): the team's standing rules for replies, edited directly by a Lead or Admin
+    # (product_voice.save_rules), never by an onboarding proposal. The meta keeps who saved them and the texts replaced.
+    reply_rules: Mapped[str | None] = mapped_column(Text, default="")
+    reply_rules_meta: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=dict)
 
 
 class TeamMember(Base):

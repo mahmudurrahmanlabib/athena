@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from .base import WebhookReply, register
-from .chat_bot import Button, ChatBot, ChatMessage, Field, Posted, Row, approval_key
+from .chat_bot import CONSOLE_ONLY, Button, ChatBot, ChatMessage, Field, Posted, Row, approvable_card, approval_key
 
 log = logging.getLogger("athena.mattermost")
 
@@ -93,8 +93,11 @@ class Mattermost(ChatBot):
     def card(self, draft: dict[str, Any], outcome: str | None = None) -> list[dict[str, Any]]:
         summary, body = self.card_text(draft)
         edit = f"\n\n[Edit in console]({draft['console_url']})" if draft.get("console_url") else ""
+        room = max(6998 - len(body[:4000]) - len(edit), 1)  # the reply and the way to the console have their room first
+        whole = outcome is not None or approvable_card(draft, (summary, room), (body, 4000))
+        if not whole:  # first, so the cut can't take it
+            summary = f"**{CONSOLE_ONLY}**\n\n{summary}"
         body = body[:4000]
-        room = max(6998 - len(body) - len(edit), 1)  # the reply and the way to the console have their room first
         text = f"{summary if len(summary) <= room else summary[:room - 1] + '…'}\n\n{body}{edit}"
         attachment: dict[str, Any] = {"fallback": self.headline(draft), "text": text}
         if found := self.evidence_block(draft, 3000):  # its own field, below the text: long evidence can't cut the reply
@@ -106,7 +109,7 @@ class Mattermost(ChatBot):
             attachment["actions"] = [
                 {"id": "approve", "name": draft.get("approve_label") or "Approve", "style": "primary", "integration": self._integration(APPROVE, value)},
                 {"id": "reject", "name": "Reject", "style": "danger", "integration": self._integration(REJECT, value)},
-            ]
+            ][0 if whole else 1:]
         return [attachment]
 
     def attachments(self, rows: list[Row]) -> list[dict[str, Any]]:

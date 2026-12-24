@@ -29,7 +29,7 @@ from ..dispatch import DispatchError
 from ..events import InboundEvent
 from ..evidence import confidence_line, rows
 from ..identity import Principal, read_only, read_only_words
-from ..knowledge import NO_PRODUCT
+from ..knowledge import NO_PRODUCT, listed_hint, listed_line
 from ..reports import metrics
 from ..runtime import Athena
 from ..scope import scope_for
@@ -92,9 +92,12 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters["evidence_rows"] = rows  # a draft's evidence is plain lines or {claim, source, link, checked}
+    templates.env.filters["listed_line"] = listed_line  # a reply that repeats a list from an internal note (knowledge.py)
+    templates.env.filters["listed_hint"] = listed_hint
+    # The claim check of a draft's revision, if one ran, held against its product's reply rules as they are now.
+    templates.env.filters["verification_view"] = lambda d: verification.view_for(athena.config, athena.db, d)
     templates.env.filters["confidence_line"] = lambda d: confidence_line(  # the same words as on the chat cards
-        {"confidence": d.confidence, "evidence": d.evidence, "verification": verification.view(d)})
-    templates.env.filters["verification_view"] = verification.view  # the claim check of a draft's revision, if one ran
+        {"confidence": d.confidence, "evidence": d.evidence, "verification": verification.view_for(athena.config, athena.db, d)})
 
     @app.middleware("http")
     async def _revalidate_static(request: Request, call_next: Any) -> Response:

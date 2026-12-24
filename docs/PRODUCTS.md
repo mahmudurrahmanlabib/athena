@@ -60,7 +60,59 @@ Internal entries (`visibility: internal`) help the team and Athena understand a 
 
 - `search_knowledge` returns them marked internal, with a note.
 - Voice answers (`search_product_knowledge`) leave them out.
-- `draft_reply` and `draft_resolution` refuse a draft that repeats 12 or more consecutive words of an internal entry. A link the entry also has is left out of the draft's count, so a reply that links the same public doc as a ticket note is not refused for the link (issue #88). Any other link in the draft counts as words, so internal text can't hide in an address. In the entry, every link breaks the run: two short phrases around different links don't join into one quote.
+- `draft_reply` and `draft_resolution` refuse a draft that repeats 12 or more consecutive words of an internal entry. A link the entry also has is left out of the draft's count, so a reply that links the same public doc as a ticket note is not refused for the link (issue #88). Any other link in the draft counts as words, so internal text can't hide in an address. In the entry, every link breaks the run: two short phrases around different links don't join into one quote. Athena reads the draft and the entry as written, tags and all. With `internal_quote_lists` on it also reads both as an HTML channel shows them (tags read as spaces, entities such as `&nbsp;`, `&#160;` and `&lt;` decoded) and as a plain-text channel shows them, each time with unicode spaces read as a space and invisible characters (zero-width, soft hyphen, direction marks) taken out, and refuses when any reading repeats the entry. What the readings cover: tags between words, entities (a numeric one with more digits than any character has, such as `&#99999999999;`, is left as written), unicode spaces, and zero-width, soft-hyphen and direction characters around or inside words. What they don't cover yet (Athena's guard on main misses these too): an empty tag or a comment inside a word (`clus<b></b>ter`, `cluster<!--x-->`), a tag with attributes inside a word, a tag split over a line (`<b\n>`), the characters U+FE0F, U+034F, U+3164 and NUL inside a word, and `<b>x</b>` mixed with a placeholder such as `<word>` in one draft. A person still reads every draft these could matter for: they don't change who approves. These readings only add refusals. With the flag off a draft dressed that way is checked as written, as before the flag: that is unchanged, not a new gap. A reply a person edits is checked again (see below).
+  Three more things don't count as a quote, each only for the words it covers (the rest of the draft is still checked):
+  - words an **earlier reply on the same case** already sent to this customer, when Athena has that reply's text. The
+    helpdesk isn't asked (issue #179). This one has no flag: the customer already has those words from the team;
+  - with `product_reply_rules` on, wording inside a ``` code block of the **reply rules of the case's product**
+    (below). Another product's rules exempt nothing, and rule text outside a code block exempts nothing (issue #177). A
+    fence is ``` alone on its line (up to three spaces before it; a word such as `text` may follow the opening one). If
+    any other line of the rules has three backticks in a row, the rules hold `~~~` anywhere or anything that opens an
+    HTML block in Markdown (`<!--`, `<?`, `<!DOCTYPE`, `<![CDATA[` or a `<pre>` or `<code>` tag anywhere; a block tag
+    such as `<div>`, `<details>` or `<center>` at the start of a line, or any tag alone on its line, such as `<span>`;
+    a placeholder such as `<preferred date>`, or a tag name inside a sentence such as "the customer's <address>", is
+    fine), a block is left open, or CommonMark would pair the fences differently, Athena can't tell for sure where the
+    blocks are,
+    and then no wording in those rules is approved until someone fixes them;
+  - with `internal_quote_lists` on, a **short list of labels**, such as the field names of a settings form in the order
+    the panel shows them (issue #179). Athena takes the whole run of words the draft and the entry share, as far as it
+    goes both ways, and lets it through only when all of it lies inside one list of the entry. How the draft lays the
+    labels out doesn't matter (commas, "and", bullets, backticks, bold, HTML). The exception is judged in each reading
+    on its own, and the extra readings only ever add refusals: a draft that repeats the entry outside a list in any
+    reading is refused. In the entry, a list is items split by exactly one comma, semicolon or pipe, or by a line break
+    and a bullet (`- `, `* `, `+ `, `•`, nested or not), so the cells of a one-row table count too. Sentence
+    punctuation, a bare line break or a table row edge ends it. After the last separator one "and" or "or" may join a
+    final item; a second one ends the list, so "a, b and c" is a list and "a, b and c and d" runs past it. A list has
+    at most 12 items; a longer one is read as the entry's prose. Every item is at most three words (prose may come
+    before the first item or after the last, but the label words next to the list must be three at most: a longer
+    clause there is prose, never cut down to a label), with no article, pronoun, auxiliary or
+    negation ("the worker", "we restarted", "do not"), no digit, and none of password, passwd, pass, passphrase,
+    passcode, pwd, pin, token, secret, key, login, credential, auth, bearer or otp (or their plurals), alone or as part
+    of an underscored name (`db_password`, `api_key`); no camelCase part password, passwd, passphrase, passcode, pwd,
+    token, secret, credential, bearer or otp, plural or not (`dbPassword`); and no name run together that ends in
+    password, passwd, passphrase, passcode, secret, token, apikey or credential, plural or not (`PGPASSWORD`, `apiKey`).
+    Each underscored part of a name is read on its own in all three ways (`db_PasswordHash`, `pgpassword_host`), so
+    `db_PassThrough` is fine. `upload_max_filesize`, `maxUploadSize`, `PassThrough` and `HotKeys` are fine, and so, as
+    a known gap, are `privateKey`, `sshKey`, `userPin` and `basicAuth`: key, pass, pin, login and auth don't count as a
+    camelCase part.
+    A run that reaches one word past the list
+    into the entry's prose is refused. Such a reply **always waits for a person**, whatever the policy (audited as
+    `draft.needs_person`, reason `internal_list`), auto-send never sends it, and every approval card shows "Repeats a
+    list from an internal note: <entry title> (<every label>)" (the title on one line, at most 80 characters). The
+    approver sees every label the reply repeats: a reply that would need more than 20 labels (the labels every reading
+    finds, counted together), or a label longer than 80 characters, is refused instead. A chat card that can't show
+    the whole line and the whole reply (Slack, Mattermost and Telegram cut long messages) has no Approve button and
+    says to approve in the console, where nothing is cut. With `helpdesk_drafts` on it isn't saved as a FreeScout
+    draft, where someone could send it without that line.
+- **A person's edit is checked again** (with `internal_quote_lists` on), for every kind of draft that goes to a
+  customer, follow-ups and holding replies included. The new words get the list line when they
+  pass through a list and lose it when they don't. An edit that repeats an internal note word for word is kept, since
+  a person wrote it, but it can't go out without a person either: it waits for approval whatever the policy, and every
+  card shows "Repeats an internal note word for word: <every entry title it repeats>", with the advice to take that
+  out or approve only if the note may reach the customer (a list line asks instead to check the labels against the
+  customer's own screen).
+- The refusal names the entry and says how the draft repeats it (word for word, as a list that runs on into the note's
+  own words, or as a list whose items hold numbers or credential words). It shows the draft's words, never the note's. With both flags off it reads as it did before them.
 
 MCP imports only call tools their server marks `readOnlyHint`. For a tool that isn't marked, a lead must check it and set `settings.read_only_confirmed: true`. The tool's answer can be a JSON list of documents (`title`, and one of `body`, `content`, `text` or `markdown`, plus `url` or `id`), or a single text.
 
@@ -150,7 +202,7 @@ What uses the applied settings today:
 | Setting | Used by |
 |---|---|
 | Acknowledgment template | That product's auto-acknowledgments |
-| Tone, signature, brief | Every run that may draft for one of the product's cases (see below) |
+| Tone, signature, brief, reply rules | Every run that may draft for one of the product's cases (see below) |
 | Brief, categories, tone, signature | The `get_product` tool, for a question about the product itself |
 | SLAs | Stored for the per-product SLAs in Phase 4 |
 | Watched pages, monitors | Stored for `webwatch` and monitoring setup in Phase 3 |
@@ -175,9 +227,54 @@ alike. This needs no feature flag, and it does not need `get_product` or a learn
 - A brief longer than 6,000 characters is cut at a line, and the model is told to search the knowledge for the rest.
 - Nothing is appended to a draft by code: the draft a person approves is the text that goes out.
 
+### Reply rules
+
+A product's reply rules are the team's standing instructions for every reply on it: no apologies, how an update request
+is worded, the closing policy. They are behind `features: {product_reply_rules: true}`. With it on, the product's page
+opens with `product_onboarding` off too, with its rules, tone, logo and access, and without sources, the brief and
+learning. With it off, Athena behaves as before reply rules existed: the page, its link and the rules and voice API
+routes answer 404, `athena product rules` says reply rules are off, and saved rules reach no prompt, no claim check and
+no quote guard (they stay in the database).
+
+- **Who writes them.** A Lead or Admin who can see the product, directly: on its page (Reply rules), with
+  `PUT /api/products/{id}/rules`, or with `athena product rules <slug> --file rules.md` (`-` reads standard input;
+  `--as <id or email>` names who made the change, who must be a Lead or Admin who can see the product; else the audit
+  says `cli`). The API refuses a body without `rules` as text (`""` clears them). Anyone who can see the product reads them
+  (`GET /api/products/{id}/rules`, the page, `athena product rules <slug>`). A Lead narrowed to some products can't
+  read or change another's.
+- **Up to 8,000 characters.** Every save is audited (`product.rules_changed`) and the text it replaces is kept: the
+  last 10 versions, with who saved them and when. Put one back on the page, or with `--previous` and
+  `--restore N --hash H` (`--previous` prints each version's hash). The restore names the version by its hash too, and
+  is refused when the list has moved on since you looked, so it never puts back a different version. A rules file
+  that isn't UTF-8 is refused with a message, not a stack trace.
+- **Learning never changes them.** An onboarding proposal has no reply rules, and approving one leaves them as they are.
+- **How Athena reads them.** They go into the `<product_voice>` block of every run that may draft for the product's
+  cases, and into `get_case`'s `product_voice.rules`, as the team's instructions that come before the learned style.
+- **Approved wording.** Text inside ``` code blocks in the rules is wording the team approved for customers. The
+  internal-quote guard lets a draft on that product repeat it, even when an internal note says the same. Put ``` alone
+  on the lines before and after each block and nowhere else, and use no `~~~`, `<!--` comments, `<pre>` or `<code>`,
+  and no HTML tag at the start of a line or alone on one (`<div>`, `<details>`, `<span>` and the like). When a block can't be read for certain, the rules still save, but no wording in them is approved: the
+  save says so (the page notice, `warning` in the API's answer, a line on the command line), and the product page
+  shows a warning until the rules are fixed.
+- **The claim check reads them** (with `draft_verification` on): broken rules are listed apart from the claims, as
+  `rule_violations`, with the rule, the words that break it and a note. The reviewer sees them on every card. A broken
+  rule never blocks a person's approval and doesn't lower the confidence, but it keeps the draft from going out on its
+  own (auto-send), and so does a check that didn't read the rules. The check keeps a fingerprint of the rules it read:
+  if they change before the draft would go out, cleared included, it waits for a person, and the card shows "Rules
+  changed since this check" instead of "Reply rules kept".
+- A product with no rules is worked exactly as before.
+
+### Tone and sign-off
+
+A Lead or Admin can also change a product's tone and sign-off directly, on its page (Tone and sign-off) or with
+`PUT /api/products/{id}/voice` (`{tone?, signature?}`; a field left out stays as it is). It is saved at once and audited
+(`product.voice_changed`, with the earlier values), with no approval draft and no "I now own support" notice, and
+nothing else about the product changes. Tone holds up to 1,000 characters, the sign-off 300; a proposal's tone may now
+be as long.
+
 ## API
 
-All endpoints need the feature flag. Reading needs a reviewer who can see the product. Changes need a lead (L4).
+All endpoints need the feature flag (`product_onboarding`), except reply rules and voice, which need `product_reply_rules`. Reading needs a reviewer who can see the product. Changes need a lead (L4).
 
 | Method | Path | |
 |---|---|---|
@@ -189,6 +286,9 @@ All endpoints need the feature flag. Reading needs a reviewer who can see the pr
 | POST | `/api/products/{id}/proposal` | `{settings}`: a lead's edit, which replaces the pending proposal |
 | POST | `/api/products/{id}/knowledge/upload` | multipart `file`, `visibility=internal\|public` |
 | GET | `/api/products/{id}/progress` | How far learning is: stage, pages read and skipped, sources, recent activity, flags |
+| GET | `/api/products/{id}/rules` | The reply rules, who saved them, and earlier versions |
+| PUT | `/api/products/{id}/rules` | Leads: `{rules}`, saved at once and audited |
+| PUT | `/api/products/{id}/voice` | Leads: `{tone?, signature?}`, saved at once and audited |
 | PUT | `/api/products/{id}/project` | Admins: `{auto_send?, slack_channel?, brand_guidelines_url?}` |
 | POST | `/api/projects/logo/find` | Leads: `{url, skip?}`, the logo on a brand page as a preview (nothing is stored) |
 
