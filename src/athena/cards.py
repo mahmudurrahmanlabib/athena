@@ -17,6 +17,9 @@ Kept in kv namespace "draft_cards", one entry per draft: a list of {"connector",
 with "shows" (a mark of what the card shows, to tell when that changed) and "failures" once an update was refused.
 A card is forgotten when it is closed, after three refused updates, and after seven days. A chat surface that can't be
 reached refuses nothing: its cards wait. With the flag off nothing is remembered and nothing is updated.
+
+Not behind the flag: `placed` says where a card may show the email addresses and phone numbers in its reply. That is a
+bot's own channel when the bot is set to `show_contact_details`, and nowhere else it posts.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ from sqlalchemy import delete, func, select
 from . import evidence
 from .autosend import REASONS
 from .connectors.chat_bot import MAX_BODY, ChatBot, Posted, Row, private
+from .connectors.discord_api import DiscordError
 from .db import KV, Approval, AuditEvent, Case, Draft, Outbound, now
 from .db_autosend import AutoSend
 from .dispatch import AFTER_CLOSE_KINDS, AUTO_SEND, CUSTOMER_KINDS, IN_FLIGHT_GRACE, WITHDRAWN
@@ -58,6 +62,10 @@ HELD_ACTIONS = ("autosend.held", "autosend.skipped")
 # Where an approval was made (approvals.via), as people say it.
 PLACES = {"web": "the console", "api": "the console", "slack": "Slack", "mattermost": "Mattermost", "discord": "Discord",
           "telegram": "Telegram", "cli": "the terminal", "acp": "the chat app", "mcp": "their own AI"}
+# On a described draft: its card is in its bot's own channel, where the reply may show contact details (`placed`).
+WHOLE = "show_contact_details"
+# A bot's cursor: its own channel under the id the surface gave it, {"asked": the `channel` setting, "channel": the id}.
+OWN_CHANNEL = "own_channel"
 
 # One at a time per draft: a click handled twice, or a tick beside a click, never updates the same card twice.
 _locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
@@ -148,18 +156,65 @@ def _mark(draft_id: Any, revision: Any, shown: list[str]) -> str:
 
 async def post(bot: Any, channel: str, text: str, *, thread: str | None = None, draft: dict[str, Any] | None = None,
                rows: list[Row] | None = None) -> Posted:
-    """How ChatBot.notify posts. With the flag off, or for a notice that is no card, this is `bot.post` and nothing
-    more. With it on, a draft's card carries its extra lines (`lines`) and where it landed is remembered."""
+    """How ChatBot.notify posts. For a notice that is no card this is `bot.post` and nothing more. A draft's card is
+    posted as it may be shown in this channel (`placed`); with the flag off that is all. With it on, the card carries
+    its extra lines (`lines`) and where it landed is remembered."""
     athena = bot.ctx.runtime
-    if draft is None or athena is None or not enabled(athena):
+    if draft is None:
         return await bot.post(channel, text, thread=thread, draft=draft, rows=rows)
-    described, shows = dressed(athena, draft)
+    described, shows = placed(bot, channel, draft), None
+    if athena is not None and enabled(athena):
+        described, shows = dressed(athena, described)
     posted = await bot.post(channel, text, thread=thread, draft=described, rows=rows)
     try:
-        remember(athena, str(draft.get("id") or ""), bot.name, posted.channel, posted.id, shows=shows)
+        if shows is not None:
+            remember(athena, str(draft.get("id") or ""), bot.name, posted.channel, posted.id, shows=shows)
+        if described.get(WHOLE) and thread is None:
+            _learn(bot, channel, posted)
     except Exception:  # noqa: BLE001 - the card is out either way; one that isn't remembered stays as cards always did
         log.exception("could not remember the card of draft %s on %s", draft.get("id"), bot.name)
     return posted
+
+
+def placed(bot: Any, channel: Any, described: dict[str, Any]) -> dict[str, Any]:
+    """A described draft as `bot` may show it in `channel`, for a card it posts or updates there: a copy, marked when the
+    reply may show its email addresses and phone numbers in that place. That is the bot's own channel and nowhere else,
+    on a bot set to `show_contact_details` (ChatBot.shows_contact_details). The same bot also posts in a product's
+    channel, a route's, the alert channel and the conversation someone wrote to it in: there the reply stays hidden, as
+    it does on a card that never came through here. The mark is decided here each time, never taken from the caller."""
+    card = {k: v for k, v in described.items() if k != WHOLE}
+    if getattr(bot, "shows_contact_details", False) is True and _own(bot, channel):
+        card[WHOLE] = True
+    return card
+
+
+def _own(bot: Any, channel: Any) -> bool:
+    """Whether `channel` is the bot's own (its `channel` setting): as the setting names it, or under the id the surface
+    gave it when a card was posted there (`_learn`). Slack turns "#name" or a person's id into a channel id, and a card
+    is updated and clicked under that id."""
+    try:
+        own = str(bot.channel or "")
+    except ValueError:  # a bot that only posts what its routes send it may have no channel of its own
+        return False
+    channel = str(channel or "")
+    if not own or not channel:
+        return False
+    if channel == own:
+        return True
+    known = bot.cursor(OWN_CHANNEL)
+    # Only while the setting is still the one it was learnt for: a bot pointed at another channel starts again.
+    return isinstance(known, dict) and known.get("asked") == own and known.get("channel") == channel
+
+
+def _learn(bot: Any, channel: str, posted: Posted) -> None:
+    """A card went to the bot's own channel as the setting names it: keep the id the surface answered with, so the
+    same place is known when the card is updated or clicked (`_own`)."""
+    own = bot.channel
+    if str(channel) != own or not posted.channel or str(posted.channel) == own:
+        return
+    known = {"asked": own, "channel": str(posted.channel)}
+    if bot.cursor(OWN_CHANNEL) != known:
+        bot.save_cursor(OWN_CHANNEL, known)
 
 
 async def announce(athena: Athena, draft: Draft) -> None:
@@ -205,8 +260,8 @@ def approve_label(bot: Any, draft: dict[str, Any]) -> str:
 
 def lines(athena: Athena, described: dict[str, Any], at: datetime | None = None) -> list[str]:
     """Extra lines for a draft's card, each short and safe for a team channel: what the customer was already told
-    since they last wrote, whether the draft sends itself or why auto-send held it, and what it reworks. `described`
-    names the draft (its "id"); `at` is now. Nothing to say: no lines."""
+    since they last wrote, whether the draft sends itself or why auto-send held it (only while it waits), and what it
+    reworks. `described` names the draft (its "id"); `at` is now. Nothing to say: no lines."""
     at = at or now()
     found: list[str] = []
     with athena.db.session() as s:
@@ -225,12 +280,16 @@ def lines(athena: Athena, described: dict[str, Any], at: datetime | None = None)
             last = s.execute(told.order_by(Outbound.sent_at.desc()).limit(1)).first()
             if last is not None and (said := _words(last.body)):
                 found.append(f"Customer was told {_clock(athena, last.sent_at, at)}: “{said}”")
-        due = s.scalar(select(AutoSend.due_at).where(AutoSend.draft_id == draft.id, AutoSend.revision == draft.revision,
-                                                     AutoSend.status == "scheduled"))
-        if due is not None:
-            found.append(f"Sends itself at {_clock(athena, due, at)}")
-        elif (why := _held(s, draft)):
-            found.append(f"Auto-send held: {why}")
+        if draft.status == "pending":
+            # Only of a draft that still waits. A planned send stays "scheduled" until it comes due, also after a person
+            # approved or rejected the draft (autosend.py ends it then as "not pending"): a closed card must not go on
+            # saying that a rejected reply sends itself, or that auto-send held one a person already decided.
+            due = s.scalar(select(AutoSend.due_at).where(AutoSend.draft_id == draft.id, AutoSend.revision == draft.revision,
+                                                         AutoSend.status == "scheduled"))
+            if due is not None:
+                found.append(f"Sends itself at {_clock(athena, due, at)}")
+            elif (why := _held(s, draft)):
+                found.append(f"Auto-send held: {why}")
         meta = draft.meta or {}
         if meta.get("rework_of"):  # set by the run that was given a reviewer's reject or note (rework.carried)
             old = s.get(Draft, str(meta["rework_of"]))
@@ -491,6 +550,7 @@ async def _update(athena: Athena, card: dict[str, Any], described: dict[str, Any
         return "no such connector"
     escape = getattr(bot, "escape", str)
     closing = {} if line is None else {"outcome": escape(line)}
+    described = placed(bot, card.get("channel"), described)  # each card as it may be shown where it is
     try:
         await update(card["channel"], card["ts"], escape(ChatBot.headline(described)), draft=described, **closing)
     except httpx.TransportError as e:
@@ -499,6 +559,12 @@ async def _update(athena: Athena, card: dict[str, Any], described: dict[str, Any
         if e.response.status_code == 429 or e.response.status_code >= 500:
             raise _Unreachable(f"HTTP {e.response.status_code}") from None
         return f"HTTP {e.response.status_code}"
+    except DiscordError as e:
+        # Discord's own client has already made its errors of a lost connection, a timeout, a 5xx and a 429
+        # (discord_api.Api.call), so httpx's never arrive from it. Only a 4xx answer is Discord's no to this card.
+        if 400 <= e.status < 500 and e.status != 429:
+            return type(e).__name__
+        raise _Unreachable(type(e).__name__) from None
     except Exception as e:  # noqa: BLE001 - the surface said no to this card (deleted, not allowed): counted, tried again
         return type(e).__name__
     return ""

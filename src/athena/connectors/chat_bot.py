@@ -349,7 +349,8 @@ class ChatBot(Connector):
     def shows_contact_details(self) -> bool:
         """`show_contact_details: true` on a bot that posts to one person's DM (`threads: false`): an approval card shows
         the email addresses and phone numbers in the reply, the one thing worth checking before it is approved. Off by
-        default, and never in a channel with case threads. Everything else on the card stays hidden as before."""
+        default, and never in a channel with case threads. Only on a card in this bot's own `channel` (cards.placed):
+        one that goes to a product's channel, a route's or anywhere else stays hidden. So does everything else on it."""
         return self.flat and self.setting("show_contact_details", False) is True
 
     def _threaded_here(self, case: dict[str, Any] | None) -> tuple[str, str] | None:
@@ -452,7 +453,10 @@ class ChatBot(Connector):
         summary += self._ext(draft.get("case_link"))
         body = draft.get("body") or ""
         # In one person's own DM the reply may show its addresses and numbers (shows_contact_details); secrets never.
-        shown = (redact if self.shows_contact_details else private)(body[:MAX_BODY])
+        # Only on a card cards.placed marked as being in this bot's own channel: a card anywhere else, or one nobody
+        # placed, hides them like every other card.
+        whole = self.shows_contact_details and draft.get("show_contact_details") is True
+        shown = (redact if whole else private)(body[:MAX_BODY])
         note = []
         if len(body) > MAX_BODY:
             note.append("truncated")
@@ -492,6 +496,8 @@ class ChatBot(Connector):
     async def decide(self, *, user: str, verb: str, value: str, channel: str, message_id: str,
                      thread: str | None = None, note: str = "") -> None:
         """A reviewer clicked Approve on a card, or confirmed Reject. The dispatcher decides whether it counts."""
+        from .. import cards  # the card as it may be shown where it is (show_contact_details); it imports the dispatcher
+
         dispatcher = self.ctx.dispatcher
         draft_id, rev, shown = button_value(value)
         if not draft_id or not rev.isdigit():
@@ -502,7 +508,7 @@ class ChatBot(Connector):
             await self.ephemeral(channel, user, outcome, thread=thread)
             return
         current = dispatcher.get(draft_id)
-        described = dispatcher.describe(current)
+        described = cards.placed(self, channel, dispatcher.describe(current))
         await self.update(channel, message_id, self.escape(self.headline(described)), draft=described, outcome=self.escape(outcome))
 
     async def reject_clicked(self, *, user: str, value: str, channel: str, message_id: str, thread: str | None,

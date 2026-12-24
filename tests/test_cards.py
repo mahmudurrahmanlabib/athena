@@ -17,7 +17,7 @@ from sqlalchemy import select
 from athena import autosend, cards
 from athena.config import ConnectorConfig
 from athena.connectors.base import ConnectorSet
-from athena.connectors.chat_bot import MAX_BODY
+from athena.connectors.chat_bot import MAX_BODY, ChatMessage
 from athena.db import Approval, Case, Draft, Outbound, Product, now
 from athena.db_autosend import AutoSend
 from athena.dispatch import AUTO_SEND, IN_FLIGHT_GRACE, DispatchError
@@ -82,11 +82,11 @@ def second_slack(athena: Athena, fake: FakeSlack | None = None, **settings: Any)
     return bot, fake
 
 
-def mattermost(athena: Athena) -> tuple[Any, FakeMattermost]:
+def mattermost(athena: Athena, **settings: Any) -> tuple[Any, FakeMattermost]:
     """A Mattermost bot beside the Slack one: another surface with its own cards."""
     athena.config.features["mattermost_bot"] = True
     cfg = ConnectorConfig(type="mattermost", name="mattermost", url=MATTERMOST, bot_token="mm-bot-token", channel="chsupport",
-                          action_token="act-secret", websocket=False)
+                          action_token="act-secret", websocket=False, **settings)
     bot = ConnectorSet([cfg], athena.ctx).get("mattermost")
     athena.connectors.add(bot)
     fake = FakeMattermost()
@@ -424,6 +424,56 @@ async def test_while_slack_cannot_be_reached_its_cards_wait_and_it_is_tried_once
     assert closed(working.of("chat.update")[-1]) == "Approved by Lena Lead in the console (r1): sent"
 
 
+@pytest.mark.parametrize("how", [httpx.ConnectTimeout, httpx.ReadTimeout, 503, 429])
+async def test_while_discord_cannot_be_reached_its_cards_wait_and_it_is_tried_once_a_tick(tmp_path, how, caplog):
+    import test_discord as discord
+
+    athena, bot, chat, _, case = await discord.asked(tmp_path, features={"discord_bot": True, FLAG: True})
+    d = await discord.drafted(athena, case.id)
+    await cards.announce(athena, d)  # a second card of the same draft, in the same thread
+    out = remembered(athena, d.id)
+    assert len(out) == 2
+    await approve(athena, d)
+
+    def no_answer() -> Any:
+        """What Discord's own client makes of it: "could not reach", "didn't answer", "a problem of its own", "slow down"."""
+        if how == 429:
+            return httpx.Response(429, json={"message": "You are being rate limited.", "retry_after": 60.0})
+        return httpx.Response(how, json={}) if isinstance(how, int) else how("no answer")
+
+    for card in out:
+        chat.fail[("PATCH", f"/channels/{card['channel']}/messages/{card['ts']}")] = [no_answer() for _ in range(4)]
+    with caplog.at_level(logging.WARNING, logger="athena.cards"):
+        for _ in range(4):  # longer than a refused card is given: an outage is not the card's fault
+            assert await cards.settle(athena) == 0
+    assert [(c["connector"], c.get("failures")) for c in remembered(athena, d.id)] == [("discord-bot", None)] * 2
+    # One try a tick, not one per card: a Discord that hangs must not hold the tick up. Told to slow down for a minute,
+    # Discord's client does not even ask again.
+    assert len([path for method, path, _ in chat.calls if method == "PATCH"]) == (1 if how == 429 else 4)
+    said = [r.getMessage() for r in caplog.records if r.name == "athena.cards"]
+    assert len(said) == 4 and all("discord-bot" in line and "Priya" not in line and "given up" not in line for line in said)
+
+    chat.fail.clear()
+    bot.api._paused.clear()  # Discord is back, and the minute it asked for is over
+    assert await cards.settle(athena) == 2 and athena.db.kv_items(cards.NS) == {}
+    assert [body["content"].endswith("Approved by Lena Lead in the console (r1): sent") for method, _, body in chat.calls
+            if method == "PATCH"][-2:] == [True, True]
+
+
+async def test_a_card_discord_refuses_to_update_is_still_given_up_after_three_tries(tmp_path):
+    import test_discord as discord
+
+    athena, bot, chat, _, case = await discord.asked(tmp_path, features={"discord_bot": True, FLAG: True})
+    d = await discord.drafted(athena, case.id)
+    (card,) = remembered(athena, d.id)
+    await approve(athena, d)
+    gone = [chat.no(404, 10008, "Unknown Message") for _ in range(3)]  # the message was deleted: Discord's own clear no
+    chat.fail[("PATCH", f"/channels/{card['channel']}/messages/{card['ts']}")] = gone
+    assert await cards.settle(athena) == 0 and [c["failures"] for c in remembered(athena, d.id)] == [1]
+    assert await cards.settle(athena) == 0 and [c["failures"] for c in remembered(athena, d.id)] == [2]
+    assert await cards.settle(athena) == 0 and athena.db.kv_items(cards.NS) == {} and gone == []
+
+
 async def test_a_card_whose_connector_is_gone_is_given_up_after_three_ticks(tmp_path):
     athena, bot, fake = desk(tmp_path)
     dm, direct = second_slack(athena)
@@ -434,6 +484,16 @@ async def test_a_card_whose_connector_is_gone_is_given_up_after_three_ticks(tmp_
     await cards.settle(athena)
     await cards.settle(athena)
     assert athena.db.kv_items(cards.NS) == {} and direct.of("chat.update") == []
+
+
+async def test_a_remembered_card_that_names_no_channel_is_given_up_like_any_card_that_cannot_be_updated(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    athena.db.kv_set(cards.NS, d.id, [{"connector": "slack", "ts": "100.0002", "at": now().isoformat() + "Z"}])  # a damaged entry
+    await approve(athena, d)
+    assert await cards.settle(athena) == 0 and [c["failures"] for c in remembered(athena, d.id)] == [1]
+    assert await cards.settle(athena) == 0 and [c["failures"] for c in remembered(athena, d.id)] == [2]
+    assert await cards.settle(athena) == 0 and athena.db.kv_items(cards.NS) == {} and fake.of("chat.update") == []
 
 
 async def test_cards_older_than_seven_days_are_dropped_without_an_update(tmp_path):
@@ -736,7 +796,8 @@ async def test_a_card_with_nothing_to_say_has_no_extra_lines(tmp_path):
 async def test_every_extra_line_is_masked_and_escaped_on_the_card_whoever_wrote_it(tmp_path):
     athena, bot, fake = build(tmp_path, threads=False, show_contact_details=True)  # even where the reply itself is shown whole
     _, d = await draft_on_case(athena)
-    described = {**athena.dispatcher.describe(d), "card_lines": ["Call priya@example.com <!channel>"]}
+    described = {**cards.placed(bot, "#support", athena.dispatcher.describe(d)), "card_lines": ["Call priya@example.com <!channel>"]}
+    assert described["show_contact_details"] is True
     assert bot.card_text(described)[0].endswith("\nCall [email] &lt;!channel&gt;")
     # The way to the ticket where it lives stays the summary's last line.
     linked = {**described, "case_link": {"url": "https://desk.example.com/conversation/7", "label": "#7", "title": "Open in FreeScout"}}
@@ -829,6 +890,48 @@ async def test_a_send_that_is_skipped_when_due_changes_the_cards_line_on_the_nex
     assert await cards.settle(athena) == 0 and len(fake.of("chat.update")) == 2
 
 
+@pytest.mark.parametrize("due", [False, True])
+@pytest.mark.parametrize("decision, says", [("approve", "Approved by Lena Lead in Telegram (r1): sent"),
+                                            ("reject", "Rejected by Lena Lead: Wrong plan")])
+async def test_a_card_closed_after_a_person_decided_says_nothing_about_auto_send(tmp_path, decision, says, due):
+    athena, bot, fake, case_id = await lets_athena_send(tmp_path)
+    d = await reply(athena, case_id, confidence=0.9, meta=CHECKED)
+    assert "Sends itself at" in summary(fake.of("chat.update")[-1])  # scheduled, and the card says so while it waits
+    if decision == "approve":  # a person decides inside the minute, somewhere else
+        await approve(athena, d, via="telegram")
+    else:
+        await athena.dispatcher.reject(d.id, "lead", note="Wrong plan", via="web")
+    with athena.db.session() as s:  # nothing takes the planned send back when a person decides: it ends when it comes due
+        assert s.scalars(select(AutoSend).where(AutoSend.draft_id == d.id)).one().status == "scheduled"
+    if due:  # the tick that would have sent it runs before the card is closed: it finds the draft decided and leaves it
+        assert await athena.supervisor.autosend.tick(now() + autosend.DELAY + timedelta(seconds=1)) == 0
+    assert await cards.settle(athena) == 1
+    update = fake.of("chat.update")[-1]
+    assert update["ts"] == "100.0002" and closed(update) == says
+    assert "Sends itself" not in summary(update) and "Auto-send" not in summary(update)  # a rejected reply is not going out
+    assert athena.db.kv_items(cards.NS) == {}
+
+
+async def test_a_card_approved_with_a_click_does_not_gain_the_auto_send_line_on_the_next_tick(tmp_path):
+    athena, bot, fake, case_id = await lets_athena_send(tmp_path)
+    d = await reply(athena, case_id, confidence=0.9, meta=CHECKED)
+    await click(bot, "ULEAD", "athena_approve", key(d))
+    assert closed(fake.of("chat.update")[-1]) == "✅ Approved by Lena Lead (r1): sent"  # the click's own update
+    assert await cards.settle(athena) == 1
+    update = fake.of("chat.update")[-1]
+    assert closed(update) == "Approved by Lena Lead in Slack (r1): sent" and "Sends itself" not in summary(update)
+
+
+async def test_a_card_closed_after_auto_send_held_its_draft_no_longer_says_why(tmp_path):
+    athena, bot, fake, case_id = await lets_athena_send(tmp_path)
+    d = await reply(athena, case_id, confidence=0.5)
+    assert "Auto-send held: Athena isn't sure enough of this reply." in summary(fake.of("chat.update")[-1])
+    await approve(athena, d)
+    assert await cards.settle(athena) == 1
+    update = fake.of("chat.update")[-1]
+    assert closed(update) == "Approved by Lena Lead in the console (r1): sent" and "Auto-send" not in summary(update)
+
+
 async def test_with_the_flag_off_a_card_with_everything_to_say_is_todays_card(tmp_path):
     athena, bot, fake = desk(tmp_path, on=False)
     case_id, old = await draft_on_case(athena)
@@ -876,6 +979,152 @@ async def test_the_reply_is_shown_whole_only_with_the_setting_on_a_dm_connector(
     # The case's title, the reviewer note and the notice's own text never show them.
     assert "priya@example.com" not in summary(card) and "billing@example.com" not in summary(card)
     assert summary(card).count("[email]") == 2 and "@example.com" not in card["text"]
+
+
+# The setting vouches for the bot's own channel and for nowhere else. A `threads: false` bot posts in other places too:
+# a product's own channel, a route's, the alert channel, the conversation someone wrote to it in.
+
+CONTACTS = "Hi Priya, write to billing@example.com or call +1 555 123 4567. Your key is sk-ant-abcdefghijklmnop."
+
+
+def shows_contacts(card: dict[str, Any]) -> bool:
+    """Whether a Slack card shows the reply's address and number. A secret is hidden wherever the card goes."""
+    text = card["blocks"][1]["text"]["text"]
+    assert "sk-ant-" not in text and "[REDACTED API KEY]" in text
+    shown = "billing@example.com" in text and "+1 555 123 4567" in text
+    assert shown is not ("[email]" in text or "[phone]" in text)
+    return shown
+
+
+async def reply_with_contacts(athena: Athena, *, product: str | None = None, n: int = 1) -> tuple[str, Draft]:
+    """A waiting reply that names an address and a number, on a new ticket (of `product`, when one is given)."""
+    about = {"product": product} if product else {}
+    case_id = (await athena.ingest(message_event(body="Invoice please", thread=f"c{n}", key=f"c{n}", **about))).case_id
+    return case_id, await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", case_id=case_id, body=CONTACTS))
+
+
+def klasio_gets_its_own_channel(athena: Athena) -> None:
+    """Someone names a Slack channel for the product on its page (settings.slack_channel): its cards go there."""
+    athena.products.sync(["Klasio"])
+    with athena.db.session() as s:
+        s.get(Product, athena.products.resolve("Klasio").id).settings = {"slack_channel": "C0KLASIO"}
+
+
+async def test_a_card_that_goes_to_a_products_channel_hides_contact_details(tmp_path):
+    athena, bot, fake = build(tmp_path, threads=False, show_contact_details=True)
+    klasio_gets_its_own_channel(athena)
+    await reply_with_contacts(athena, product="Klasio")
+    card = fake.of("chat.postMessage")[-1]
+    assert card["channel"] == "C0KLASIO" and not shows_contacts(card)  # a team reads there, whatever the bot's own channel is
+    await reply_with_contacts(athena, n=2)  # a ticket of no product: the bot's own channel, where the setting counts
+    card = fake.of("chat.postMessage")[-1]
+    assert card["channel"] == "#support" and shows_contacts(card)
+
+
+async def test_a_card_that_a_route_or_the_alert_channel_takes_elsewhere_hides_contact_details(tmp_path):
+    athena, bot, fake = build(tmp_path, features={"chat_routing": True}, threads=False, show_contact_details=True,
+                              routes=[{"product": "klasio", "channel": "C0ROUTED"}])
+    athena.products.sync(["Klasio"])
+    await reply_with_contacts(athena, product="Klasio")
+    card = fake.of("chat.postMessage")[-1]
+    assert card["channel"] == "C0ROUTED" and not shows_contacts(card)
+    await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="notice", body=CONTACTS))  # a draft on no ticket
+    card = fake.of("chat.postMessage")[-1]
+    assert card["channel"] == "#alerts" and not shows_contacts(card)
+
+
+async def test_a_route_to_the_bots_own_channel_keeps_the_reply_whole(tmp_path):
+    # A bot that posts only what its routes send it, into the DM that is also its channel.
+    athena, bot, fake = build(tmp_path, features={"chat_routing": True}, threads=False, show_contact_details=True, routes_only=True,
+                              routes=[{"notice": ["approval", "new_message"], "channel": "#support"}])
+    await reply_with_contacts(athena)
+    card = fake.of("chat.postMessage")[-1]
+    assert card["channel"] == "#support" and shows_contacts(card)
+
+
+@pytest.mark.parametrize("flag", [True, False])
+async def test_a_card_in_the_bots_own_channel_stays_whole_when_it_is_updated_and_closed(tmp_path, flag):
+    athena, bot, fake = desk(tmp_path, on=flag, threads=False, show_contact_details=True)
+    _, d = await reply_with_contacts(athena)
+    (card,) = fake.of("chat.postMessage")
+    assert card["channel"] == "#support" and shows_contacts(card)
+    if flag:  # shown again in place, under the id Slack gave the channel: the same place by another name
+        assert await cards.refresh(athena, d.id) == 1
+        update = fake.of("chat.update")[-1]
+        assert update["channel"] == "CSUP" and shows_contacts(update) and buttons(update)
+    await click(bot, "ULEAD", "athena_approve", key(d), ts="100.0001")  # a click names the channel by that id too
+    update = fake.of("chat.update")[-1]
+    assert closed(update) == "✅ Approved by Lena Lead (r1): sent" and shows_contacts(update)
+    if flag:
+        assert await cards.settle(athena) == 1 and shows_contacts(fake.of("chat.update")[-1])
+
+
+async def test_a_card_somewhere_else_stays_hidden_when_it_is_updated_and_closed(tmp_path):
+    athena, bot, fake = desk(tmp_path, threads=False, show_contact_details=True)
+    klasio_gets_its_own_channel(athena)
+    await reply_with_contacts(athena)
+    assert shows_contacts(fake.of("chat.postMessage")[-1])  # the bot has shown a reply whole in its own channel
+    _, d = await reply_with_contacts(athena, product="Klasio", n=2)
+    card = fake.of("chat.postMessage")[-1]
+    assert (card["channel"], remembered(athena, d.id)[0]["ts"]) == ("C0KLASIO", "100.0002") and not shows_contacts(card)
+    assert await cards.refresh(athena, d.id) == 1
+    update = fake.of("chat.update")[-1]
+    assert update["channel"] == "C0KLASIO" and not shows_contacts(update)
+    await click(bot, "ULEAD", "athena_approve", key(d), channel="C0KLASIO", ts="100.0002")
+    update = fake.of("chat.update")[-1]
+    assert (update["channel"], closed(update)) == ("C0KLASIO", "✅ Approved by Lena Lead (r1): sent") and not shows_contacts(update)
+    assert await cards.settle(athena) == 1 and not shows_contacts(fake.of("chat.update")[-1])
+
+
+async def test_a_card_shown_again_in_someone_elses_conversation_hides_contact_details(tmp_path):
+    athena, bot, fake = build(tmp_path, threads=False, show_contact_details=True)
+    _, d = await reply_with_contacts(athena)
+    assert shows_contacts(fake.of("chat.postMessage")[-1])
+    # Ali writes "approve drf_…" to the bot in a DM of his own (features.slack_intent) and is shown the card there.
+    asked = ChatMessage(user="UAGT", channel="D0ALI", text=f"approve {d.id}", id="200.0001", dm=True)
+    await bot.point_at_cards(asked, athena.identity.get("agent"), None, None)
+    again = fake.of("chat.postMessage")[-1]
+    assert again["channel"] == "D0ALI" and buttons(again)[0]["value"] == key(d) and not shows_contacts(again)
+
+
+async def test_a_reply_is_whole_only_where_the_card_was_placed_and_only_on_a_bot_set_to_show_it(tmp_path):
+    athena, bot, fake = build(tmp_path)  # the team's channel: case threads, the setting not given
+    dm, direct = second_slack(athena, show_contact_details=True)  # Lena's DM, D0LENA
+    _, d = await reply_with_contacts(athena)
+    assert shows_contacts(direct.of("chat.postMessage")[-1]) and not shows_contacts(fake.of("chat.postMessage")[-1])
+    described = athena.dispatcher.describe(d)
+    assert not shows_contacts({"blocks": dm.blocks(described)})  # nobody said where this card goes: hidden
+    await dm.post("D0ALI", "Approval needed", draft=described)  # as a nudge reaches a teammate's own DM (team.py)
+    assert direct.of("chat.postMessage")[-1]["channel"] == "D0ALI" and not shows_contacts(direct.of("chat.postMessage")[-1])
+    here = cards.placed(dm, "D0LENA", described)
+    assert shows_contacts({"blocks": dm.blocks(here)}) and "show_contact_details" not in described  # the caller's dict is left alone
+    assert not shows_contacts({"blocks": bot.blocks(here)})  # the mark means nothing to a bot that is not set to show them
+    assert "show_contact_details" not in cards.placed(dm, "C0KLASIO", here)  # decided for each place, never carried along
+    assert cards.placed(bot, "#support", described) == described and cards.placed(dm, "", described) == described
+
+
+async def test_the_id_slack_gave_the_bots_channel_counts_only_while_the_bot_still_points_there(tmp_path):
+    athena, bot, fake = build(tmp_path, threads=False, show_contact_details=True)
+    _, d = await reply_with_contacts(athena)
+    described = athena.dispatcher.describe(d)
+    assert cards.placed(bot, "CSUP", described)["show_contact_details"] is True  # "#support", as Slack named it in its answer
+    bot.settings["channel"] = "D0OWNER"  # an Admin points the bot at another conversation
+    assert "show_contact_details" not in cards.placed(bot, "CSUP", described)
+    assert "show_contact_details" not in cards.placed(bot, "#support", described)
+    assert cards.placed(bot, "D0OWNER", described)["show_contact_details"] is True
+    del bot.settings["channel"]  # no channel of its own: nowhere is its own
+    assert cards.placed(bot, "D0OWNER", described) == described
+
+
+async def test_a_mattermost_bot_shows_the_reply_whole_in_its_own_channel_too(tmp_path):
+    athena, bot, fake = build(tmp_path)
+    mm, posts = mattermost(athena, threads=False, show_contact_details=True)
+    await reply_with_contacts(athena)
+    card = posts.of("POST", "/posts")[-1]
+    text = card["props"]["attachments"][0]["text"]  # Mattermost's own escape puts a zero-width space after the @
+    assert card["channel_id"] == "chsupport" and "billing@\u200bexample.com" in text and "+1 555 123 4567" in text
+    assert "[email]" not in text and "[phone]" not in text and "sk-ant-" not in text
+    assert not shows_contacts(fake.of("chat.postMessage")[-1])  # the Slack bot beside it was not asked to
 
 
 # ----- the Approve button says when the card was cut ------------------------------------------------------------------
