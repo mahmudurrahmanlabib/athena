@@ -4,11 +4,16 @@
 
 ### Athena can sign in to a site without seeing the password (#49, phase 2)
 
-- **Settings → Site logins** (Admins): a site's address, user name, password, two-factor key and the sites the password may be typed on. Encrypted, shown masked, never returned by a page or the API (`/api/site-logins`). New table `site_logins` (migration `1702_site_logins`). A login is for all of Athena's work, one product, or one person and a team they share it with; Athena's own work never uses a person's.
+- **Settings → Site logins** (Admins): a site's address, user name, password, two-factor key and the sites the password may be typed on. Encrypted, never shown again, not even in part, by a page or the API (`/api/site-logins`). New table `site_logins` (migration `1703_site_logins`). A login is for all of Athena's work, one product, or one person and a team they share it with; Athena's own work never uses a person's.
 - **`browser_login` (L2)** signs in by name, two-factor code included, and reads the page that follows. No password, key or code is in what the AI writes or reads, in the logs or in the audit log. From the moment the password is typed until the run ends, the browser reaches only that login's sites: redirects, scripts, WebSockets and what a page loads included. **Test sign-in** names other sites the page wanted.
 - **A secret goes only where it belongs:** a password or code field, in a page, frame and form that are all on the login's allowed sites, over https. Anything else types nothing and is audited. Three refusals in a row pause a login before the site locks the account.
 - **`browser_type`** takes `{{secret:NAME.password}}`, `.code` and `.username` for sign-in forms `browser_login` doesn't know; the card names the secret and never shows it.
+- **Auto-send waits:** once a run signed in to a site for a case, a person reads that case's replies before they go out (reason `signed_in`).
 - **Update the browser container together with Athena:** an older one refuses to sign in or type a stored secret.
+
+### Only an Admin lets knowledge into a public repository
+
+- **Fixed:** a Lead could add a source with `store_public` through `POST /api/products/{id}/sources` or the product page's *Settings (JSON)*, although Knowledge → Sources keeps that choice for Admins. Both now refuse it, and nobody can send the settings Athena writes herself (`pending_approval`, `requested_schedule`, `proposed_by`, `uploads`). Sources that already have `store_public` keep it: an Admin can check them in Knowledge → Sources.
 
 ### The first reply goes out at once, the next one waits for you
 
@@ -16,6 +21,7 @@
 - **Alerts on new messages** (`proactive: {new_message_alerts: true}`, off by default): notice kind `new_message` when a customer writes, comes back or replies again. `threads: false` on a chat connector posts each notice as its own message.
 - **Crisp** shows the approver's operator name and photo, records replies teammates send in Crisp, and notices chats they resolve there.
 - **Fixed:** the risk flags step no longer fails when the history mentions a case that was deleted.
+- **Fixed:** a draft that waits for approval is no longer written again every day by the stall check. The team gets one "A draft is waiting" notice a day instead.
 
 ### Athena can look at web pages (#49, phase 1)
 

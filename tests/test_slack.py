@@ -155,9 +155,9 @@ async def test_each_case_gets_one_thread(tmp_path):
 
     from athena.db import now
 
-    await athena.supervisor.tick(at=now() + timedelta(hours=25))  # a stalled-case alert for the same case
+    await athena.supervisor.tick(at=now() + timedelta(hours=25))  # a "draft is waiting" alert for the same case
     alert = fake.of("chat.postMessage")[-1]
-    assert "Stalled" in alert["text"] and alert["thread_ts"] == "100.0001" and alert["channel"] == "CSUP"
+    assert "A draft is waiting" in alert["text"] and alert["thread_ts"] == "100.0001" and alert["channel"] == "CSUP"
     assert len([p for p in fake.of("chat.postMessage") if "thread_ts" not in p]) == 1
 
     await athena.dispatcher.notify_team("Deploy finished <!channel>")

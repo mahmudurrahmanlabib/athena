@@ -85,6 +85,22 @@ class _Doc:
     entry_id: str | None = None  # a file Athena saved for this entry (knowledge_repo): tied to it, not imported again
 
 
+# What Athena writes on a source herself: who proposed it and whether it still waits for approval, and the uploads' own source.
+OWN_SETTINGS = ("pending_approval", "requested_schedule", "proposed_by", "uploads")
+
+
+def settings_refusal(settings: Any, *, admin: bool) -> tuple[int, str] | None:
+    """Why someone can't add a source with these settings (an HTTP status and the words), or None. Saving internal knowledge
+    in a public repository is an Admin's call alone, as in Knowledge → Sources."""
+    if not isinstance(settings, dict):
+        return 400, 'settings must be a JSON object, like {"page_cap": 50}'
+    if own := [k for k in OWN_SETTINGS if k in settings]:
+        return 400, f"Athena sets {', '.join(own)} herself: leave it out"
+    if "store_public" in settings and not admin:
+        return 403, "only an Admin lets Athena save knowledge in a public repository (store_public)"
+    return None
+
+
 class Sources:
     def __init__(self, athena: Athena, *, http: httpx.AsyncClient | None = None, crawler_factory: Any = None):
         self.athena = athena
