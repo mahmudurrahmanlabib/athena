@@ -2,7 +2,8 @@
 
 Athena sends the login with one call. Here it is typed into the site's own sign-in form and nowhere else: before every
 password or code, the frame it sits in, the frames around that one, and the address its form sends to must all be on the
-login's own list of sites, over https. Whatever was typed is then taken out of everything this service answers."""
+login's own list of sites, over https. From then on the page's proxy reaches those sites only, whatever the page tries.
+Whatever was typed is taken out of everything this service answers."""
 
 from __future__ import annotations
 
@@ -36,21 +37,31 @@ FIELD = """el => {
   return {tag: el.tagName.toLowerCase(), type: cut(el.type).toLowerCase(), name: cut(el.name), id: cut(el.id),
           auto: cut(el.getAttribute('autocomplete')).toLowerCase(), role: cut(el.getAttribute('role')).toLowerCase(),
           words: [el.getAttribute('aria-label'), el.placeholder, ...[...(el.labels || [])].map(l => l.innerText)].map(cut).join(' '),
+          others: [...(form || document).querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit])'
+            + ':not([type=button]):not([type=image]):not([type=reset]), textarea, select')]
+            .filter(o => o !== el && o.maxLength !== 1 && o.getClientRects().length).length,
           off: el.disabled || el.readOnly, one: el.maxLength === 1, form: !!form,
           sends: form ? [of('action'), ...buttons.filter(b => b.hasAttribute('formaction')).map(b => b.formAction)].map(cut) : []};
 }"""
 BUTTON = """el => { const form = el.form || el.closest('form');
   return form ? form.querySelector('button:not([type=button]):not([type=reset]), input[type=submit], input[type=image]') : null; }"""
-# Everything a picture could show as text, open shadow roots included. What a password field holds isn't readable there.
-SHOWN = """() => { const out = [];
+# Everything a picture could show as text, open shadow roots included, and the fields apart: [what it holds, whether it is covered].
+# What a password field holds isn't readable there.
+_FIELDS = """const fields = [], texts = [];
   const walk = root => { for (const el of root.querySelectorAll('*')) {
-    if (el.matches('input:not([type=password]):not([type=hidden]), textarea')) out.push(el.value);
-    if (el.shadowRoot) { out.push(...[...el.shadowRoot.children].map(c => c.innerText || '')); walk(el.shadowRoot); } } };
-  out.push(document.body ? document.body.innerText : ''); walk(document); return out.join('\\n'); }"""
+    if (el.matches('input:not([type=password]):not([type=hidden]), textarea')) fields.push(el);
+    if (el.shadowRoot) { texts.push(...[...el.shadowRoot.children].map(c => c.innerText || '')); walk(el.shadowRoot); } } };
+  walk(document); """
+SHOWN = "() => { " + _FIELDS + """return {text: [document.body ? document.body.innerText : '', ...texts].join('\\n'),
+  fields: fields.map(el => [el.value, getComputedStyle(el).webkitTextSecurity !== 'none'])}; }"""
+COVER = "which => { " + _FIELDS + "for (const i of which) fields[i]?.style.setProperty('-webkit-text-security', 'disc', 'important'); }"
+# A way to sign out: the page is one somebody is signed in to, so a password field on it isn't the site asking again.
+SIGNED_IN = """() => [...document.querySelectorAll('a[href], button, [role=button], [role=menuitem], input[type=submit], form[action]')].some(el =>
+  /\\b(log|sign)[ _-]?(out|off)\\b/i.test([el.textContent.slice(0, 200), el.value, el.getAttribute('href'), el.getAttribute('action'), el.getAttribute('aria-label')].join(' ')))"""
 
 _SEARCH = re.compile(r"search|^q$|^query$", re.I)
 _USER = re.compile(r"user|e-?mail|log-?in|account|identifier|\bphone\b", re.I)
-_CODE = re.compile(r"otp|2fa|mfa|two.?factor|one.?time|verif|auth\w*.?code|security.?code|login.?code|pass.?code|\d.?digit", re.I)
+_CODE = re.compile(r"(?<![a-z])t?otp|otp(?![a-z])|otp.?(?:code|token|input|field)|2fa|mfa|two.?factor|one.?time|verification|verify.?code|auth\w*.?code|security.?code|login.?code|pass.?code|\d.?digit", re.I)
 _NOT_CODE = re.compile(r"zip|postal|country|promo|coupon|voucher|area.?code", re.I)
 _GO = re.compile(r"^\s*(sign.?in|log.?in|continue|next|verify|submit|confirm)\b", re.I)
 
@@ -80,18 +91,18 @@ class Sites:
             raise SignInProblem("this login has no allowed sites", "unsafe")
         return cls(listed, policy.allow_private)
 
-    def check(self, url: str, what: str) -> None:
+    def check(self, url: str, what: str, so: str = "nothing was typed") -> None:
         try:
             parts = urlsplit(url)
             host = (parts.hostname or "").rstrip(".")
         except ValueError:
             parts, host = urlsplit(""), ""
         if parts.scheme not in ("http", "https") or not host:
-            raise SignInProblem(f"{what} has no web address of its own, so nothing was typed", "unsafe")
+            raise SignInProblem(f"{what} has no web address of its own, so {so}", "unsafe")
         if not allowed_site(host, Policy(domains=(self.domains,))):
-            raise SignInProblem(f"{what} is on {host[:100]}, which isn't one of this login's allowed sites, so nothing was typed", "unsafe")
+            raise SignInProblem(f"{what} is on {host[:100]}, which isn't one of this login's allowed sites, so {so}", "unsafe")
         if parts.scheme != "https" and not self.plain_http:
-            raise SignInProblem(f"{what} is on {host[:100]} without https, so nothing was typed", "unsafe")
+            raise SignInProblem(f"{what} is on {host[:100]} without https, so {so}", "unsafe")
 
     async def check_field(self, el: ElementHandle, kind: str) -> None:
         """Just before a secret is typed: the right kind of field, in the right place, in a form that sends to the right
@@ -103,7 +114,7 @@ class Sites:
             self.check(at.url, "the page" if at.parent_frame is None else "the frame with the field")
             at = at.parent_frame
         about = await el.evaluate(FIELD)
-        found = kind_of(about)
+        found = "" if about["off"] else kind_of(about)
         if found != kind and not (kind == "code" and found == "digit"):
             raise SignInProblem(f"that isn't a {kind} field, so nothing was typed", "unsafe")
         for url in about["sends"]:
@@ -113,7 +124,7 @@ class Sites:
 def kind_of(about: dict[str, Any]) -> str:
     """password | new (a new password) | code | digit (one box of a code) | username | "" (none of ours)."""
     words = " ".join((about["name"], about["id"], about["words"]))
-    if about["tag"] != "input" or about["off"] or about["type"] == "search" or about["role"] == "searchbox" or _SEARCH.search(about["name"]):
+    if about["tag"] != "input" or about["type"] == "search" or about["role"] == "searchbox" or _SEARCH.search(about["name"]):
         return ""
     auto = about["auto"].split()
     if about["type"] in ("text", "tel", "number", "password") and "current-password" not in auto:
@@ -129,7 +140,8 @@ def kind_of(about: dict[str, Any]) -> str:
 
 
 async def keep_inside(s: Session, sites: Sites, secrets: Secrets) -> None:
-    """From now on no request of this page may carry a secret to another site: not in its address, not in what it sends."""
+    """Notice a page that tries to send a secret to another site. The proxy already lets nothing through there once a secret is
+    typed (`PolicyProxy.confine`); this says which site it was, so a person can look into it."""
     async def look(route: Route) -> None:
         r = route.request
         host = (urlsplit(r.url).hostname or "").rstrip(".")
@@ -172,6 +184,9 @@ class Found:
     el: ElementHandle
     frame: Frame
     key: str
+    off: bool = False  # there, but switched off, as while the site checks what was sent
+    name: str = ""
+    alone: bool = True  # nothing else to fill in beside it: a page that only wants a code
 
 
 class SignIn:
@@ -179,25 +194,39 @@ class SignIn:
         self.s, self.login, self.secrets, self.clock, self.patience = s, login, secrets, clock, patience
         self.typed: set[str] = set()
         self.code_step = 0
+        self.waiting = 0  # requests that were open before the form was sent, such as a page's own long wait
 
     async def fields(self) -> list[Found]:
-        out: list[Found] = []
-        for frame in self.s.page.frames[:20]:
-            try:
-                for el in (await frame.query_selector_all("input"))[:60]:
-                    about = await el.evaluate(FIELD)
-                    kind = kind_of(about)
-                    if kind and await el.is_visible():
-                        out.append(Found(kind, el, frame, f"{kind}:{about['name']}:{about['id']}"))
-            except PlaywrightError:
-                continue  # the frame went elsewhere while it was read: the next look sees what it became
-        return out
+        async def of(frame: Frame) -> list[Found]:
+            out = []
+            for el in (await frame.query_selector_all("input"))[:60]:
+                about = await el.evaluate(FIELD)
+                kind = kind_of(about)
+                if kind and await el.is_visible():
+                    out.append(Found(kind, el, frame, f"{kind}:{about['name']}:{about['id']}", about["off"], about["name"],
+                                     not about["others"] or "one-time-code" in about["auto"].split()))
+            return out
 
-    def _next(self, found: list[Found]) -> tuple[str, list[Found]] | None:
+        # A frame that went elsewhere while it was read, or never loads, has nothing now: the next look sees what it became.
+        read = await asyncio.gather(*(asyncio.wait_for(of(f), 3) for f in self.s.page.frames[:20]), return_exceptions=True)
+        for got in read:
+            if isinstance(got, BaseException) and not isinstance(got, (PlaywrightError, TimeoutError)):
+                raise got
+        return [f for got in read if isinstance(got, list) for f in got]
+
+    async def _signed_in(self) -> bool:
+        try:
+            return bool(await asyncio.wait_for(self.s.page.evaluate(SIGNED_IN), 3))
+        except (PlaywrightError, TimeoutError):
+            return False
+
+    async def _next(self, found: list[Found]) -> tuple[str, list[Found]] | None:
         """What to do with what the page asks for now. None: it asks for nothing we have."""
-        by = {k: [f for f in found if f.kind == k] for k in ("password", "new", "code", "digit", "username")}
+        by = {k: [f for f in found if f.kind == k and not f.off] for k in ("password", "new", "code", "digit", "username")}
         if len(by["digit"]) >= 6 and not by["code"]:
             by["code"] = by["digit"]
+        if "password" in self.typed and (by["password"] or by["new"]) and await self._signed_in():
+            by["password"] = by["new"] = []  # a dashboard with a password field of its own
         if by["password"]:
             if "password" in self.typed:
                 raise SignInProblem("the site still asks for the password, so it didn't accept the user name or password", "denied")
@@ -209,7 +238,8 @@ class SignIn:
         if by["code"] and "password" in self.typed:
             if "code" in self.typed:
                 raise SignInProblem("the site still asks for the code, so it didn't accept it", "denied")
-            return "code", by["code"]
+            if by["code"][0].alone:  # among other fields it belongs to a form of the site's own, which must not be sent
+                return "code", by["code"]
         if by["username"] and not self.typed:
             return "username", by["username"][:1]
         return None
@@ -221,7 +251,7 @@ class SignIn:
                 return
             what, targets = step
             before = await self._look()
-            asked = self.s.asked
+            asked, self.waiting = self.s.asked, self.s.pending
             if what == "password":
                 last = await self._password(targets[0])
             elif what == "code":
@@ -229,22 +259,41 @@ class SignIn:
             else:
                 last = await self._username(targets[0])
             await self._send(last, before, asked)
+            self.stayed_inside()
             if self.s.leaks:
                 raise SignInProblem(f"the page tried to send a secret to {self.s.leaks[0]}, which isn't one of this login's allowed sites. "
                                     "That was stopped", "unsafe")
         raise SignInProblem("the sign-in has more steps than Athena knows")
 
+    def stayed_inside(self) -> None:
+        """A site may answer the form with a redirect. One to another site never got there (the proxy), and isn't a sign-in."""
+        if self.s.page.url.startswith(("http://", "https://")):
+            self.login.sites.check(self.s.page.url, "the page the sign-in was sent on to", "that was stopped")
+        elif self.s.proxy.blocked:
+            raise SignInProblem(f"the site sent the sign-in on to {self.s.proxy.blocked[-1]['target'][:100]}, which isn't one of this login's "
+                                "allowed sites, so that was stopped", "unsafe")
+        else:
+            raise SignInProblem("the page after the sign-in form didn't open")
+
     async def _ask(self) -> tuple[str, list[Found]] | None:
         """The next field to fill, waiting for a page that builds its form with a script. None: signed in."""
-        until = self.s_clock() + (10 if "password" not in self.typed else 2)
+        start = quiet = self.s_clock()
+        after = "password" in self.typed
         while True:
-            step = self._next(await self.fields())
+            found = await self.fields()
+            step = await self._next(found)
             if step is not None:
                 return step
-            if self.s_clock() >= until:
+            at = self.s_clock()
+            checking = after and any(f.off and f.kind in ("password", "code", "digit") for f in found)
+            if checking or after and self.s.pending > self.waiting:
+                quiet = at  # the site is still at it: a form that went away or is switched off isn't an answer yet
+            if at - quiet >= (2 if after else 10) or at - start >= 12:
                 break
             await asyncio.sleep(0.25)
-        if "password" in self.typed:
+        if after:
+            if checking:  # counted as a refusal: nobody knows, and trying again and again could lock the account
+                raise SignInProblem("the site didn't answer the sign-in in time", "denied")
             return None
         if self.typed:
             raise SignInProblem("the site didn't ask for a password after the user name", "denied")
@@ -257,6 +306,8 @@ class SignIn:
     async def _fill(self, el: ElementHandle, kind: str, value: str) -> None:
         try:
             await self.login.sites.check_field(el, kind)
+            if kind != "username":
+                self.s.proxy.confine(self.login.sites.domains)
             await el.fill(value)
         except PlaywrightError:  # its text quotes what was being typed
             raise SignInProblem(f"the {kind} field couldn't be filled in") from None
@@ -272,7 +323,7 @@ class SignIn:
         if "username" not in self.typed:
             same = "(el, other) => (el.form || el.closest('form')) === (other.form || other.closest('form'))"
             for u in await self.fields():
-                if u.kind == "username" and u.frame == f.frame and await u.el.evaluate(same, f.el):
+                if u.kind == "username" and not u.off and u.frame == f.frame and await u.el.evaluate(same, f.el):
                     await self._username(u)
                     break
         self.typed.add("password")
@@ -319,7 +370,7 @@ class SignIn:
             await asyncio.sleep(0.25)
             if await self._look() != before:
                 break
-            if self.s.pending > 0:
+            if self.s.pending > self.waiting:
                 quiet = self.s_clock()
             if not clicked and self.s.asked == asked and self.s_clock() - start > 1.5:
                 clicked, quiet = True, self.s_clock()

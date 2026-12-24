@@ -13,8 +13,8 @@ when a list is set here or on the product. This module is the other half:
   reviewer, and the approval works on that page only. If it closed or changed meanwhile, nothing is done.
 
 - Signing in (site_logins.py): a run names a stored login and the service types it. No password, two-factor key or code is ever
-  in what the AI writes or reads. A run that signed in opens that login's sites and no others until it ends, so nothing it read
-  there can be carried away in an address.
+  in what the AI writes or reads. A run that signed in reaches that login's sites and no others until it ends, whatever a page
+  there loads or redirects to, so nothing it read can be carried away in an address.
 """
 
 from __future__ import annotations
@@ -182,7 +182,7 @@ class Browser:
         self.transport: httpx.AsyncBaseTransport | None = None  # tests put a fake service here
         self.used: set[str] = set()  # runs that opened a page, to close at their end
         self.asking: set[str] = set()  # pages set aside while a question about them is open
-        self.signed: dict[str, list[str]] = {}  # run -> the sites of the logins it used: the only ones it still opens
+        self.signed: dict[str, list[str]] = {}  # run -> the sites of the login it used last: the only ones it still opens
         self._one_at_a_time: dict[str, asyncio.Lock] = {}  # login -> its lock: two runs never send the same code
 
     # ----- the service --------------------------------------------------------------------------------------------
@@ -219,6 +219,9 @@ class Browser:
         if not isinstance(data, dict):
             raise BrowserError(f"The browser service answered HTTP {r.status_code}, which isn't an answer Athena knows.")
         if r.status_code != 200:
+            if r.status_code == 404 and data.get("error") == "unknown step":
+                raise BrowserError("The browser service is older than Athena and doesn't know this step, so nothing was done. Update its container "
+                                   "together with Athena (docs/DEPLOYMENT.md).", "outdated")
             code, text = str(data.get("code") or "failed"), str(data.get("error") or f"HTTP {r.status_code}")[:500]
             raise BrowserError(text if code == "held" else hide_secrets(text), code)  # for "held", the text is the page's id
         return data
@@ -300,10 +303,14 @@ class Browser:
         hold = _hold_of(draft.action)
         if hold:
             self.asking.discard(hold)
-            try:
-                await self.request("release", {"hold": hold}, seconds=FINISH_SECONDS)
-            except BrowserError:
-                pass  # it expires by itself
+            await self._release(hold)
+
+    async def _release(self, hold: str) -> None:
+        """Nobody will act on this page any more. One that can't be freed now expires by itself."""
+        try:
+            await self.request("release", {"hold": hold}, seconds=FINISH_SECONDS)
+        except BrowserError:
+            pass
 
     # ----- what a call is about ------------------------------------------------------------------------------------
 
@@ -361,7 +368,7 @@ class Browser:
             self._audit(ctx, "refused", case.id if case else None, url=shown)
             raise BrowserError(f"This run signed in, so until it ends it only opens {', '.join(only)}. Look at other sites in another run.", "refused")
         try:
-            data = await self.step(ctx, "navigate", url=url, policy=self.policy(*self._products(case, ctx)))
+            data = await self.step(ctx, "navigate", url=url, policy=self.policy(*self._products(case, ctx)), **({"only": only} if only else {}))
         except BrowserError as e:
             self._audit(ctx, "refused" if e.code == "refused" else "failed", case.id if case else None, url=shown)
             raise
@@ -406,17 +413,14 @@ class Browser:
         if _has_secret(text):
             raise BrowserError("That text contains one of Athena's own secrets, so it can't be typed into a page.", "refused")
         products = self._products(case, ctx)
-        data = await self.step(ctx, "prepare", ref=i["ref"], action=action, policy=self.policy(*products),
+        data = await self.step(ctx, "prepare_secret" if given else "prepare", ref=i["ref"], action=action, policy=self.policy(*products),
                                **({"secret": {"kind": given[1], "domains": given[0].allowed_domains}} if given else {}))
         hold = str(data["hold"])
         self.asking.add(hold)
 
         async def release() -> None:
             self.asking.discard(hold)
-            try:
-                await self.request("release", {"hold": hold}, seconds=FINISH_SECONDS)
-            except BrowserError:
-                pass  # it expires by itself
+            await self._release(hold)
 
         element, url, goes_to = _line(data.get("element")), _address(data.get("url")), _address(data.get("goes_to"))
         try:
@@ -448,7 +452,7 @@ class Browser:
         case = self._needs_case(i, ctx)
         if not hold:
             raise BrowserError("This action isn't tied to a page a person saw, so nothing was done.", "invalid")
-        text, secret, login = str(i.get("text") or ""), {}, None
+        text, secret, login, part = str(i.get("text") or ""), {}, None, ""
         try:
             given = self._named_secret(text, i, ctx) if action == "type" else None
             if given:  # only now, after the approval, and only for this call
@@ -457,18 +461,17 @@ class Browser:
                 secret = {"secret": {"kind": part, "domains": login.allowed_domains}}
         except BrowserError as e:  # the approval is used up either way: don't keep the page waiting for another
             self._audit(ctx, "action_failed", case.id, what=action, reason=e.code)
-            try:
-                await self.request("release", {"hold": hold}, seconds=FINISH_SECONDS)
-            except BrowserError:
-                pass  # it expires by itself
+            await self._release(hold)
             raise
-        if login is not None and ctx.run_id:
+        if login is not None and part != "username" and ctx.run_id:
             self._bind(ctx.run_id, login)
         try:
-            data = await self.request("act", {**secret, "hold": hold, "fingerprint": str(page.get("fingerprint") or ""), "action": action,
+            data = await self.request("act_secret" if secret else "act", {**secret, "hold": hold, "fingerprint": str(page.get("fingerprint") or ""), "action": action,
                                               "text": text, "submit": i.get("submit") is True,
                                               "values": i.get("values") or [], "policy": self.policy(case.product_id, *(page.get("products") or []))})
         except BrowserError as e:
+            if e.code == "outdated":
+                await self._release(hold)
             self._audit(ctx, "action_failed", case.id, what=action, reason=e.code, **({"site": login.name} if login else {}))
             raise
         self._audit(ctx, "acted", case.id, what=action, **({"site": login.name} if login else {}), url=hide_secrets(str(data.get("url") or ""))[:500])
@@ -487,7 +490,11 @@ class Browser:
 
         own_work = ctx.origin in UNSCOPED_ORIGINS
         person = None if own_work else driver(self.athena, ctx)
-        products, scope = self._products(self._case(i, ctx), ctx), scope_for(person)
+        # The run's own product decides. A case the call names only counts for a person whose chat is about no product: it must
+        # never open another product's login to a run that a customer's words could have steered there.
+        products, scope = self._products(None, ctx), scope_for(person)
+        if not products and not own_work:
+            products = self._products(self._case(i, ctx), ctx)
         store = self.athena.site_logins
         return [r for r in store.all() if store.may_use(r, person, own_work=own_work, products=products, access=self.athena.access, allows=scope.allows)]
 
@@ -546,14 +553,24 @@ class Browser:
         raise BrowserError("No new code was ready in time.")
 
     def _bind(self, run_id: str, row: SiteLogin) -> None:
-        self.signed[run_id] = sorted({*self.signed.get(run_id, []), *row.allowed_domains})
+        self.signed[run_id] = sorted(row.allowed_domains)
 
-    async def _sign_in(self, row: SiteLogin, run_id: str, policy: dict[str, Any]) -> dict[str, Any]:
-        """Have the service sign in on this run's page. Raises BrowserError; keeps on the login how it went."""
-        secrets, store = self._secrets(row), self.athena.site_logins
+    async def _sign_in(self, row: SiteLogin, run_id: str, policy: dict[str, Any], *, test: bool = False) -> dict[str, Any]:
+        """Have the service sign in on this run's page. Raises BrowserError; keeps on the login how it went. `test`: an Admin's
+        test, which a paused login may have too."""
+        from .accounts import AccountError
+
+        store = self.athena.site_logins
         async with self._one_at_a_time.setdefault(row.id, asyncio.Lock()):
             from . import totp
 
+            try:
+                row = store.get(row.id)  # as it is now: another run may have been refused, or an Admin changed it, meanwhile
+            except AccountError:
+                raise BrowserError("That site login was just deleted.", "invalid") from None
+            if not test:
+                self._ready(row)
+            secrets = self._secrets(row)
             login = {"url": row.login_url, "username": row.username, "password": secrets["password"], "domains": row.allowed_domains,
                      "codes": store.codes(row, secrets.get("totp", ""))}
             self.used.add(run_id)
@@ -561,7 +578,7 @@ class Browser:
             try:
                 data = await self.request("sign_in", {"run": run_id, "login": login, "policy": policy}, seconds=SIGN_IN_SECONDS)
             except BrowserError as e:
-                if e.code in ("held", "busy", "off"):
+                if e.code in ("held", "busy", "off", "outdated"):
                     raise  # it never got as far as the site
                 store.used(row.id, step=totp.counter() if secrets.get("totp") else 0, problem=hide_secrets(str(e)), refused=e.code == "denied")
                 raise
@@ -590,7 +607,7 @@ class Browser:
             self._audit(ctx, event, case_id, site=row.name, reason=hide_secrets(str(e))[:300])
             raise
         self._audit(ctx, "signed_in", case_id, site=row.name)
-        return self._page(data, done=f"Signed in to {row.name}. Until this run ends, only these sites open: {', '.join(self.signed[ctx.run_id])}.")
+        return self._page(data, done=f"Signed in to {row.name}. Until this run ends, only these sites open, also for what a page loads: {', '.join(self.signed[ctx.run_id])}.")
 
     def _login_words(self, i: dict[str, Any], ctx: ToolContext) -> str:
         try:
@@ -603,8 +620,12 @@ class Browser:
         """An Admin's test: sign in, close the page, and say how it went. It works on a paused login too, and frees it."""
         run_id = new_id("test")
         try:
-            await self._sign_in(row, run_id, self.policy(row.product_id))
+            data = await self._sign_in(row, run_id, self.policy(row.product_id), test=True)
             ok, words = True, f"Athena signed in to {row.name}."
+            away = sorted({str(b.get("target") or "").rpartition(":")[0] for b in data.get("blocked") or [] if isinstance(b, dict)} - {""})
+            if away:
+                words += (f" The page after it also wanted to load something from {', '.join(_line(a, 80) for a in away[:5])}. If Athena can't read that "
+                          "page well, add those sites to the allowed ones, but only if you'd trust them with the password.")
         except BrowserError as e:
             ok, words = False, hide_secrets(str(e))
         finally:

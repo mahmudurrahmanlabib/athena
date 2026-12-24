@@ -5,10 +5,10 @@
 ### Athena can sign in to a site without seeing the password (#49, phase 2)
 
 - **Settings → Site logins** (Admins): a site's address, user name, password, two-factor key and the sites the password may be typed on. Encrypted, shown masked, never returned by a page or the API (`/api/site-logins`). New table `site_logins` (migration `1702_site_logins`). A login is for all of Athena's work, one product, or one person and a team they share it with; Athena's own work never uses a person's.
-- **`browser_login` (L2)** signs in by name, two-factor code included, and reads the page that follows. No password, key or code is in what the AI writes or reads, in the logs or in the audit log. Until the run ends it opens only that login's sites.
+- **`browser_login` (L2)** signs in by name, two-factor code included, and reads the page that follows. No password, key or code is in what the AI writes or reads, in the logs or in the audit log. From the moment the password is typed until the run ends, the browser reaches only that login's sites: redirects, scripts, WebSockets and what a page loads included. **Test sign-in** names other sites the page wanted.
 - **A secret goes only where it belongs:** a password or code field, in a page, frame and form that are all on the login's allowed sites, over https. Anything else types nothing and is audited. Three refusals in a row pause a login before the site locks the account.
 - **`browser_type`** takes `{{secret:NAME.password}}`, `.code` and `.username` for sign-in forms `browser_login` doesn't know; the card names the secret and never shows it.
-- **Update the browser container together with Athena:** `browser_login` needs the new one.
+- **Update the browser container together with Athena:** an older one refuses to sign in or type a stored secret.
 
 ### The first reply goes out at once, the next one waits for you
 

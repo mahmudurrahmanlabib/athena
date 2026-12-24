@@ -127,6 +127,12 @@ class Service:
         del self.waiting[b["hold"]]
         return self.page(image=PICTURE)
 
+    def do_prepare_secret(self, b: dict[str, Any]) -> httpx.Response:
+        return self.do_prepare(b)
+
+    def do_act_secret(self, b: dict[str, Any]) -> httpx.Response:
+        return self.do_act(b)
+
     def do_detach(self, b: dict[str, Any]) -> httpx.Response:
         run = self.waiting.get(b["hold"])
         if run:

@@ -8,9 +8,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections import deque
+from dataclasses import replace
 from urllib.parse import urlsplit
 
-from .netguard import Policy, Refused, resolve
+from .netguard import Policy, Refused, allowed_site, clean_host, resolve
 
 MAX_HEAD = 64 * 1024
 IDLE = 60.0
@@ -29,6 +30,7 @@ class PolicyProxy:
         self.port = 0
         self._server: asyncio.Server | None = None
         self._tasks: set[asyncio.Task[None]] = set()
+        self._to: dict[asyncio.Task[None], str] = {}  # each connection and the site it goes to
 
     async def start(self) -> PolicyProxy:
         self._server = await asyncio.start_server(self._accept, "127.0.0.1", 0, limit=MAX_HEAD)
@@ -43,6 +45,16 @@ class PolicyProxy:
     def reset(self) -> None:
         """A new page: its size is counted from zero."""
         self.bytes, self.over = 0, False
+
+    def confine(self, domains: tuple[str, ...]) -> None:
+        """From now on nothing on this page reaches any site but these: not a script, a redirect, a WebSocket or a worker, and
+        connections already open to other sites are cut. It only ever narrows, and lasts as long as the page."""
+        if self.policy is None or domains in self.policy.domains:
+            return
+        self.policy = replace(self.policy, domains=(*self.policy.domains, domains))
+        for task, host in list(self._to.items()):
+            if not allowed_site(host, self.policy):
+                task.cancel()
 
     async def close(self) -> None:
         if self._server is not None:
@@ -67,6 +79,7 @@ class PolicyProxy:
             pass
         finally:
             self._tasks.discard(task)
+            self._to.pop(task, None)
             with contextlib.suppress(Exception):
                 writer.close()
 
@@ -120,6 +133,9 @@ class PolicyProxy:
             where = f"{host}:{port}"
         if not port.isdigit():
             raise ValueError("bad port")
+        if task := asyncio.current_task():
+            with contextlib.suppress(Refused):  # `resolve` refuses such a name below
+                self._to[task] = clean_host(host)
         try:
             up_reader, up_writer = await self._connect(host, int(port))
         except Refused as e:

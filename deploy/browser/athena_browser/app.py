@@ -38,7 +38,8 @@ def create_app(token: str, sessions: Sessions, *, port: int = 0, sweep_every: fl
         return {**data, "image": base64.b64encode(image).decode()} if image else data
 
     async def navigate(b: dict[str, Any]) -> dict[str, Any]:
-        return await sessions.navigate(run_of(b), str(b.get("url") or ""), Policy.of(b.get("policy")))
+        return await sessions.navigate(run_of(b), str(b.get("url") or ""), Policy.of(b.get("policy")),
+                                       next(iter(Policy.of({"domains": [b.get("only") or []]}).domains), ()))
 
     def same_rules(b: dict[str, Any], **which: str) -> None:
         if "policy" in b:
@@ -51,18 +52,25 @@ def create_app(token: str, sessions: Sessions, *, port: int = 0, sweep_every: fl
     async def wait_for(b: dict[str, Any]) -> dict[str, Any]:
         return await sessions.wait_for(run_of(b), str(b.get("text") or "")[:500], str(b.get("text_gone") or "")[:500], float(b.get("seconds") or 0))
 
-    async def prepare(b: dict[str, Any]) -> dict[str, Any]:
-        same_rules(b, run=run_of(b))
-        return answer(*await sessions.prepare(run_of(b), str(b.get("ref") or ""), str(b.get("action") or ""), secret_of(b)))
+    # A stored secret has steps of its own, so a service that is older than Athena answers "unknown step" and types nothing.
+    async def prepare_secret(b: dict[str, Any]) -> dict[str, Any]:
+        return await prepare(b, secret_of(b))
 
-    async def act(b: dict[str, Any]) -> dict[str, Any]:
+    async def act_secret(b: dict[str, Any]) -> dict[str, Any]:
+        return await act(b, secret_of(b))
+
+    async def prepare(b: dict[str, Any], secret: dict[str, Any] | None = None) -> dict[str, Any]:
+        same_rules(b, run=run_of(b))
+        return answer(*await sessions.prepare(run_of(b), str(b.get("ref") or ""), str(b.get("action") or ""), secret))
+
+    async def act(b: dict[str, Any], secret: dict[str, Any] | None = None) -> dict[str, Any]:
         try:
             same_rules(b, hold=str(b.get("hold") or ""))
         except Problem:  # the approval is used up either way: don't keep the page waiting for another
             await sessions.release(str(b.get("hold") or ""))
             raise
         return answer(*await sessions.act(str(b.get("hold") or ""), str(b.get("fingerprint") or ""), str(b.get("action") or ""),
-                                          str(b.get("text") or ""), b.get("submit") is True, [str(v) for v in b.get("values") or []], secret_of(b)))
+                                          str(b.get("text") or ""), b.get("submit") is True, [str(v) for v in b.get("values") or []], secret))
 
     async def sign_in(b: dict[str, Any]) -> dict[str, Any]:
         return await sessions.sign_in(run_of(b), b.get("login"), Policy.of(b.get("policy")))
@@ -75,7 +83,7 @@ def create_app(token: str, sessions: Sessions, *, port: int = 0, sweep_every: fl
 
     steps: dict[str, Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]] = {
         "navigate": navigate, "screenshot": screenshot, "wait_for": wait_for, "prepare": prepare, "act": act, "status": status, "holds": holds,
-        "sign_in": sign_in,
+        "sign_in": sign_in, "prepare_secret": prepare_secret, "act_secret": act_secret,
         "snapshot": lambda b: sessions.snapshot(run_of(b)), "console": lambda b: sessions.console(run_of(b)),
         "network": lambda b: sessions.network(run_of(b)), "close": lambda b: sessions.close(run_of(b)),
         "detach": lambda b: sessions.detach(str(b.get("hold") or "")), "release": lambda b: sessions.release(str(b.get("hold") or "")),
@@ -103,7 +111,7 @@ def create_app(token: str, sessions: Sessions, *, port: int = 0, sweep_every: fl
         except (ValueError, TypeError):
             return JSONResponse({"error": "the request isn't valid", "code": "invalid"}, 422)
         except Exception as e:  # noqa: BLE001 - never a stack trace over the wire
-            if secret_of(body) or request.path_params["step"] == "sign_in":  # its text may quote what was typed
+            if request.path_params["step"] in ("sign_in", "act_secret"):  # its text may quote what was typed
                 log.error("browser step %s failed: %s", request.path_params["step"], type(e).__name__)
             else:
                 log.exception("browser step %s failed", request.path_params["step"])
@@ -132,10 +140,12 @@ def create_app(token: str, sessions: Sessions, *, port: int = 0, sweep_every: fl
     return Starlette(routes=[Route("/healthz", healthz), Route("/v1/{step}", step, methods=["POST"])], lifespan=lifespan)
 
 
-def secret_of(b: dict[str, Any]) -> dict[str, Any] | None:
+def secret_of(b: dict[str, Any]) -> dict[str, Any]:
     """What the call says about a stored secret it types: its kind (password, code, username) and where it may go."""
     given = b.get("secret")
-    return given if isinstance(given, dict) and given else None
+    if not isinstance(given, dict) or not given:
+        raise Problem("the call doesn't say which stored secret it types", "invalid")
+    return given
 
 
 def run_of(b: dict[str, Any]) -> str:

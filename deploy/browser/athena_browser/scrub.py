@@ -4,29 +4,46 @@ Needs nothing but Python, so Athena's own tests can use it without Playwright.""
 from __future__ import annotations
 
 import base64
-import html
-import json
 import re
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import quote, quote_plus
 
 HIDDEN = "[hidden]"
 MIN_SECRET = 4
 
 
-def forms_of(secret: str) -> set[str]:
-    """The ways a secret can show up in a page, an address or a header: as it is, percent-encoded, escaped or base64."""
-    encoded = {quote(secret, safe=""), quote(secret), quote(secret, safe="!'()*~"), quote_plus(secret), quote_plus(secret, safe="!'()*~")}
-    out = {secret, " ".join(secret.split()), html.escape(secret), html.escape(secret, quote=False), json.dumps(secret)[1:-1],
-           json.dumps(secret, ensure_ascii=False)[1:-1], *encoded, *(re.sub(r"%[0-9A-F]{2}", lambda m: m[0].lower(), x) for x in encoded)}
+_NAMED = {"&": "amp", "<": "lt", ">": "gt", '"': "quot", "'": "apos"}
+
+
+def _any_case(text: str) -> str:
+    return "".join(f"[{c}{c.upper()}]" if c.isalpha() else c for c in text.lower())
+
+
+def _written(char: str) -> str:
+    """One character as it is or as an address, a page's source or JSON may write it. Browsers, scripts and servers each encode
+    another set of characters, so none is left out."""
+    ways = [re.escape(char), "".join(f"%(?:25)*{_any_case(f'{b:02x}')}" for b in char.encode()), f"&#0*{ord(char)};",
+            f"&#[xX]0*{_any_case(f'{ord(char):x}')};"]
+    if ord(char) < 0x10000:
+        ways.append(rf"\\+u{_any_case(f'{ord(char):04x}')}")
+    if char in _NAMED:
+        ways.append(f"&(?:amp;)*{_NAMED[char]};")
+    if not char.isalnum():
+        ways.append(r"\\+" + re.escape(char))
+    return f"(?:{'|'.join(ways)})"
+
+
+def pattern_of(secret: str) -> re.Pattern[str]:
+    """Finds a secret in a page, an address or a header: as it is, encoded or escaped in any mix, or in base64."""
+    space = r"(?:\s|\+|%(?:25)*(?:20|09|0[aA]|0[dD]|2[bB])|%(?:25)*[cC]2%(?:25)*[aA]0|&nbsp;|&#0*(?:32|160);|\\[nrt]|\\u00[02aA][0-9a-fA-F])+"
+    ways = [space.join("".join(map(_written, word)) for word in secret.split())]
     raw = secret.encode()
     for before in range(3):  # base64 of a longer text that holds it, such as "user:password", at each of the three alignments
         coded = base64.b64encode(b"\0" * before + raw).decode().rstrip("=")
         core = coded[(0, 2, 3)[before]:len(coded) - (1 if (before + len(raw)) % 3 else 0)]
         if len(core) >= 5:
-            out |= {core, core.replace("+", "-").replace("/", "_"), quote(core, safe="")}
-    return {x for x in out if len(x) >= MIN_SECRET}
+            ways.append("".join({"+": "(?:[+-]|%(?:25)*2[bB])", "/": "(?:[/_]|%(?:25)*2[fF])"}.get(c, c) for c in core))
+    return re.compile("|".join(ways))
 
 
 class Secrets:
@@ -34,21 +51,18 @@ class Secrets:
 
     def __init__(self, clock: Callable[[], float], keep: float = 3600):
         self.clock, self.keep = clock, keep
-        self._known: dict[str, tuple[float, set[str]]] = {}
+        self._known: dict[str, tuple[float, re.Pattern[str]]] = {}
 
     def add(self, secret: str) -> None:
         if len(secret.strip()) >= MIN_SECRET:
-            self._known[secret] = (self.clock() + self.keep, forms_of(secret))
+            self._known[secret] = (self.clock() + self.keep, pattern_of(secret))
 
     def sweep(self) -> None:
         self._known = {s: row for s, row in self._known.items() if row[0] > self.clock()}
 
-    def _forms(self) -> list[str]:
-        return sorted({f for _, forms in self._known.values() for f in forms}, key=len, reverse=True)
-
     def clean(self, text: str) -> str:
-        for f in self._forms():
-            text = text.replace(f, HIDDEN)
+        for secret in sorted(self._known, key=len, reverse=True):
+            text = self._known[secret][1].sub(HIDDEN, text)
         return text
 
     def clean_all(self, value: Any, skip: frozenset[str] = frozenset()) -> Any:

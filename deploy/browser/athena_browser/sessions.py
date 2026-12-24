@@ -26,8 +26,7 @@ from playwright.async_api import Error as PlaywrightError
 from .netguard import Policy, Refused, check_url
 from .proxy import PolicyProxy
 from .scrub import Secrets
-from .signin import SHOWN as SHOWN_TEXT
-from .signin import Login, SignIn, SignInProblem, Sites, keep_inside
+from .signin import COVER, SHOWN, Login, SignIn, SignInProblem, Sites, keep_inside
 
 log = logging.getLogger("athena.browser")
 
@@ -397,7 +396,8 @@ class Sessions:
             out["blocked"] = list({(b["target"], b["reason"]): b for b in s.proxy.blocked}.values())[-10:]
         return out
 
-    async def navigate(self, run: str, url: str, policy: Policy) -> dict[str, Any]:
+    async def navigate(self, run: str, url: str, policy: Policy, only: tuple[str, ...] = ()) -> dict[str, Any]:
+        """`only`: the sites of the login this run used. A page of that run reaches no other, wherever the site sends it."""
         try:
             check_url(url)
         except Refused as e:
@@ -410,6 +410,8 @@ class Sessions:
             s = None
         if s is None:
             s = await self._open(run, policy)
+        if only:
+            s.proxy.confine(only)
         async with self._using(s):
             s.proxy.reset()
             s.proxy.blocked.clear()
@@ -464,8 +466,14 @@ class Sessions:
                 try:
                     await work.run()
                 except SignInProblem as e:
-                    raise Problem(str(e), e.code) from None
+                    away = list(dict.fromkeys(b["target"].rpartition(":")[0] or b["target"] for b in s.proxy.blocked))[:3]
+                    hint = f". The page also wanted to load something from {', '.join(away)}, which isn't allowed" if away and e.code != "unsafe" else ""
+                    raise Problem(str(e) + hint, e.code) from None
                 await self._settle(s)
+                try:  # the last step may have been answered only now
+                    work.stayed_inside()
+                except SignInProblem as e:
+                    raise Problem(str(e), e.code) from None
                 state = {**await self._state(s), "code_step": work.code_step}
                 done = True
                 return state
@@ -486,27 +494,42 @@ class Sessions:
             await self._settle(s)
             return await self._state(s)
 
-    async def _no_secret_shows(self, s: Session) -> None:
-        for frame in s.page.frames:
-            try:
-                text = await frame.evaluate(SHOWN_TEXT)
-            except PlaywrightError:
-                text = ""  # the frame just went away
-            if self.secrets.shows(str(text)):
-                raise Problem("a stored secret shows on this page, so no picture was taken", "refused")
+    async def _no_secret_shows(self, s: Session, *, cover: bool = False) -> None:
+        """Refuse a picture while a secret typed on this page can be read on it. One that sits in a field is covered instead
+        (`cover`), so the next field of a sign-in can still be shown to the reviewer."""
+        if s.guarded is None:  # no secret was typed here
+            return
+
+        async def look(frame: Any) -> None:
+            for again in (cover, False):
+                try:
+                    got = await frame.evaluate(SHOWN)
+                except PlaywrightError:
+                    return  # the frame just went away
+                bare = [n for n, (value, covered) in enumerate(got["fields"]) if not covered and self.secrets.shows(str(value))]
+                if not self.secrets.shows(got["text"]) and not bare:
+                    return
+                if again and bare:
+                    await frame.evaluate(COVER, bare)
+            raise Problem("a stored secret shows on this page, so no picture was taken", "refused")
+
+        try:
+            async with asyncio.timeout(5):
+                await asyncio.gather(*(look(f) for f in s.page.frames))
+        except TimeoutError:
+            raise Problem("part of this page couldn't be checked for a stored secret, so no picture was taken", "refused") from None
 
     async def _image(self, s: Session, full_page: bool = False) -> bytes:
-        """A picture of the page. Password fields are covered, and there is none while a secret we typed can be read on it."""
-        await self._no_secret_shows(s)
-        covered: dict[str, Any] = {"mask": [f.locator("input[type=password]") for f in s.page.frames], "mask_color": "#334155"}
+        """A picture of the page. There is none while a secret we typed can be read on it; password fields show dots by themselves."""
+        await self._no_secret_shows(s, cover=True)
         clip = None
         if full_page:
             height = await s.page.evaluate("() => Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight || 0)")
             height = height if isinstance(height, (int, float)) and height > 0 else 800
             clip = {"x": 0, "y": 0, "width": 1280, "height": min(max(int(height), 800), self.limits.height)}
-        png = await s.page.screenshot(type="png", full_page=full_page, clip=clip, animations="disabled", scale="css", **covered)  # type: ignore[arg-type]
+        png = await s.page.screenshot(type="png", full_page=full_page, clip=clip, animations="disabled", scale="css")  # type: ignore[arg-type]
         if len(png) > self.limits.image_bytes and full_page:
-            png = await s.page.screenshot(type="png", animations="disabled", scale="css", **covered)
+            png = await s.page.screenshot(type="png", animations="disabled", scale="css")
         if len(png) > self.limits.image_bytes:
             raise Problem("the screenshot is too large")
         await self._no_secret_shows(s)  # it may have appeared while the picture was taken
@@ -683,9 +706,10 @@ class Sessions:
                 sites = await self._may_type(s, element, secret) if secret else None
                 s.hold, s.fingerprint, s.element = "", "", None
                 self.holds.pop(hold, None)  # used up: an approval works once
-                if sites is not None:
+                if sites is not None and (secret or {}).get("kind") != "username":  # a user name is no secret
                     self.secrets.add(text)
                     await self._guard(s, sites)
+                    s.proxy.confine(sites.domains)
                 s.proxy.reset()
                 s.proxy.blocked.clear()
                 done = True

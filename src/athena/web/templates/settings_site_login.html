@@ -42,7 +42,7 @@
 
   <details class="fold"{% if problem and 'site' in problem or v.allowed_domains and '\n' in v.allowed_domains %} open{% endif %}><summary>{{ ui.icon('lock', 16) }}<span>Where the password may be typed</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
     <div class="fold-body stack">
-      {{ ui.field("Allowed sites", "allowed_domains", v.allowed_domains or '', type="textarea", placeholder="app.example.com\nlogin.example.com", hint="One per line. Empty: only the sign-in page’s own site. Add another one when signing in goes through it, or when Athena should look at it afterwards. *.example.com covers its subdomains.", attrs='rows="3" spellcheck="false"') }}
+      {{ ui.field("Allowed sites", "allowed_domains", v.allowed_domains or '', type="textarea", placeholder="app.example.com\nlogin.example.com", hint="One per line. Empty: only the sign-in page’s own site. Add another one when signing in goes through it, or when Athena should look at it afterwards. Once the password is typed, the browser reaches no other site. *.example.com covers its subdomains.", attrs='rows="3" spellcheck="false"') }}
     </div></details>
   <div class="cluster"><button class="primary">Save</button><a class="btn ghost" href="/settings/site-logins">{{ 'Back' if row else 'Cancel' }}</a></div>
 </form>

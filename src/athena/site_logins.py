@@ -74,7 +74,7 @@ def clean_seed(raw: str) -> str:
 def _remember(secrets: dict[str, str]) -> None:
     """Every log line and tool result loses these from now on, also as they look in an address or a header."""
     for value in secrets.values():
-        remember(value, quote(value, safe=""), quote_plus(value), base64.b64encode(value.encode()).decode().rstrip("="))
+        remember(value, quote(value, safe=""), quote_plus(value), quote_plus(value, safe="*"), quote(value, safe="!$&'()*+,/:;=?@[]\\^`{|}"), base64.b64encode(value.encode()).decode().rstrip("="))
 
 
 class SiteLogins:

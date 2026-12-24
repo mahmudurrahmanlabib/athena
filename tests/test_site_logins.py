@@ -4,6 +4,7 @@ test_browser_tools.py; the last test signs in to a small site with the real one 
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import importlib
 import json
@@ -32,7 +33,7 @@ from athena.web.app import create_app
 from test_access import client_for, world  # noqa: F401 - world is a fixture
 from test_browser_service import executable, site  # noqa: F401 - fixtures
 from test_browser_signin import CODE, HOME, SEED, Bank, free_of
-from test_browser_tools import ON, SECRET, Service, approve, ask, athena, new_case, run_ctx, service, token  # noqa: F401 - fixtures
+from test_browser_tools import ON, SECRET, Service, approve, ask, athena, draft_product, new_case, run_ctx, service, token  # noqa: F401 - fixtures
 
 PASSWORD = "obviously-fake pass+word/42"
 BASE = {"name": "Hosting", "login_url": "https://app.example.com/login", "username": "sam", "password": PASSWORD, "totp": SEED}
@@ -240,6 +241,52 @@ async def test_a_login_the_site_keeps_refusing_is_paused(athena: Athena, service
     assert athena.site_logins.get(row.id).refusals == 0 and calls
 
 
+async def test_runs_at_the_same_time_stop_together_when_a_login_is_refused(athena: Athena, service: Service) -> None:  # noqa: F811
+    row, tried = add(athena), []
+
+    def no(b: dict[str, Any]) -> httpx.Response:
+        tried.append(b)
+        return httpx.Response(422, json={"error": "the site didn't accept the password", "code": "denied"})
+
+    async def slowly(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.02)  # as a real site: the other runs get their turn meanwhile
+        return service(request)
+
+    service.do_sign_in = no  # type: ignore[attr-defined]
+    athena.browser.transport = httpx.MockTransport(slowly)
+    out = await asyncio.gather(*(ask(athena, "browser_login", run_ctx(None, f"run_00000000000{n}"), site="Hosting") for n in range(8)))
+    assert len(tried) == MAX_REFUSALS == athena.site_logins.get(row.id).refusals and sum("paused" in o.content for o in out) == 8 - MAX_REFUSALS
+
+
+async def test_naming_another_case_never_opens_its_products_login(athena: Athena, service: Service) -> None:  # noqa: F811
+    klasio, flywp = new_case(athena, "Klasio"), new_case(athena, "FlyWP")
+    add(athena, product_id=draft_product(athena, klasio))
+    calls = signing(service)
+    for ctx in (run_ctx(flywp), run_ctx(flywp, origin="proactive"), run_ctx(None, origin="proactive")):
+        out = await ask(athena, "browser_login", ctx, site="Hosting", case_id=klasio)
+        assert out.is_error and "no site login" in out.content
+    assert not calls
+    assert not (await ask(athena, "browser_login", run_ctx(klasio, origin="proactive"), site="Hosting")).is_error
+
+
+async def test_the_browser_service_keeps_a_signed_in_run_to_its_sites(athena: Athena, service: Service) -> None:  # noqa: F811
+    add(athena)
+    signing(service)
+    ctx = run_ctx()
+    await ask(athena, "browser_login", ctx, site="Hosting")
+    await ask(athena, "browser_navigate", ctx, url="https://app.example.com/go")
+    await ask(athena, "browser_navigate", run_ctx(None, "run_000000000009"), url="https://app.example.com/")
+    assert [b.get("only") for step, b in service.calls if step == "navigate"] == [["app.example.com"], None]
+
+
+async def test_a_test_says_which_other_sites_the_page_wanted(athena: Athena, service: Service) -> None:  # noqa: F811
+    row = add(athena)
+    service.do_sign_in = lambda b: service.say(url="https://app.example.com/", title="", snapshot="", blocked=[  # type: ignore[attr-defined]
+        {"target": "cdn.example.net:443", "reason": "not on the list"}])
+    ok, words = await athena.browser.try_login(row, by="cto")
+    assert ok and "cdn.example.net" in words and "trust them with the password" in words
+
+
 async def test_a_refused_place_for_the_password_is_in_the_audit_log(athena: Athena, service: Service) -> None:  # noqa: F811
     add(athena)
     service.fail["sign_in"] = (403, "the page is on evil.example.net, which isn't one of this login's allowed sites, so nothing was typed", "unsafe")
@@ -289,11 +336,11 @@ async def test_a_named_secret_is_filled_in_only_once_it_is_approved(athena: Athe
     with athena.db.session() as s:
         d = s.get(Draft, out.queued_draft)
     assert "the stored password of the site login “Hosting”" in d.body and "{{secret:Hosting.password}}" in json.dumps(d.action)
-    prepared = next(b for step, b in service.calls if step == "prepare")
+    prepared = next(b for step, b in service.calls if step == "prepare_secret")
     assert prepared["secret"] == {"kind": "password", "domains": ["app.example.com"]}
     free_of(d.body + json.dumps(d.action) + json.dumps(service.calls), PASSWORD)
     done = await approve(athena, d.id)
-    act = next(b for step, b in service.calls if step == "act")
+    act = next(b for step, b in service.calls if step == "act_secret")
     assert done.status == "sent" and act["text"] == PASSWORD and act["secret"] == prepared["secret"]
     free_of(json.dumps([a.detail for a in audits(athena)]), PASSWORD)
 
@@ -305,7 +352,22 @@ async def test_an_approved_run_never_types_a_persons_own_password(athena: Athena
     out = await ask(athena, "browser_type", ctx, ref="e3", text="{{secret:Hosting.password}}")
     with pytest.raises(DispatchError, match="no site login"):
         await approve(athena, out.queued_draft)
-    assert "act" not in service.names() and not service.waiting  # and the page isn't kept for nothing
+    assert "act_secret" not in service.names() and not service.waiting  # and the page isn't kept for nothing
+
+
+@pytest.mark.parametrize("step", ["prepare_secret", "act_secret"])
+async def test_an_older_browser_service_is_never_given_a_secret_to_type(athena: Athena, service: Service, step: str) -> None:  # noqa: F811
+    add(athena)
+    ctx = run_ctx(new_case(athena))
+    await ask(athena, "browser_navigate", ctx, url="https://app.example.com/login")
+    service.fail[step] = (404, "unknown step", "invalid")
+    out = await ask(athena, "browser_type", ctx, ref="e3", text="{{secret:Hosting.password}}")
+    if step == "prepare_secret":
+        assert out.is_error and "older than Athena" in out.content and not out.queued_draft
+    else:
+        with pytest.raises(DispatchError, match="older than Athena"):
+            await approve(athena, out.queued_draft)
+    assert not {"prepare", "act"} & set(service.names()) and not service.waiting
 
 
 # ----- the settings page and the API -------------------------------------------------------------------------------------------

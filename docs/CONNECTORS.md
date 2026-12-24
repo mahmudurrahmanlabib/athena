@@ -800,14 +800,19 @@ gets the password, the two-factor key or a code, neither in what it writes nor i
 | User name, Password | an account that can only read is best: once signed in, Athena can open any page it can |
 | Two-factor key | the setup key the site shows beside its QR code, or its `otpauth://` address. 6-digit codes that change every 30 seconds |
 | Who may use it | **All of Athena's work**; **One product**: only work on that product; **One person**: only that person, a team they share it with, and Admins, in their own chats. Athena never uses a person's login on her own |
-| Allowed sites | where the password may be typed. Empty: the sign-in page's own site. Add another when signing in goes through it (`login.example.com`), or when Athena should look at it afterwards |
+| Allowed sites | where the password may be typed, and the only sites the browser reaches once it is. Empty: the sign-in page's own site. Add another when signing in goes through it (`login.example.com`), or when Athena should look at it afterwards |
 
 If the browser has a list of allowed sites, the site has to be on that list too.
+
+**If a page looks incomplete after signing in,** it probably loads its styles or scripts from another site (a CDN), which is
+blocked from the moment the password is typed. **Test sign-in** names those sites. Add one only if you'd trust it with the
+password: a script from there could read it. A sign-in page with a check from another site, such as reCAPTCHA, may not work.
 
 **How she uses one.** Athena calls `browser_login` with the name. The browser service opens the sign-in page in an empty
 browser, types the user name, the password and the current code, and she reads the page that follows. It handles the usual forms:
 user name and password together or one after the other, then a code in one field or in six boxes. It can't solve a CAPTCHA,
-confirm a sign-in on a phone, or use a passkey. After that, and until the run ends, she can open only that login's allowed sites.
+confirm a sign-in on a phone, or use a passkey. After that, and until the run ends, the browser reaches only that login's allowed sites.
+In a chat or on a case about one product, a login for another product can't be used, even if she names a case of that product.
 
 **When a site refuses the login** three times in a row, Athena stops using it, so the site doesn't lock the account. Correct it
 and save, or test it: a sign-in that works starts it again.
@@ -815,7 +820,7 @@ and save, or test it: a sign-in that works starts it again.
 **A form `browser_login` doesn't know.** In a chat, Athena can fill it in step by step with `browser_type` and the text
 `{{secret:NAME.password}}`, `{{secret:NAME.code}}` or `{{secret:NAME.username}}`. You confirm each step on a card, which names
 the secret and never shows it. The same checks decide where it may be typed. Steps approved later as drafts don't add up to a
-sign-in, because each one's page closes after it.
+sign-in, because each one's page closes after it. In the card's picture, a code that was typed shows as dots.
 
 ## MCP servers
 
