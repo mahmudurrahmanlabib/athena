@@ -764,8 +764,11 @@ class Intake:
             # later check or poll keeps it; the bring-in's own passes settle the wait and the mark themselves.
             old_wait = isinstance(mark, dict) and mark_at is not None and not mark.get(WROTE_AFTER) and not p.get("bring_in") \
                 and case.waiting_since is not None and case.waiting_since <= mark_at
+            # Held for an owner the connection leaves out (below): the same wait from before, only cleared for now.
+            held_before = isinstance(mark, dict) and bool(mark.get(HELD)) and not mark.get(WROTE_AFTER) and not p.get("bring_in") \
+                and case.waiting_since is None
             if target == "awaiting_customer" and (waits is not None or untimed) and isinstance(mark, dict) \
-                    and (waits is None or mark_at is None or waits <= mark_at or old_wait):
+                    and (waits is None or mark_at is None or waits <= mark_at or old_wait or held_before):
                 # A ticket brought in (issue #180) that the helpdesk keeps as pending while the customer still waits
                 # from before: the customer spoke last, so the team owes the answer, as the bring-in decided. A wait
                 # that began after the bring-in is an ordinary one: pending means what it always does.
@@ -791,7 +794,8 @@ class Intake:
             # ticket is with someone the connection works again. That last one is read here, from any check or poll,
             # so a case the bring-in has nothing left to finish for (the ticket was closed in between, or the flag
             # is off) isn't stuck off the queue.
-            back = isinstance(mark, dict) and bool(mark.get(HELD)) and assignee_known and case.status != "closed" \
+            # A case resolved or closed here stays held: it comes back when the ticket opens again (active reopens it above).
+            back = isinstance(mark, dict) and bool(mark.get(HELD)) and assignee_known and case.status not in ("closed", "resolved") \
                 and self._works_owner(ev.source, p.get("assignee"))
             if back:
                 mark = {k: v for k, v in mark.items() if k != HELD}

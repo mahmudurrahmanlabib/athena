@@ -3586,7 +3586,8 @@ def test_a_quiet_brought_in_ticket_needs_no_ones_attention_in_any_list_count_or_
         me = web.get("/api/me/now").json()
         listed = {r["id"]: r for r in web.get("/api/cases").json()}
         queue = {r["id"]: r["why"] for r in remote_mcp.my_queue(athena, alex)["cases"]}
-        return {"mcp": queue.get(case.id), "briefing": case.id in reports.daily_briefing(athena), "stats": stats[case.id]["needs_attention"], "now": (me["now"]["attention"], [r["id"] for r in me["attention"]]),
+        return {"mcp": queue.get(case.id), "briefing": case.id in reports.daily_briefing(athena),
+                "page": "Athena is working this." in web.get("/inbox").text, "stats": stats[case.id]["needs_attention"], "now": (me["now"]["attention"], [r["id"] for r in me["attention"]]),
                 "inbox": [r["id"] for r in web.get("/api/inbox").json()["cases"]], "cases": listed[case.id]["needs_attention"],
                 "chat": case.id in said[-1], "terminal": terminal.Session(athena, out=io.StringIO()).greeting(),
                 "tui": ns.status.attention, "tool": (case.id in flagged, case.id in not_flagged, case.id in plain),
@@ -3596,7 +3597,7 @@ def test_a_quiet_brought_in_ticket_needs_no_ones_attention_in_any_list_count_or_
     assert case.id in [c.id for c in athena.attention_queue()[0]]  # the background loop still works it
     assert got["stats"] is False and got["now"] == (0, []) and got["inbox"] == [] and got["cases"] is False
     assert not got["chat"] and "0 need attention" in got["terminal"] and got["tui"] == 0
-    assert got["tool"] == (False, True, True) and not got["plain_flag"] and got["mcp"] is None and not got["briefing"]
+    assert got["tool"] == (False, True, True) and not got["plain_flag"] and got["mcp"] is None and not got["briefing"] and not got["page"]
 
     thread(fake, 11, "customer", minutes_ago=-1)  # the customer writes again
     fake.convs[11]["updatedAt"] = fake.stamp()
@@ -3605,7 +3606,7 @@ def test_a_quiet_brought_in_ticket_needs_no_ones_attention_in_any_list_count_or_
     got = readers()
     assert got["stats"] is True and got["now"] == (1, [case.id]) and got["inbox"] == [case.id] and got["cases"] is True
     assert got["chat"] and "1 need attention" in got["terminal"] and got["tui"] == 1
-    assert got["tool"] == (True, False, True) and got["plain_flag"] and got["mcp"] == "needs attention" and got["briefing"]
+    assert got["tool"] == (True, False, True) and got["plain_flag"] and got["mcp"] == "needs attention" and got["briefing"] and got["page"]
 
 
 def test_a_quiet_brought_in_ticket_is_no_late_engineering_update_on_a_persons_overview(tmp_path, monkeypatch, fake):
@@ -3691,6 +3692,15 @@ def test_a_queued_draft_held_for_a_quiet_brought_in_ticket_raises_no_late_queue_
     thread(fake, 11, "customer", minutes_ago=-1)  # the customer writes again
     fake.convs[11]["updatedAt"] = fake.stamp()
     poll(athena)
+    athena.offhours.settle()  # the customer's new word set the first draft aside
+    assert observability._queue_alerts(athena, later) == []
+    with athena.db.session() as s:  # a draft held the same way, now that the ticket woke: an ordinary late one
+        draft = Draft(case_id=case_id, thread_key="reply:11b", kind="reply", body="Thanks for writing.", content_hash="r11b",
+                      required_level=3, meta={NOTICE_HELD: "brought_in"})
+        s.add(draft)
+        s.flush()
+        draft_id = draft.id
+    queue.add(athena, case_id=case_id, kind="reply", level=3, draft_id=draft_id)
     assert [a.text for a in observability._queue_alerts(athena, later)] != []
 
 
@@ -3766,3 +3776,190 @@ def test_home_counts_no_brought_in_ticket_among_the_cases_taken_in_while_you_wer
     assert stats["cases_in"] == 1 and stats["sla"]["due"] == 0
     klasio = next(p for p in athena.products.all() if p.id == product)
     assert product_health(athena, klasio)["first_response_sla"]["due"] == 0
+
+
+# ----- round twelve -----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("first", ["straight to Lee", "pending with Sam first"])
+@pytest.mark.parametrize("flag", [True, False])
+def test_a_held_case_whose_ticket_is_pending_comes_back_on_the_queue_when_freescouts_clock_runs_ahead(
+        tmp_path, monkeypatch, fake, first, flag):
+    """Must-fix 1: the ticket of a held case is pending in FreeScout though its customer spoke last, and FreeScout's
+    clock runs ahead of Athena's. Pending doesn't send the case to awaiting the customer while it is held, and once
+    the ticket is with someone on the list the case is back on the queue with the wait from before the bring-in."""
+    athena = _held_for_an_owner_left_out(tmp_path, monkeypatch, fake)
+    athena.config.features["helpdesk_open_tickets"] = flag
+    mark_at = parse_time(cases_by_ref(athena)["11"].meta[BROUGHT_IN]["at"])
+    if first == "pending with Sam first":
+        set_status(fake, 11, "pending", assignee=SAM)
+        asyncio.run(sync(athena, pace=0))
+        fake.convs[11]["updatedAt"] = fake.stamp()
+        poll(athena)
+        case = cases_by_ref(athena)["11"]
+        assert case.status != "awaiting_customer" and case.meta[BROUGHT_IN].get("held_for_owner") and case.waiting_since is None
+    set_status(fake, 11, "pending", assignee=LEE)
+    asyncio.run(sync(athena, pace=0))
+    fake.convs[11]["updatedAt"] = fake.stamp()
+    poll(athena)
+    case = cases_by_ref(athena)["11"]
+    assert not case.meta[BROUGHT_IN].get("held_for_owner")
+    assert case.status != "awaiting_customer" and case.needs_attention and case.waiting_since == mark_at
+    assert case.id in [c.id for c in athena.attention_queue()[0]]
+    assert brought_in_quiet(case) and brought_in_wait(case)
+
+
+def test_a_held_case_resolved_in_athena_stays_held_when_its_ticket_goes_to_someone_on_the_list_still_pending(
+        tmp_path, monkeypatch, fake):
+    """Should-fix 3: a held case a person resolved in Athena. Its ticket goes to Lee, still pending with the customer
+    speaking last: the case stays resolved and held, with no wait written on it. When the ticket opens again, the case
+    reopens and is back on the queue."""
+    athena = _held_for_an_owner_left_out(tmp_path, monkeypatch, fake)
+    poll(athena)  # the poll has its place: later ones read pending tickets too
+    case_id = cases_by_ref(athena)["11"].id
+    with athena.db.session() as s:
+        c = s.get(Case, case_id)
+        c.status, c.resolved_at = "resolved", now()
+    set_status(fake, 11, "pending", assignee=LEE)
+    fake.convs[11]["updatedAt"] = fake.stamp()
+    poll(athena)
+    case = cases_by_ref(athena)["11"]
+    assert case.status == "resolved" and case.meta[BROUGHT_IN].get("held_for_owner") and case.waiting_since is None
+    assert not case.needs_attention
+    set_status(fake, 11, "active", assignee=LEE)
+    fake.convs[11]["updatedAt"] = fake.stamp()
+    poll(athena)
+    case = cases_by_ref(athena)["11"]
+    assert case.status == "investigating" and not case.meta[BROUGHT_IN].get("held_for_owner")
+    assert case.waiting_since is not None and case.needs_attention
+
+
+def _quiet_case(athena, n: int, *, at_: Any, attention: bool = True) -> Case:
+    """A case like one brought in already waiting, made in the database directly (the bulk tests below)."""
+    return Case(org_id=athena.config.organization_id, kind="customer", title=f"Old {n}", status="new", source="freescout",
+                connector="freescout", thread_ref=f"q{n}", needs_attention=attention, waiting_since=at_ - timedelta(hours=10),
+                last_activity_at=at_, meta={BROUGHT_IN: {"at": at_.isoformat()}})
+
+
+def test_list_cases_finds_a_case_that_needs_attention_behind_hundreds_of_quiet_brought_in_tickets(tmp_path, monkeypatch, fake):
+    """Should-fix 2A: 550 quiet brought-in tickets, more recently active than an ordinary case that needs attention.
+    `list_cases(needs_attention=true)` still finds the ordinary one."""
+    athena = build(tmp_path, monkeypatch, ack=False)
+    t = now()
+    with athena.db.session() as s:
+        real = Case(org_id=athena.config.organization_id, kind="customer", title="Real", status="new", source="freescout",
+                    connector="freescout", thread_ref="real", needs_attention=True, last_activity_at=t - timedelta(days=1))
+        s.add(real)
+        s.add_all([_quiet_case(athena, n, at_=t) for n in range(550)])
+        s.flush()
+        real_id = real.id
+    ctx = ToolContext(origin="web", operator="alex", actor="alex")
+    got = asyncio.run(athena.toolbox.call("list_cases", {"needs_attention": True}, ctx)).content
+    assert real_id in got
+
+
+def test_with_the_flag_off_list_cases_without_attention_reads_as_on_main(tmp_path, monkeypatch, fake):
+    """Should-fix 2B: with `helpdesk_open_tickets` off and nothing brought in, `list_cases(needs_attention=false)` finds
+    the cases whose flag is down, however many flagged ones sort before them, and the database leaves the flagged ones
+    out, as before issue #180."""
+    athena = build(tmp_path, monkeypatch, ack=False)
+    athena.config.features["helpdesk_open_tickets"] = False
+    t = now()
+    with athena.db.session() as s:
+        calm = Case(org_id=athena.config.organization_id, kind="customer", title="Calm", status="new", source="freescout",
+                    connector="freescout", thread_ref="calm", severity="sev3", needs_attention=False, last_activity_at=t - timedelta(days=1))
+        s.add(calm)
+        s.add_all([Case(org_id=athena.config.organization_id, kind="customer", title=f"Busy {n}", status="new", source="freescout",
+                        connector="freescout", thread_ref=f"b{n}", severity="sev1", needs_attention=True, last_activity_at=t)
+                   for n in range(510)])
+        s.flush()
+        calm_id = calm.id
+    from athena import tools
+
+    read: list[str] = []
+    real = tools.wants_attention
+    monkeypatch.setattr(tools, "wants_attention", lambda c: read.append(c.id) or real(c))
+    ctx = ToolContext(origin="web", operator="alex", actor="alex")
+    got = asyncio.run(athena.toolbox.call("list_cases", {"needs_attention": False}, ctx)).content
+    assert calm_id in got and "Busy" not in got
+    assert set(read) == {calm_id}  # the database leaves out the flagged ones, as before: none is read to be dropped
+
+
+def test_a_flag_on_a_case_gone_between_reads_says_unknown_case(tmp_path, monkeypatch, fake):
+    """Nit 1: a case deleted while a flag is being raised is an unknown case, not a crash."""
+    from athena import riskflags
+
+    athena = build(tmp_path, monkeypatch, ack=False)
+    with athena.db.session() as s:
+        case = Case(org_id=athena.config.organization_id, kind="customer", title="Gone", status="new", source="manual")
+        s.add(case)
+        s.flush()
+        case_id = case.id
+
+    def gone(c: Any) -> bool:
+        with athena.db.session() as s2:
+            s2.delete(s2.get(Case, case_id))
+        return False
+
+    monkeypatch.setattr(riskflags, "brought_in_quiet", gone)
+    with pytest.raises(ValueError, match="unknown case"):
+        asyncio.run(athena.riskflags.raise_flag(case_id, "at_risk", reason="r", evidence=["e"], source="rule", actor="athena"))
+
+
+def test_held_queued_drafts_dont_hide_a_late_ordinary_one_from_the_queue_alert(tmp_path, monkeypatch, fake):
+    """Nit 2: the queue alert reads a bounded number of rows; held drafts of quiet brought-in tickets, however many and
+    however old, don't use that up before an ordinary late action is reached."""
+    from athena import observability, queue
+
+    monkeypatch.setattr(observability, "MAX_ROWS", 3)
+    for cid in (11, 12, 13, 14):
+        conversation(fake, cid, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    bring(athena)
+    got = cases_by_ref(athena)
+    assert all(brought_in_quiet(got[str(cid)]) for cid in (11, 12, 13, 14))
+    with athena.db.session() as s:
+        case = Case(org_id=athena.config.organization_id, kind="customer", title="Plain", status="new", source="manual")
+        s.add(case)
+        s.flush()
+        plain = case.id
+    for i, cid in enumerate((11, 12, 13, 14)):  # the oldest rows: a held reply on each quiet ticket
+        quiet = got[str(cid)].id
+        with athena.db.session() as s:
+            draft = Draft(case_id=quiet, thread_key=f"held:{i}", kind="reply", body="Thanks for waiting.", content_hash=f"h{i}",
+                          required_level=3, meta={NOTICE_HELD: "brought_in"})
+            s.add(draft)
+            s.flush()
+            draft_id = draft.id
+        queue.add(athena, case_id=quiet, kind="reply", level=3, draft_id=draft_id)
+    queue.add(athena, case_id=plain, kind="reply", level=3)
+    assert [a.text for a in observability._queue_alerts(athena, now() + timedelta(hours=5))] != []
+
+
+def test_brought_in_tickets_are_no_new_tickets_and_no_resolution_time_in_the_inbox_figures_and_todays_tiles(
+        tmp_path, monkeypatch, fake):
+    """Nit 4 (DECIDED): the inbox's "New tickets" and median time to resolution, and the chat app's "New today" tiles,
+    leave out a ticket brought in, as the overview and "cases taken in" do: it didn't come in today, and its wait began
+    before Athena saw it. A ticket that came in the ordinary way counts."""
+    from athena import morning
+    from athena.inbox_stats import inbox_stats
+
+    conversation(fake, 11, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    bring(athena)
+    conversation(fake, 12, minutes_ago=0)
+    poll(athena)
+    got = cases_by_ref(athena)
+    with athena.db.session() as s:
+        for ref, hours in (("11", 1), ("12", 2)):
+            c = s.get(Case, got[ref].id)
+            c.status, c.resolved_at = "resolved", c.created_at + timedelta(hours=hours)
+    alex = athena.identity.get("alex")
+    at_ = now() + timedelta(hours=3)
+    st = inbox_stats(athena, alex, at=at_)
+    tickets = next(k for k in st["kinds"] if k["key"] == "ticket")
+    assert tickets["count"] == 1
+    assert st["resolution"]["count"] == 1 and st["resolution"]["median"] == 120
+    assert st["resolved"]["count"] == 2
+    tiles = morning.glance(athena, alex, [], morning.profile_of(athena, alex)[1], now())
+    assert {t["kind"]: t["count"] for t in tiles["new_today"]}["ticket"] == 1

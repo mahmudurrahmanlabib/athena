@@ -89,6 +89,8 @@ class RiskFlags:
             return None, False
         with self.db.session() as s:
             case = s.get(Case, case_id)
+            if case is None:  # deleted since the read above
+                raise ValueError(f"unknown case {case_id}")
             flag = s.scalars(select(CaseFlag).where(CaseFlag.case_id == case_id, CaseFlag.type == type)).first()
             created = flag is None or flag.cleared_at is not None
             if flag is None:

@@ -270,9 +270,11 @@ def inbox_stats(athena: Athena, principal: Principal, *, product_id: str | None 
     with athena.db.session() as s:
         # Counts are grouped in SQL; only the times the medians need are read row by row, and all of them.
         day = day_of(Case.created_at).label("day")
+        # A ticket brought in (#180) is no new ticket: it was open before Athena saw it, as on the overview
         for i, kind, source, connector, many in s.execute(scoped(
                 select(day, Case.kind, Case.source, Case.connector, func.count()))
-                .where(Case.created_at >= since, Case.created_at <= at).group_by(day, Case.kind, Case.source, Case.connector)):
+                .where(Case.created_at >= since, Case.created_at <= at, Case.meta[(BROUGHT_IN, "at")].as_string().is_(None))
+                .group_by(day, Case.kind, Case.source, Case.connector)):
             counts[classify(kind, source, connector, types)][i] += many
         for created, responded in s.execute(scoped(select(Case.created_at, Case.first_response_at)).where(
                 Case.created_at >= since, Case.kind == "customer", Case.first_response_at.is_not(None),
@@ -280,13 +282,13 @@ def inbox_stats(athena: Athena, principal: Principal, *, product_id: str | None 
             i = slot(created)
             if i is not None and responded >= created:
                 first[i].append((responded - created).total_seconds() / 60)
-        for created, done in s.execute(scoped(select(Case.created_at, Case.resolved_at))
-                                       .where(Case.resolved_at.is_not(None), Case.resolved_at >= since)):
+        for created, done, brought in s.execute(scoped(select(Case.created_at, Case.resolved_at, Case.meta[(BROUGHT_IN, "at")].as_string()))
+                                                .where(Case.resolved_at.is_not(None), Case.resolved_at >= since)):
             i = slot(done)
             if i is None:
                 continue
             resolved[i] += 1
-            if created is not None and done >= created:
+            if created is not None and done >= created and brought is None:  # a ticket brought in (#180) waited before it came
                 resolution[i].append((done - created).total_seconds() / 60)
         jobs = list(s.scalars(select(ScheduledJob.due_at).where(
             ScheduledJob.status == "pending", ScheduledJob.kind.in_(("followup_1", "followup_2")),

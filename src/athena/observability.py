@@ -561,12 +561,18 @@ def _queue_alerts(athena: Athena, at: datetime) -> list[Alert]:
     if limit is not None:
         stmt = stmt.where(QueuedAction.created_at < at - timedelta(minutes=limit))
     late: dict[str | None, list[tuple[float, float]]] = defaultdict(list)
-    with athena.db.session() as s:
-        rows = list(s.execute(stmt.order_by(QueuedAction.created_at).limit(MAX_ROWS)))
+    # Issue #180: a draft whose card is held for a brought-in ticket waits for its customer to write again, on purpose.
+    # Those don't count in the rows read, so a big bring-in's held drafts can't hide an ordinary late action.
+    rows: list[Any] = []
+    offset = 0
+    while len(rows) < MAX_ROWS:
+        with athena.db.session() as s:
+            page = list(s.execute(stmt.order_by(QueuedAction.created_at, QueuedAction.id).offset(offset).limit(MAX_ROWS)))
+        offset += len(page)
+        rows += [(row, case) for row, case in page if not athena.offhours._held(row)][:MAX_ROWS - len(rows)]
+        if len(page) < MAX_ROWS:
+            break
     for row, case in rows:
-        # Issue #180: a draft whose card is held for a brought-in ticket waits for its customer to write again, on purpose
-        if athena.offhours._held(row):
-            continue
         target = limit if limit is not None else (target_minutes(athena, case, products.get(case.product_id)) if case is not None
                                                   else float(athena.config.policy.first_response_minutes))
         age = (at - row.created_at).total_seconds() / 60

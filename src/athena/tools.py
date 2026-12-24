@@ -19,7 +19,7 @@ from sqlalchemy import or_, select
 
 from . import investigations, no_reply, permissions, product_voice, technical_level
 from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, now
-from .helpdesk import brought_in_quiet, is_team_reply, wants_attention
+from .helpdesk import BROUGHT_IN, brought_in_quiet, is_team_reply, wants_attention
 from .identity import Principal, read_only, read_only_words
 from .policy import NOT_REVIEWERS, Level
 from .redact import redact
@@ -590,14 +590,24 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
             if i.get("kind"):
                 stmt = stmt.where(Case.kind == i["kind"])
             wanted, limit = i.get("needs_attention"), min(int(i.get("limit") or 25), 100)
+            # A ticket brought in already waiting (issue #180) needs no one's attention while its customer hasn't
+            # written since, whatever its flag says: the flag only keeps it on the background loop's queue. So "no" also
+            # reads flagged cases brought in, and both are read on until enough are found; with nothing brought in, the
+            # database answers it as before.
             if wanted:
                 stmt = stmt.where(Case.needs_attention.is_(True))
+            elif wanted is not None:
+                stmt = stmt.where(or_(Case.needs_attention.is_(False), Case.meta[(BROUGHT_IN, "at")].as_string().is_not(None)))
             stmt = tool_scope(athena, ctx).filter_cases(stmt).order_by(Case.severity, Case.last_activity_at.desc())
-            # A ticket brought in already waiting (issue #180) needs no one's attention while its customer hasn't
-            # written since, whatever its flag says: the flag only keeps it on the background loop's queue.
-            rows = s.scalars(stmt.limit(limit) if wanted is None else stmt.limit(500)).all()
-            if wanted is not None:
-                rows = [c for c in rows if wants_attention(c) == bool(wanted)][:limit]
+            if wanted is None:
+                rows = list(s.scalars(stmt.limit(limit)))
+            else:
+                rows = []
+                for c in s.scalars(stmt.execution_options(yield_per=100)):
+                    if wants_attention(c) == bool(wanted):
+                        rows.append(c)
+                        if len(rows) >= limit:
+                            break
             return [{"id": c.id, "kind": c.kind, "title": c.title, "status": c.status, "severity": c.severity,
                      "assignee": c.assignee, "product": c.product, "last_activity_at": _iso(c.last_activity_at),
                      "needs_attention": wants_attention(c)} for c in rows]

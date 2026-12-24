@@ -43,7 +43,7 @@ from sqlalchemy import func, or_, select
 from .db import Case, Customer, Draft, Incident, Knowledge, Product, QuestLog, ScheduledJob, now
 from .events import OPEN_STATUSES
 from .evidence import as_list
-from .helpdesk import brought_in_at, brought_in_quiet
+from .helpdesk import BROUGHT_IN, brought_in_at, brought_in_quiet
 from .permissions import triages_unassigned
 from .policy import Policy
 from .products import auto_send_mode
@@ -559,8 +559,10 @@ def glance(athena: Athena, principal: Principal, items: list[Item], profile: Pro
     if scope.cases:
         types = connector_types(athena)
         with athena.db.session() as s:
+            # A ticket brought in (issue #180) is no new ticket today, as "cases taken in" and the overview count it
             for kind, source, connector in s.execute(scoped(select(Case.kind, Case.source, Case.connector))
-                                                     .where(Case.created_at >= midnight, Case.created_at <= at).limit(50_000)):
+                                                     .where(Case.created_at >= midnight, Case.created_at <= at,
+                                                            Case.meta[(BROUGHT_IN, "at")].as_string().is_(None)).limit(50_000)):
                 new[classify(kind, source, connector, types)] += 1
             due = list(s.scalars(select(ScheduledJob.due_at).where(
                 ScheduledJob.status == "pending", ScheduledJob.kind.in_(FOLLOWUP_KINDS),
