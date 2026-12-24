@@ -536,6 +536,7 @@ async def test_a_repository_no_product_uses_waits_however_it_is_added(athena, cl
     assert product_for_repo(athena.db, "acme/one") is None and _product_repos(athena, klasio) == set()
     one = next(s for s in _sources(athena) if s.url.endswith("/one"))
     assert _post(sam, f"/knowledge/sources/{one.id}/approve").status_code == 403
+    sam.get("/project", params={"to": klasio})  # Sam works two products now, so the page wants one picked
     page = sam.get("/knowledge?tab=sources").text
     assert "acme/one" in page and "Approve and sync" not in page and "Sync now" not in page
     assert _post(kim, f"/knowledge/sources/{one.id}/approve").status_code == 303

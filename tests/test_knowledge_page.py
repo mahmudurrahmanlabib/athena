@@ -269,7 +269,7 @@ def test_sources_with_trust_labels_proposed_then_approved(sam, lead, athena, kla
         gh = s.scalars(select(ProductSource).where(ProductSource.kind == "internal_kb")).one()
     assert gh.trust == "internal" and gh.schedule == "manual" and gh.settings["pending_approval"] and len(syncs) == 1
     html = lead.get("/knowledge?tab=sources").text
-    assert "waiting for a lead" in html and "Approve and sync" in html and "Official" in html and "Internal" in html
+    assert "waiting for approval" in html and "Approve and sync" in html and "Official" in html and "Internal" in html
     assert sam.post(f"/knowledge/sources/{gh.id}/approve", data={"token": token(sam)}).status_code == 403
     assert lead.post(f"/knowledge/sources/{gh.id}/sync", data={"token": token(lead)}).status_code == 409, "approve before syncing"
     lead.post(f"/knowledge/sources/{gh.id}/approve", data={"token": token(lead)})

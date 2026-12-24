@@ -225,8 +225,10 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
         return is_admin(r) and may_lower(actor_role(athena.identity, r.id))
 
     def may_verify(r: Reviewer) -> bool:
-        """Who verifies or rejects what Athena learned: the Knowledge page's rule ("Adds and verifies knowledge")."""
-        return verifies_knowledge(principal(r))
+        """Who verifies or rejects what Athena learned: the Knowledge page's rule ("Adds and verifies knowledge").
+        Without accounts there is no such permission to give, so any reviewer may, as before."""
+        pr = principal(r)
+        return verifies_knowledge(pr) if athena.accounts is not None else athena.policy.is_reviewer(pr)
 
     def may_revise(r: Reviewer) -> bool:
         """Who edits a proposal or sends it back (onboarding.revise checks the same)."""

@@ -338,7 +338,7 @@ def test_only_a_lead_verifies_and_a_support_engineer_proposes(world):
     assert listing["can_verify"] is False and listing["adds_as"] == "proposed" and listing["can_add"] is True
     refused = sam.post("/api/knowledge", json={"title": "Export to CSV", "body": "Use Reports → Export.", "kind": "faq"})
     assert refused.status_code == 422 and "belongs to a product" in refused.json()["detail"]
-    assert sam.post("/api/knowledge", json={"title": "x", "body": "y", "product": "Dokan"}).status_code == 403  # not his product
+    assert sam.post("/api/knowledge", json={"title": "x", "body": "y", "product": "Dokan"}).status_code == 422  # reads as no such product
     added = sam.post("/api/knowledge", json={"title": "Export to CSV", "body": "Use Reports → Export.", "kind": "faq",
                                              "product_id": pid(athena, "Klasio")})
     assert added.json()["status"] == "proposed" and added.json()["product"] == "Klasio"

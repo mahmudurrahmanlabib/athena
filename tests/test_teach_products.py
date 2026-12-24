@@ -234,7 +234,7 @@ def test_the_teach_page_renders_for_any_number_of_products(tmp_path, monkeypatch
 
 
 def test_leads_find_the_teach_page_from_products(tmp_path, monkeypatch):
-    athena = build(tmp_path, monkeypatch)
+    athena = build(tmp_path, monkeypatch, team_scope=True)
     with TestClient(create_app(athena, run_loop=False)) as c:
         login(c, "nadia")
         assert 'href="/products/teach"' in c.get("/products").text
