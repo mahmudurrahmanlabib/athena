@@ -749,6 +749,20 @@ def list_check_reads(text: str, grams: set[str] | None = None) -> tuple[str, int
     return _list_runs(draft, entry, set(draft.at) if grams is None else grams)[0], Counted.reads
 
 
+def scan_seconds(labels: Any, same: Any, run: set[str], n: int) -> float:
+    """The least CPU time the list check takes, over five runs, for n different labels and for one item n times."""
+    from athena.knowledge import _list_runs, _Words
+
+    cases = [(w, set(w.at)) for w in [_Words(labels(n))]] + [(_Words(same(n)), run)]
+    best = float("inf")
+    for _ in range(5):
+        started = time.process_time()
+        for words, grams in cases:
+            _list_runs(words, words, grams)
+        best = min(best, time.process_time() - started)
+    return best
+
+
 def test_a_long_list_is_checked_in_one_pass(monkeypatch):
     from athena import knowledge
     from athena.knowledge import INTERNAL_QUOTE_WORDS
@@ -767,9 +781,12 @@ def test_a_long_list_is_checked_in_one_pass(monkeypatch):
     for text, grams, verdict in ((labels, None, ""), (same, run, "prose")):
         one, two = list_check_reads(text(1500), grams), list_check_reads(text(3000), grams)
         assert one[0] == two[0] == verdict and two[1] <= 2.1 * one[1], (one, two)
-    started = time.perf_counter()  # and a generous wall-clock limit, for a step the count can't see
-    assert list_check_reads(labels(3000))[0] == "" and list_check_reads(same(3000), run)[0] == "prose"
-    assert time.perf_counter() - started < 2
+    # A step the count can't see (a set lookup turned into a list scan) shows in how the time grows: four times the text
+    # takes about 4.7 times the CPU time when the scan is linear and over 10 times when it is quadratic. Each is the
+    # best of a few runs in this process's own CPU time, so a busy or slow machine scales both alike; the absolute
+    # limit only stops a hang.
+    small, large = scan_seconds(labels, same, run, 1500), scan_seconds(labels, same, run, 6000)
+    assert large < 7 * small and large < 30, (small, large)
     # The count does catch a quadratic step: without the work budget the repeated item reads every pair.
     monkeypatch.setattr(knowledge, "LIST_WORK", 10**9)
     one, two = list_check_reads(same(150), run), list_check_reads(same(300), run)
@@ -1982,7 +1999,8 @@ def test_a_tag_name_inside_a_rule_still_approves_wording(line):
 
 # Link reference definitions whose titles span lines (CommonMark 4.7) around fence lines: a fence interrupts the first
 # definition, so Markdown pairs the fences exactly as Athena does. Whatever Athena approves is what Markdown shows as code.
-# Each case gives what Athena approves: what Markdown shows as code, or nothing when a block is empty (pre-PR review, 4).
+# Each case gives what Athena approves: what Markdown shows as code, or nothing when a fence is left open, so the blocks
+# can't be read (code_block_problem) (pre-PR review, 4).
 LINK_DEFINITIONS = {
     "titles holding the fences": (f'[a]: /x "\n```\n"\n{SECRET}.\n[b]: /y "\n```\n"\n```\n{TEMPLATE}\n```',
                                   [f'"\n{SECRET}.\n[b]: /y "', TEMPLATE]),

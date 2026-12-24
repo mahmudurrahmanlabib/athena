@@ -87,10 +87,13 @@ Internal entries (`visibility: internal`) help the team and Athena understand a 
     before the first item or after the last, but the label words next to the list must be three at most: a longer
     clause there is prose, never cut down to a label), with no article, pronoun, auxiliary or
     negation ("the worker", "we restarted", "do not"), no digit, and none of password, passwd, pass, passphrase,
-    passcode, pwd, pin, token, secret, key, login, credential, auth, bearer or otp (or their plurals), alone or inside an
-    underscored or camelCase name (`db_password`, `dbPassword`, `db_PasswordHash`), nor a name run together that ends in
-    password, secret, token or credential (`PGPASSWORD`, `apiKey`, `pgpassword_host`); `upload_max_filesize`,
-    `maxUploadSize`, `PassThrough` and `HotKeys` are fine, and so, as a known gap, are `privateKey`, `sshKey` and `basicAuth`. A run that reaches one word past the list
+    passcode, pwd, pin, token, secret, key, login, credential, auth, bearer or otp (or their plurals), alone or as part
+    of an underscored name (`db_password`, `db_PasswordHash`); no camelCase part password, passwd, passphrase, passcode,
+    pwd, token, secret, credential, bearer or otp (`dbPassword`); and no name run together that ends in password, passwd,
+    passphrase, passcode, secret, token, apikey or credential (`PGPASSWORD`, `apiKey`, `pgpassword_host`).
+    `upload_max_filesize`, `maxUploadSize`, `PassThrough` and `HotKeys` are fine, and so, as a known gap, are
+    `privateKey`, `sshKey`, `userPin` and `basicAuth`: key, pass, pin, login and auth don't count as a camelCase part.
+    A run that reaches one word past the list
     into the entry's prose is refused. Such a reply **always waits for a person**, whatever the policy (audited as
     `draft.needs_person`, reason `internal_list`), auto-send never sends it, and every approval card shows "Repeats a
     list from an internal note: <entry title> (<every label>)" (the title on one line, at most 80 characters). The
