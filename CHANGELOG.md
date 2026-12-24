@@ -8,6 +8,7 @@
 - **Alerts on new messages** (`proactive: {new_message_alerts: true}`, off by default): notice kind `new_message` when a customer writes, comes back or replies again. `threads: false` on a chat connector posts each notice as its own message.
 - **Crisp** shows the approver's operator name and photo, records replies teammates send in Crisp, and notices chats they resolve there.
 - **Fixed:** the risk flags step no longer fails when the history mentions a case that was deleted.
+- **Fixed:** a draft that waits for approval is no longer written again every day by the stall check. The team gets one "A draft is waiting" notice a day instead.
 
 ### Athena can look at web pages (#49, phase 1)
 

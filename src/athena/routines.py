@@ -105,7 +105,7 @@ ROUTINES: tuple[Routine, ...] = (
             lambda c: f"Tells the team when a new case has no first response after {c.policy.first_response_minutes:g} minutes.",
             2, lambda c: f"Every {c.proactive.interval_seconds:g} s", notice="sla_risk"),
     Routine("stalled", "follow", "Stalled cases",
-            lambda c: f"One alert a day for any open case with no activity for {c.policy.stall_hours:g} h.",
+            lambda c: f"One alert a day for any open case with no activity for {c.policy.stall_hours:g} h, or whose draft has waited that long.",
             2, lambda c: f"Every {c.proactive.interval_seconds:g} s", notice="stalled"),
     Routine("dev_overdue", "follow", "Overdue engineering updates",
             "Nudges the team when a linked engineering issue misses its next update, then checks again a day later.",
