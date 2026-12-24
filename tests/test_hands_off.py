@@ -1,5 +1,6 @@
 """One gate for "Athena leaves this ticket alone" (hands_off.py, features.card_actions): what a hold is, each way one
-ends, and the places that ask before they act: the loop, the automatic first reply, and two notices that would nag."""
+ends, who lifts one, and the places that ask before they act: the loop, the automatic first reply, auto-send, the
+scheduled follow-ups, and two notices that would nag."""
 
 from __future__ import annotations
 
@@ -10,15 +11,17 @@ from typing import Any
 import pytest
 from sqlalchemy import select
 
-from athena import closing, hands_off
+from athena import autosend, closing, hands_off, rework
 from athena.db import AuditEvent, Case, Draft, now
+from athena.db_autosend import AutoSend
 from athena.events import InboundEvent
 from athena.first_reply import tick as first_reply_tick
 from athena.runtime import Athena
+from test_cards import CHECKED, lets_athena_send, reply
 from test_first_reply import LATER, ME, sent, write
 from test_first_reply import desk as first_reply_desk
 
-from conftest import FakeClient, make_config, message_event, response, text_block
+from conftest import FakeClient, make_config, message_event, response, team_replied, text_block
 
 FLAG = "card_actions"
 
@@ -106,6 +109,24 @@ async def test_with_the_flag_off_no_hold_counts_and_none_is_touched(tmp_path):
     assert athena.db.kv_get(hands_off.NS, c.id) == entry
     assert [x.id for x in athena._worth_working(flag(athena, c.id))] == [c.id] and flagged(athena, c.id)
     assert audits(athena, "case.left_alone") == []
+    assert hands_off.lift(athena, c.id, "agent") is False and hands_off.held(athena, case(athena, c.id)) is None
+    assert athena.db.kv_get(hands_off.NS, c.id) == entry and audits(athena, "case.hold_lifted") == []
+
+
+async def test_a_person_lifts_a_hold_and_the_audit_log_says_who_ended_whose(tmp_path):
+    athena = build(tmp_path)
+    c = await ticket(athena)
+    entry = hands_off.hold(athena, c, why="skip", by="lead")
+    assert hands_off.held(athena, case(athena, c.id)) == entry  # the hold that stands, as it is kept
+    assert hands_off.lift(athena, c.id, "agent", via="slack") is True
+    assert held(athena, c.id) is None and athena.db.kv_items(hands_off.NS) == {}
+    assert hands_off.lift(athena, c.id, "agent", via="slack") is False  # a second time: none is left, and nothing is written
+    (row,) = audits(athena, "case.hold_lifted")
+    assert (row.actor, row.case_id, row.detail) == ("agent", c.id, {"why": "skip", "held_by": "lead", "via": "slack"})
+    # A hold that had ended by itself is let go of, and nobody lifted it.
+    hands_off.hold(athena, case(athena, c.id), why="snooze", by="lead", until=now() - timedelta(minutes=1))
+    assert hands_off.lift(athena, c.id, "agent") is False and athena.db.kv_items(hands_off.NS) == {}
+    assert len(audits(athena, "case.hold_lifted")) == 1
 
 
 # ----- each way a skip ends ------------------------------------------------------------------------------------------------
@@ -282,6 +303,44 @@ async def test_a_person_who_asks_for_a_draft_themselves_is_not_stopped_by_a_hold
     await asyncio.gather(*list(athena._tasks.values()))
     assert len(athena.brain.provider.client.requests) == 1
     assert held(athena, c.id) is not None  # and the hold stands: the loop still leaves the ticket alone
+    assert audits(athena, "case.hold_lifted") == []
+
+
+@pytest.mark.parametrize("why_not", ["the case has had its runs for this hour", "the team's AI is down"])
+async def test_a_draft_a_person_asked_for_that_cannot_start_at_once_is_written_by_the_loop_later(tmp_path, why_not):
+    athena = Athena(make_config(tmp_path, features={FLAG: True}), client=FakeClient([response(text_block("I wrote nothing."))]))
+    c = await ticket(athena)
+    hands_off.hold(athena, c, why="skip", by="lead")
+    assert (await athena.tick(wait=True))["started"] == 0 and not flagged(athena, c.id)
+    if why_not == "the team's AI is down":
+        athena.brain.provider.mark_unavailable("no credentials")
+    else:
+        athena.db.kv_set("run_budget", f"case:{c.id}", [now().isoformat()] * 6)
+    answer = athena.queue_case(c.id, "agent")  # "Draft a reply" in the console
+    assert answer["queued"] is False
+    assert ("no model access" if why_not == "the team's AI is down" else "used its hourly run budget") in answer["reason"]
+    assert flagged(athena, c.id) and held(athena, c.id) is None  # they asked for it: no hold takes it off the queue again
+    (row,) = audits(athena, "case.hold_lifted")
+    assert (row.actor, row.case_id, row.detail) == ("agent", c.id, {"why": "skip", "held_by": "lead"})
+    assert (await athena.tick(wait=True))["started"] == 0 and flagged(athena, c.id)  # it still can't start: it stays flagged
+    athena.brain.provider._unavailable = None  # the model is back
+    athena.db.kv_set("run_budget", f"case:{c.id}", [])  # and the hour is over
+    assert (await athena.tick(wait=True))["started"] == 1 and len(athena.brain.provider.client.requests) == 1
+    assert len(audits(athena, "case.hold_lifted")) == 1
+
+
+async def test_a_rework_a_reviewer_asked_for_is_not_held_back_and_gets_one_try(tmp_path):
+    athena = build(tmp_path)
+    c = await ticket(athena)
+    d = athena.dispatcher.create_draft(kind="reply", body="Hi Priya, the backup ran.", case_id=c.id)
+    hands_off.hold(athena, c, why="snooze", by="lead", until=now() + timedelta(hours=3))
+    assert athena._worth_working(athena.attention_queue()[0]) == [] and not flagged(athena, c.id)
+    await athena.dispatcher.reject(d.id, "lead", note="Shorter, please")  # rejected with a note: Athena is to rework it
+    assert rework.untried(athena, c.id)
+    assert [x.id for x in athena._worth_working(athena.attention_queue()[0])] == [c.id] and flagged(athena, c.id)
+    assert held(athena, c.id) is not None  # the hold stands for everything else that asks
+    athena.db.kv_set(rework.NS, c.id, {**rework.pending(athena, c.id), "tried": now().isoformat() + "Z"})  # a run tried, and wrote none
+    assert athena._worth_working(flag(athena, c.id)) == [] and not flagged(athena, c.id)
 
 
 # ----- the automatic first reply -------------------------------------------------------------------------------------------
@@ -309,6 +368,103 @@ async def test_with_the_flag_off_a_ticket_with_a_hold_is_greeted_like_any_other(
     hands_off.hold(athena, case(athena, cid), why="skip", by=ME)
     assert await first_reply_tick(athena, now() + LATER) == {"taken": 1, "sent": 1}
     assert audits(athena, "first_reply.left_alone") == []
+
+
+# ----- auto-send, and the scheduled follow-ups -------------------------------------------------------------------------------
+
+
+def plan_of(athena: Athena, d: Draft) -> AutoSend | None:
+    """The automatic send Athena planned for this draft, however it ended."""
+    with athena.db.session() as s:
+        return s.scalars(select(AutoSend).where(AutoSend.draft_id == d.id)).first()
+
+
+@pytest.mark.parametrize("on, why", [(True, "skip"), (True, "snooze"), (False, "skip")])
+async def test_a_reply_that_goes_to_review_on_a_held_ticket_does_not_send_itself(tmp_path, on, why):
+    athena, _, _, case_id = await lets_athena_send(tmp_path)  # Lena lets Athena send her replies
+    athena.config.features[FLAG] = on
+    hands_off.hold(athena, case(athena, case_id), why=why, by="lead", until=now() + timedelta(hours=3) if why == "snooze" else None)
+    d = await reply(athena, case_id, confidence=0.9, meta=CHECKED)  # from a run that was writing when she pressed, say
+    due = now() + autosend.DELAY + timedelta(seconds=1)
+    if not on:  # exactly today: scheduled, and sent a minute later
+        assert plan_of(athena, d).status == "scheduled" and await athena.supervisor.autosend.tick(due) == 1
+        assert athena.dispatcher.get(d.id).status == "sent" and audits(athena, "autosend.held") == []
+        return
+    assert plan_of(athena, d) is None and await athena.supervisor.autosend.tick(due) == 0
+    assert athena.dispatcher.get(d.id).status == "pending" and athena.connectors.get("desk").sent == []
+    (row,) = audits(athena, "autosend.held")
+    assert (row.case_id, row.detail["draft_id"], row.detail["reason"]) == (case_id, d.id, "left_alone")
+    assert row.detail["detail"].startswith("Lena Lead said they handle" if why == "skip" else "Lena Lead snoozed this ticket until ")
+    assert held(athena, case_id) is not None  # asking let go of nothing
+
+
+async def test_a_send_that_comes_due_on_a_ticket_held_since_waits_for_a_person(tmp_path):
+    athena, _, _, case_id = await lets_athena_send(tmp_path)
+    d = await reply(athena, case_id, confidence=0.9, meta=CHECKED)
+    assert plan_of(athena, d).status == "scheduled"
+    # Held since, and nothing cancelled this send: the ticket was snoozed from the card of another draft on it, say.
+    hands_off.hold(athena, case(athena, case_id), why="snooze", by="lead", until=now() + timedelta(hours=1))
+    assert await athena.supervisor.autosend.tick(now() + autosend.DELAY + timedelta(seconds=1)) == 0
+    plan = plan_of(athena, d)
+    assert plan.status == "skipped" and plan.reason.startswith("left_alone: Lena Lead snoozed this ticket until ")
+    assert athena.dispatcher.get(d.id).status == "pending" and athena.connectors.get("desk").sent == []
+    (row,) = audits(athena, "autosend.skipped")
+    assert (row.detail["draft_id"], row.detail["reason"]) == (d.id, "left_alone")
+    hands_off.release(athena, case_id)  # and it is not sent later by itself either: a person decides it now
+    assert await athena.supervisor.autosend.tick(now() + autosend.DELAY + timedelta(minutes=5)) == 0
+
+
+def follow_ups(athena: Athena, case_id: str) -> list[Draft]:
+    with athena.db.session() as s:
+        return list(s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.kind == "followup").order_by(Draft.created_at)))
+
+
+@pytest.mark.parametrize("on", [True, False])
+async def test_a_skipped_tickets_scheduled_follow_up_is_not_drafted(tmp_path, on):
+    athena = build(tmp_path, on=on)
+    c = await ticket(athena)
+    team_replied(athena, c.id)
+    athena.supervisor.resolve(c.id, root_cause="disk full", resolution="cleaned", evidence=["backup #812 ran"], actor="lead")
+    await athena.supervisor.tick(now() + timedelta(hours=25))
+    (first,) = follow_ups(athena, c.id)
+    # Lena skips that follow-up: she checks in with the customer herself (what Skip on its card does).
+    assert athena.recheck.dismiss([first.id], actor="lead", reason="I'll handle it myself", via="slack").withdrawn == 1
+    hands_off.hold(athena, case(athena, c.id), why="skip", by="lead")
+    notices = len(athena.connectors.get("desk").notices)
+    await athena.supervisor.tick(now() + timedelta(hours=73))
+    assert [d.meta["stage"] for d in follow_ups(athena, c.id)] == ([1] if on else [1, 2])
+    assert len(athena.connectors.get("desk").notices) == notices + (0 if on else 1)
+    skipped = [(a.case_id, a.detail) for a in audits(athena, "followup.skipped")]
+    assert skipped == ([(c.id, {"stage": 2, "reason": "lead said they handle this ticket themselves."})] if on else [])
+    await athena.supervisor.tick(now() + timedelta(hours=74))  # asked once, when it was due: not again on every tick
+    assert len(audits(athena, "followup.skipped")) == (1 if on else 0) and len(follow_ups(athena, c.id)) == (1 if on else 2)
+    assert case(athena, c.id).status == "resolved" and (held(athena, c.id) is not None) is on  # and the skip still stands
+
+
+async def test_a_follow_up_is_drafted_again_once_the_skip_is_over(tmp_path):
+    athena = build(tmp_path)
+    c = await ticket(athena)
+    team_replied(athena, c.id)
+    athena.supervisor.resolve(c.id, root_cause="disk full", resolution="cleaned", evidence=["backup #812 ran"], actor="lead")
+    hands_off.hold(athena, case(athena, c.id), why="skip", by="lead")
+    await athena.supervisor.tick(now() + timedelta(hours=25))
+    assert follow_ups(athena, c.id) == [] and [a.detail["stage"] for a in audits(athena, "followup.skipped")] == [1]
+    await athena.supervisor.tick(now() + timedelta(days=7, hours=1))  # nobody followed the skip up: it ended by itself
+    assert [d.meta["stage"] for d in follow_ups(athena, c.id)] == [2] and athena.db.kv_items(hands_off.NS) == {}
+
+
+async def test_a_snooze_drops_no_follow_up_that_was_scheduled(tmp_path):
+    athena = build(tmp_path)
+    c = await ticket(athena)
+    team_replied(athena, c.id)
+    athena.supervisor.resolve(c.id, root_cause="disk full", resolution="cleaned", evidence=["backup #812 ran"], actor="lead")
+    hands_off.hold(athena, case(athena, c.id), why="snooze", by="lead", until=now() + timedelta(hours=30))  # "not now", about one draft
+    later = now() + timedelta(hours=25)
+    await athena.supervisor.tick(later)
+    (first,) = follow_ups(athena, c.id)  # its card waits for a person like any other; nothing is lost when the snooze ends
+    assert first.status == "pending" and audits(athena, "followup.skipped") == []
+    assert held(athena, c.id, at=later).startswith("lead snoozed this ticket until ")  # the snooze stands, for whoever asks
+    assert hands_off.reason(athena, case(athena, c.id), later, handled=True) is None  # but nobody took the ticket on themselves
 
 
 # ----- two notices that would undo a snooze ----------------------------------------------------------------------------------

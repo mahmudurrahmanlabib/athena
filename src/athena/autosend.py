@@ -36,6 +36,8 @@ What qualifies (evaluate(), checked when the draft goes to reviewers and again w
    Without citation metadata a draft never qualifies as routine.
 6. The person's daily cap (`profile.daily_send_cap`, default 50; their local day) isn't reached, counting scheduled sends,
    and neither is the team's (auto_send.team_daily_cap, default 100; the day in config.timezone).
+7. No person has told Athena to leave the ticket alone (Skip or Snooze on an approval card: hands_off.py, behind
+   features.card_actions). AutoSender.evaluate asks, at both moments.
 
 What happens
 - A qualifying draft is scheduled DELAY (60 s) out and listed at GET /api/me/auto-sends; it can be cancelled until it
@@ -56,6 +58,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -129,6 +132,7 @@ REASONS = {
     "cap": "This person's daily auto-send limit is reached.",
     "team_cap": "The team's daily auto-send limit is reached.",
     "last_send_unsure": UNSURE[0].upper() + UNSURE[1:] + ".",
+    "left_alone": "A person told Athena to leave this ticket alone, so this reply waits for them.",
     "changed": "The draft changed after it was scheduled.",
     "reassigned": "The case was reassigned after it was scheduled.",
     "late": "Athena wasn't running when it was due, so it waits for a person.",
@@ -456,6 +460,7 @@ class AutoSender:
         self.config = config
         self.dispatcher = dispatcher
         self.org_id = config.organization_id
+        self.left_alone: Callable[[Case, datetime | None], Any] | None = None  # why a person has Athena leave a case alone (hands_off.py)
         dispatcher.on_review.append(self.on_review)
 
     @property
@@ -468,6 +473,10 @@ class AutoSender:
             with self.db.session() as s:
                 if self.dispatcher.last_send_unsure(s, draft):
                     return _no("last_send_unsure", mode=verdict.mode, user_id=verdict.user_id)
+            # A person skipped or snoozed the ticket (features.card_actions): asked when the draft goes to review, and
+            # again when a send comes due, so a hold set after it was scheduled counts too.
+            if self.left_alone is not None and (why := self.left_alone(case, at)):
+                return _no("left_alone", str(why), mode=verdict.mode, user_id=verdict.user_id)
         return verdict
 
     def plan_auto_send(self, draft: Draft | None, case: Case | None) -> AutoSendPlan | None:

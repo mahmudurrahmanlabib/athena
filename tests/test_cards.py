@@ -222,6 +222,24 @@ async def test_a_rejected_cards_own_message_is_not_written_again_either(tmp_path
     assert await cards.settle(athena) == 0 and len(fake.of("chat.update")) == 1 and athena.db.kv_items(cards.NS) == {}
 
 
+async def test_a_card_clicked_by_the_first_of_two_approvers_is_closed_by_the_tick_with_what_became_of_the_draft(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    for r in athena.config.reviewers:  # everyone here may approve the most restricted actions
+        r.max_level = 5
+    assert athena.policy.approvals_required(5) == 2  # an install without the pager: two people approve one
+    case_id = (await athena.ingest(message_event())).case_id
+    d = await athena.dispatcher.submit(athena.dispatcher.create_draft(
+        kind="action", body="Rotate the API key", case_id=case_id, required_level=5, action={"tool": "rotate_key", "input": {}}))
+    await click(bot, "ULEAD", "athena_approve", key(d))
+    assert closed(fake.of("chat.update")[-1]) == "✅ Approved by Lena Lead (r1): pending"
+    assert athena.dispatcher.get(d.id).status == "pending"  # it waits for the second reviewer
+    assert len(remembered(athena, d.id)) == 1  # so its card is not done with: the click's line is not how this ends
+    assert await cards.settle(athena) == 0 and len(fake.of("chat.update")) == 1  # and it keeps that line while it waits
+    await athena.dispatcher.reject(d.id, "agent", note="Not now", via="web")
+    assert await cards.settle(athena) == 1
+    assert closed(fake.of("chat.update")[-1]) == "Rejected by Ali Agent: Not now" and athena.db.kv_items(cards.NS) == {}
+
+
 async def test_a_click_that_decided_nothing_leaves_the_card_to_the_tick(tmp_path):
     athena, bot, fake = desk(tmp_path)
     _, d = await draft_on_case(athena)

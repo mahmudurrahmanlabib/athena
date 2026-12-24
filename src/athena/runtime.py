@@ -167,7 +167,9 @@ class Athena:
         self.ctx.dispatcher = self.dispatcher
         self.ctx.runtime = self
         self.supervisor = Supervisor(self.db, config, self.dispatcher, jev=self.jev)
-        self.supervisor.left_alone = lambda case, at: hands_off.reason(self, case, at)  # a snoozed ticket is not nagged about
+        # A ticket a person skipped or snoozed (hands_off.py): no nagging, no reply that sends itself, no follow-up after a skip
+        self.supervisor.left_alone = lambda case, at, **only: hands_off.reason(self, case, at, **only)
+        self.supervisor.autosend.left_alone = self.supervisor.left_alone
         # What runs proactive work (PRD R17), and the remote MCP OAuth provider once web/remote_mcp.py installs it.
         self.background: Background | None = Background(self) if config.feature("background_work") else None
         self.remote_mcp: Any = None
@@ -756,6 +758,7 @@ class Athena:
             _, _, with_ = self.draft_ai(person)
         except ai_connections.PersonalAIError as e:
             self._requeue(f"case:{case_id}")
+            hands_off.lift(self, case_id, person)  # they asked for it: no hold takes it off the queue again
             out: dict[str, Any] = {"queued": False, "reason": str(e)}
             if ai_connections.allowed(self.db):  # nothing to connect when an Admin turned personal AI off
                 out["connect"] = ai_connections.PAGE
@@ -764,6 +767,7 @@ class Athena:
             return {"queued": False, "reason": "Athena is already working this case. Its draft appears here when it's done."}
         if not self._spawn(f"case:{case_id}", self.draft_for(case_id, person)):
             self._requeue(f"case:{case_id}")
+            hands_off.lift(self, case_id, person)  # as above
             return {"queued": False, "reason": "This case used its hourly run budget. Try again later; it stays flagged."}
         return {"queued": True, "with": with_}
 

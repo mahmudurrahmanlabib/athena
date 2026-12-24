@@ -10,18 +10,36 @@ from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
 
+import httpx
 import pytest
 from sqlalchemy import func, select
 
 from athena import autosend, card_actions, cards, hands_off, owner_sla, rework
 from athena.connectors import slack_cards
+from athena.connectors.chat_bot import approval_key
 from athena.db import Approval, AuditEvent, Case, Draft, Message, Product, now
 from athena.db_accounts import User
 from athena.db_autosend import AutoSend
 from athena.identity import CLI
 from athena.profile import update_profile
 from athena.runtime import Athena
-from test_cards import CHECKED, FLAG, NOON, buttons, closed, desk, key, lets_athena_send, quiet, remembered, reply, summary
+from test_cards import (
+    CHECKED,
+    FLAG,
+    NOON,
+    approve,
+    buttons,
+    closed,
+    desk,
+    draft_on_case_again,
+    key,
+    lets_athena_send,
+    quiet,
+    remembered,
+    reply,
+    second_slack,
+    summary,
+)
 from test_hands_off import team_reply
 from test_slack import FakeSlack, build, choose, click, draft_on_case, rows_of, said, signed
 
@@ -229,6 +247,33 @@ async def test_skip_takes_the_ticket_on_so_nobody_else_is_nudged(tmp_path):
     assert (took["user"], took["how"]) == ("lead", "claim") and status(athena, d) == "superseded"
 
 
+def follow_ups(athena: Athena, case_id: str) -> list[Draft]:
+    with athena.db.session() as s:
+        return list(s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.kind == "followup").order_by(Draft.created_at)))
+
+
+async def test_after_skip_on_a_follow_ups_card_the_next_follow_up_is_not_drafted(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    case_id, d = await draft_on_case(athena)
+    await approve(athena, d)  # answered, and then resolved: two follow-ups are scheduled
+    athena.supervisor.resolve(case_id, root_cause="disk full", resolution="cleaned", evidence=["backup #812 ran"], actor="lead")
+    await athena.supervisor.tick(now() + timedelta(hours=25))
+    (first,) = follow_ups(athena, case_id)
+    assert (first.status, first.meta["stage"]) == ("pending", 1)
+    card = fresh_ts(fake)
+    assert [said(e) for e in rows_of(fake.of("chat.postMessage")[-1]["blocks"])[0]] == ["Approve", "Reject", "Skip"]
+    await press(bot, "ULEAD", "skip", first, ts=card)  # Lena checks in with the customer herself
+    assert line_of(updates_of(fake, card)[-1]) == SKIPPED and status(athena, first) == "superseded"
+
+    posted = len(fake.of("chat.postMessage"))
+    await athena.supervisor.tick(now() + timedelta(hours=73))  # the second follow-up is due, and she has not written yet
+    assert [x.meta["stage"] for x in follow_ups(athena, case_id)] == [1] and len(fake.of("chat.postMessage")) == posted
+    (row,) = audits(athena, "followup.skipped")
+    assert (row.actor, row.case_id) == ("supervisor", case_id)
+    assert row.detail == {"stage": 2, "reason": "Lena Lead said they handle this ticket themselves."}
+    assert athena.connectors.get("desk").sent[-1].draft_id == d.id  # nothing went to the customer since the answer
+
+
 # ----- Draft it after all --------------------------------------------------------------------------------------------------
 
 
@@ -244,19 +289,60 @@ async def test_draft_it_after_all_lifts_the_hold_and_starts_a_draft_as_that_pers
     assert "Lena Lead asked for a draft reply on this case" in asked
     (row,) = audits(athena, "case.draft_asked")
     assert (row.actor, row.case_id, row.detail) == ("lead", case_id, {"draft_id": d.id, "ai": "Team AI", "via": "slack"})
+    (lifted,) = audits(athena, "case.hold_lifted")  # and who ended whose skip
+    assert (lifted.actor, lifted.case_id, lifted.detail) == ("lead", case_id, {"why": "skip", "held_by": "lead", "via": "slack"})
     update = updates_of(fake)[-1]  # the card that was pressed: the button is gone and the line says what follows
     assert closed(update) == "New draft on its way" and len(updates_of(fake)) == 2 and whispers(fake) == []
 
 
 async def test_draft_it_after_all_says_why_when_nothing_could_start(tmp_path):
-    athena, bot, fake = desk(tmp_path)
+    athena, bot, fake = build(tmp_path, script=[response(text_block("I wrote a draft."))], features={FLAG: True})
     case_id, d = await draft_on_case(athena)
     await press(bot, "ULEAD", "skip", d)
     athena.db.kv_set("run_budget", f"case:{case_id}", [now().isoformat()] * 6)  # the case has had its runs for this hour
-    await press(bot, "ULEAD", "again", d)
+    await press(bot, "UAGT", "again", d)
     assert closed(updates_of(fake)[-1]) == "No new draft: This case used its hourly run budget. Try again later; it stays flagged."
     assert athena._tasks == {} and audits(athena, "case.draft_asked") == []
     assert athena.db.kv_items(hands_off.NS) == {} and case(athena, case_id).needs_attention  # the loop takes it when it can
+    (lifted,) = audits(athena, "case.hold_lifted")  # no run started, and the log still says who ended the skip
+    assert (lifted.actor, lifted.case_id, lifted.detail) == ("agent", case_id, {"why": "skip", "held_by": "lead", "via": "slack"})
+    await press(bot, "UAGT", "again", d)  # pressed again: no hold is left to lift, and nothing more is written
+    assert len(audits(athena, "case.hold_lifted")) == 1 and athena._tasks == {}
+    athena.db.kv_set("run_budget", f"case:{case_id}", [])  # the hour is over
+    assert (await athena.tick(wait=True))["started"] == 1 and model_runs(athena) == 1
+
+
+async def test_draft_it_after_all_on_an_old_card_leaves_a_later_snooze_alone(tmp_path):
+    athena, bot, fake = build(tmp_path, script=[response(text_block("I wrote a draft."))], features={FLAG: True})
+    case_id, d = await draft_on_case(athena)
+    await press(bot, "ULEAD", "skip", d)
+    await athena.ingest(team_reply())  # Lena answered in the helpdesk, and the ticket moved on
+    await athena.ingest(message_event(body="Thanks. One more thing: the restore?", key="m2"))
+    newer = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body="Hi Priya, about the restore.", case_id=case_id))
+    card_actions.snooze(athena, newer.id, newer.revision, athena.identity.get("agent"), "snooze_3h", via="slack")  # Ali: not now
+    hold = athena.db.kv_get(hands_off.NS, case_id)
+    assert (hold["why"], hold["by"]) == ("snooze", "agent")
+    quiet(athena, case_id)
+    updates = len(fake.of("chat.update"))
+
+    await press(bot, "ULEAD", "again", d)  # the old card still has its button
+    (told,) = whispers(fake)
+    assert re.fullmatch(r"Not done: Ali Agent snoozed this ticket until \d{4}-\d\d-\d\d \d\d:\d\d UTC\.", told)
+    assert athena.db.kv_get(hands_off.NS, case_id) == hold and athena.db.kv_get(card_actions.SNOOZE_NS, newer.id) is not None
+    assert athena._tasks == {} and model_runs(athena) == 0 and not case(athena, case_id).needs_attention
+    assert len(fake.of("chat.update")) == updates and status(athena, newer) == "pending"
+    assert audits(athena, "case.hold_lifted") == [] and audits(athena, "case.draft_asked") == []
+
+
+async def test_draft_it_after_all_belongs_only_on_the_card_of_a_skipped_draft(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    case_id, d = await draft_on_case(athena)
+    card_actions.snooze(athena, d.id, d.revision, athena.identity.get("lead"), "snooze_1h", via="slack")
+    hold = athena.db.kv_get(hands_off.NS, case_id)
+    await press(bot, "ULEAD", "again", d)  # nobody skipped this draft: whoever sent that press made it up
+    assert whispers(fake) == ["That button doesn't belong on this draft's card."]
+    assert athena.db.kv_get(hands_off.NS, case_id) == hold and athena._tasks == {} and fake.of("chat.update") == []
+    assert status(athena, d) == "pending" and audits(athena, "case.hold_lifted") == []
 
 
 async def test_draft_it_after_all_pressed_twice_starts_one_run(tmp_path):
@@ -327,14 +413,79 @@ def fresh_ts(fake: FakeSlack) -> str:
     return f"100.{fake.n:04d}"
 
 
-async def test_two_ticks_at_the_same_moment_bring_one_card_back(tmp_path):
+async def test_two_ticks_at_the_same_moment_bring_each_card_back_once(tmp_path):
     athena, bot, fake = desk(tmp_path)
-    _, d = await draft_on_case(athena)
-    await press(bot, "ULEAD", "snooze_3h", d)
+    _, one = await draft_on_case(athena)
+    _, two = await draft_on_case_again(athena)
+    await press(bot, "ULEAD", "snooze_3h", one)
+    await press(bot, "ULEAD", "snooze_3h", two, ts=fresh_ts(fake))
+
+    async def over_the_network(r: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0)  # a real call to Slack takes a moment, and the other tick runs meanwhile
+        return fake(r)
+
+    bot._http = httpx.AsyncClient(transport=httpx.MockTransport(over_the_network))
     posted = len(fake.of("chat.postMessage"))
     due = now() + timedelta(hours=3, seconds=1)
-    assert sorted(await asyncio.gather(card_actions.tick(athena, at=due), card_actions.tick(athena, at=due))) == [0, 1]
-    assert len(fake.of("chat.postMessage")) == posted + 1
+    back = await asyncio.gather(card_actions.tick(athena, at=due), card_actions.tick(athena, at=due))
+    assert sum(back) == 2 and len(fake.of("chat.postMessage")) == posted + 2  # both ticks read both snoozes: one card each
+    assert sorted(a.detail["draft_id"] for a in audits(athena, "case.snooze_ended")) == sorted([one.id, two.id])
+    assert sorted(buttons(m)[0]["value"] for m in fake.of("chat.postMessage")[posted:]) == sorted([key(one), key(two)])
+
+
+async def test_a_reply_snoozed_before_auto_send_has_looked_at_it_does_not_send_itself(tmp_path):
+    athena, bot, fake, case_id = await lets_athena_send(tmp_path)
+    dm, direct = second_slack(athena)  # one more team channel, told after #support
+    tell, pressed = dm.notify, []
+
+    async def slow(text: str, **told: Any) -> None:
+        # The card is out in #support and this channel is still being told. Auto-send looks at a draft only after every
+        # channel was told (Dispatcher.submit), and Lena picks More, 1 hour, now.
+        if told.get("draft") and not pressed:
+            pressed.append(told["draft"]["id"])
+            await choose(bot, "ULEAD", "snooze_1h", approval_key(told["draft"]))
+        await tell(text, **told)
+
+    dm.notify = slow
+    d = await reply(athena, case_id, confidence=0.9, meta=CHECKED)
+    assert pressed == [d.id] and re.fullmatch(SNOOZED, closed(updates_of(fake)[-1])) and status(athena, d) == "pending"
+    assert planned(athena, d) is None  # nothing was scheduled when she pressed, and nothing is afterwards
+    (held,) = audits(athena, "autosend.held")
+    assert (held.detail["draft_id"], held.detail["reason"], held.detail["user_id"]) == (d.id, "left_alone", "lead")
+    assert re.fullmatch(r"Lena Lead snoozed this ticket until [\d: -]+ UTC\.", held.detail["detail"])
+    assert await athena.supervisor.autosend.tick(now() + autosend.DELAY + timedelta(seconds=1)) == 0
+    assert status(athena, d) == "pending" and athena.connectors.get("desk").sent == []
+    # The card that reached the other channel after she pressed says why this reply does not go by itself.
+    assert summary(direct.of("chat.update")[-1]).endswith(
+        "\nAuto-send held: A person told Athena to leave this ticket alone, so this reply waits for them.")
+
+    assert await card_actions.tick(athena, at=now() + timedelta(hours=1, seconds=1)) == 1  # the snooze is over: a fresh card
+    assert planned(athena, d) is None and status(athena, d) == "pending"  # and it waits for a person, as a snoozed reply does
+    assert await athena.supervisor.autosend.tick(now() + timedelta(hours=1, minutes=2)) == 0
+
+
+@pytest.mark.parametrize("how", ["snooze", "skip"])
+async def test_a_reject_with_a_note_on_a_held_ticket_still_gets_its_rework(tmp_path, how):
+    athena, bot, fake = build(tmp_path, script=[response(text_block("I looked, and wrote nothing."))], features={FLAG: True})
+    case_id, d = await draft_on_case(athena)
+    if how == "snooze":
+        await press(bot, "ULEAD", "snooze_1h", d)
+    else:  # skipped, and then a teammate put a draft of their own on the ticket
+        await press(bot, "ULEAD", "skip", d)
+        d = await athena.dispatcher.submit(athena.dispatcher.create_draft(
+            kind="reply", body="Hi Priya, try the restore.", case_id=case_id, created_by="agent"))
+    quiet(athena, case_id)
+    await athena.dispatcher.reject(d.id, "lead", note="Shorter, please", via="web")  # on the console's Approvals page
+    assert case(athena, case_id).needs_attention and rework.untried(athena, case_id)
+    assert (await athena.tick(wait=True))["started"] == 1 and model_runs(athena) == 1  # they asked for it: no hold stops that
+    assert "Shorter, please" in json.dumps(athena.brain.provider.client.requests[-1]["messages"][-1]["content"])
+    assert athena.db.kv_get(hands_off.NS, case_id)["why"] == how  # the hold itself stands
+
+    # One try for each instruction. That run wrote nothing and the team was told: the ticket is left alone again.
+    assert not rework.untried(athena, case_id) and rework.pending(athena, case_id) is not None
+    with athena.db.session() as s:
+        s.get(Case, case_id).needs_attention = True
+    assert (await athena.tick(wait=True))["started"] == 0 and model_runs(athena) == 1 and not case(athena, case_id).needs_attention
 
 
 async def test_a_snoozed_draft_the_customer_overtook_is_not_posted_again(tmp_path):
@@ -565,6 +716,23 @@ async def test_a_card_the_tick_had_given_up_is_closed_when_someone_presses_it(tm
     await press(bot, "ULEAD", "skip", d)
     assert whispers(fake) == ["This card is out of date. Rejected by Lena Lead: Shorter"]
     assert closed(updates_of(fake)[-1]) == "Rejected by Lena Lead: Shorter" and remembered(athena, d.id) == []
+
+
+@pytest.mark.parametrize("what", ["skip", "snooze_1h", "stop"])
+async def test_a_press_on_a_card_the_tick_had_given_up_still_changes_that_card(tmp_path, what):
+    athena, bot, fake, case_id, d = await sending_itself(tmp_path)
+    athena.db.kv_set(cards.NS, d.id, [])  # older than seven days, or refused three times: the tick no longer knows this card
+    before = len(updates_of(fake))
+    await press(bot, "ULEAD", what, d)
+    (update,) = updates_of(fake)[before:]  # the card that was pressed says what happened, like any other
+    if what == "stop":
+        assert summary(update).endswith(f"\n{STOPPED}") and [said(e) for e in rows_of(update["blocks"])[0]] == ["Approve", "Reject", "Skip"]
+        assert [c["ts"] for c in remembered(athena, d.id)] == ["100.0002"]  # its draft waits: the tick keeps it up to date again
+    else:
+        assert re.fullmatch(SKIPPED if what == "skip" else SNOOZED, line_of(update)) and remembered(athena, d.id) == []
+        assert [said(e) for e in buttons(update)] == (["Draft it after all"] if what == "skip" else [])
+    await press(bot, "ULEAD", what, d)  # delivered twice: the card was written once
+    assert len(updates_of(fake)) == before + 1 and whispers(fake) == []
 
 
 async def test_a_card_whose_draft_is_on_its_way_out_keeps_its_buttons_until_it_is_known_how_that_ended(tmp_path):

@@ -6,10 +6,16 @@ ticket by itself asks `reason` first:
 
 - the loop: a held case leaves the queue like one nobody waits on (`sift`, Athena._worth_working);
 - the automatic first reply (first_reply._one): a held ticket is neither taken nor greeted;
+- auto-send (AutoSender.evaluate): no reply on a held ticket is scheduled to send itself, and one scheduled before
+  the hold is not sent when it comes due. It waits for a person;
+- the scheduled follow-ups after a resolution (Supervisor._run_job): none is drafted for a ticket a person handles
+  themselves (a skip, `handled`). A snooze is "not now" about one draft and drops nothing that was scheduled;
 - two notices that would nag about it: the daily "A draft is waiting" (Supervisor._stalled_cases) and the count of long
   waits (RiskFlags._long_waits).
 
-A person who asks for a draft themselves ("Draft a reply", Athena.queue_case) is not stopped: nothing there asks.
+A person who asks is not stopped by a hold. "Draft a reply" (Athena.queue_case) starts its run whatever the hold says,
+and when that run cannot start at once the hold is lifted, so the loop writes the draft when it can (`lift`). A
+reviewer who rejects a draft with a note has asked for a rework: the loop gives it its one run (`sift`).
 
 When a hold ends (REASONS, one line each):
 - skip: once the team has replied since. For a customer who was waiting for an answer when it was skipped, that is
@@ -18,7 +24,7 @@ When a hold ends (REASONS, one line each):
   sends by itself. When nobody was waiting (a follow-up was skipped), it ends once anything has gone out to the
   customer since. Also after SKIP_KEEP.
 - snooze: at its time, or as soon as the customer writes again.
-- any hold: when the case is closed.
+- any hold: when the case is closed, or when a person lifts it (`lift`, audited as case.hold_lifted).
 A hold that has ended is let go of by whoever asks next. With the flag off no hold counts and none is touched.
 
 Kept in kv namespace "hands_off", one entry per case: {"why", "by", "at", "until", "wait", "waiting"}, and "told" once
@@ -35,6 +41,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import delete, select
 
+from . import rework
 from .db import KV, Case, now
 from .helpdesk import parse_time
 
@@ -52,6 +59,7 @@ class Reason:
 
     over: Callable[[Case, dict[str, Any], datetime], bool]
     says: str  # with {name}, who asked, and {until}
+    handled: bool = False  # the person handles the ticket themselves from here: what was scheduled for it is dropped too
 
 
 def _skip_over(case: Case, entry: dict[str, Any], at: datetime) -> bool:
@@ -75,7 +83,7 @@ def _snooze_over(case: Case, entry: dict[str, Any], at: datetime) -> bool:
 
 # Every reason a case can be held for. A new reason is one more line here.
 REASONS: dict[str, Reason] = {
-    "skip": Reason(_skip_over, "{name} said they handle this ticket themselves."),
+    "skip": Reason(_skip_over, "{name} said they handle this ticket themselves.", handled=True),
     "snooze": Reason(_snooze_over, "{name} snoozed this ticket until {until}."),
 }
 
@@ -99,9 +107,9 @@ def release(athena: Athena, case_id: str) -> None:
         s.execute(delete(KV).where(KV.namespace == NS, KV.key == case_id))
 
 
-def reason(athena: Athena, case: Case, at: datetime | None = None) -> str | None:
-    """Why Athena leaves this case alone now, in one short sentence, or None when it does not. `case` is the case as it
-    is now; `at` is now. A hold that has ended is let go of here."""
+def held(athena: Athena, case: Case, at: datetime | None = None) -> dict[str, Any] | None:
+    """The hold on this case now, as it is kept ({"why", "by", ...}), or None when Athena does not leave the case alone.
+    `case` is the case as it is now; `at` is now. A hold that has ended is let go of here."""
     if not athena.config.feature(FLAG):
         return None
     entry = athena.db.kv_get(NS, case.id)
@@ -112,21 +120,55 @@ def reason(athena: Athena, case: Case, at: datetime | None = None) -> str | None
     if kind is None or case.status == "closed" or kind.over(case, entry, at or now()):
         release(athena, case.id)
         return None
+    return entry
+
+
+def reason(athena: Athena, case: Case, at: datetime | None = None, *, handled: bool = False) -> str | None:
+    """Why Athena leaves this case alone now, in one short sentence, or None when it does not. `case` is the case as it
+    is now; `at` is now. A hold that has ended is let go of here. With `handled`, only a hold by which a person took
+    the ticket on themselves (a skip): for whoever would drop what was scheduled for the ticket. A snooze says "not
+    now" about one draft, and gives None then."""
+    entry = held(athena, case, at)
+    if entry is None or (handled and not REASONS[entry["why"]].handled):
+        return None
     until = parse_time(entry.get("until"))
-    return kind.says.format(name=_name(athena, entry.get("by")), until=f"{until:%Y-%m-%d %H:%M} UTC" if until is not None else "")
+    return REASONS[entry["why"]].says.format(name=_name(athena, entry.get("by")),
+                                             until=f"{until:%Y-%m-%d %H:%M} UTC" if until is not None else "")
+
+
+def lift(athena: Athena, case_id: str, by: str, *, via: str = "") -> bool:
+    """A person ends the hold on this case themselves, because they ask Athena for a draft on it after all: with the
+    card's "Draft it after all", or with "Draft a reply" when that run cannot start at once and the loop has to write
+    it later (Athena.queue_case). The audit log says who ended whose hold (case.hold_lifted), once: with no hold that
+    still stands there is nothing to lift and nothing is written. Returns whether one was lifted."""
+    if not athena.config.feature(FLAG):
+        return False
+    with athena.db.session() as s:
+        case = s.get(Case, case_id)
+    entry = held(athena, case) if case is not None else None
+    if entry is None:
+        return False
+    with athena.db.session() as s:  # only the one that takes the entry away writes the row, also when two ask at once
+        if not s.execute(delete(KV).where(KV.namespace == NS, KV.key == case_id)).rowcount:
+            return False
+    athena.db.audit(athena.config.organization_id, by, "case.hold_lifted", case_id, why=entry.get("why"), held_by=entry.get("by"),
+                    **({"via": via} if via else {}))
+    return True
 
 
 def sift(athena: Athena, cases: list[Case], at: datetime | None = None) -> list[Case]:
     """Athena._worth_working: the flagged cases the loop may still work. A held customer case leaves the queue the way
     one nobody waits on does: its flag goes off, so no run is started for it. The audit log gets one row for each
-    hold, not one a tick ("told" on the entry remembers it)."""
+    hold, not one a tick ("told" on the entry remembers it). A held case stays in the queue while a reviewer's
+    instruction waits that no run has tried (a reject with a note, rework.untried): they asked for that rework
+    themselves, and it gets its one run."""
     if not athena.config.feature(FLAG):
         return cases
     keep: list[Case] = []
     left: dict[str, str] = {}
     for c in cases:
         why = reason(athena, c, at) if c.kind == "customer" else None
-        if why is None:
+        if why is None or rework.untried(athena, c.id):
             keep.append(c)
         else:
             left[c.id] = why

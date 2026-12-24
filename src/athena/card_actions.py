@@ -6,12 +6,15 @@ meant something else, and now have a button of their own:
 
 - Skip ("I'll handle this one myself"): every customer-facing draft that waits on the ticket is dismissed. That is not
   a reject: nothing is reworked and no rejection is counted. Athena leaves the ticket alone until the team has replied
-  (hands_off.py). The card closes with one button, Draft it after all, which lifts that and starts a draft as whoever
-  pressed it.
+  (hands_off.py). The card closes with one button, Draft it after all, which lifts that skip and starts a draft as
+  whoever pressed it. That button stays on the card for as long as nobody presses it: it lifts a skip and no other
+  hold, so a snooze a teammate set on the ticket later stands.
 - Snooze ("not now"): the draft stays as it is. An automatic send planned for it is cancelled, the ticket is left alone
   until the time chosen, and then the draft gets a fresh card (`tick`), unless it was decided or the customer wrote
   again meanwhile.
 - Stop: an automatic send planned for the draft is cancelled. The card stays, and says who stopped it (cards.lines).
+While a ticket is skipped or snoozed, no reply on it is scheduled to send itself, and one that was is not sent
+(autosend.py asks hands_off): a press that comes before auto-send has looked at the draft counts all the same.
 
 Who may: the chat user must be someone Athena knows, and must be able to approve that draft (a reviewer, the case in
 their scope, the level within their cap: dispatcher.may_approve), whatever the button says about itself. Anyone else
@@ -194,7 +197,9 @@ async def submit(bot: Any, *, user: str, callback: str, values: dict[str, str], 
 
 
 async def _skip(c: Click) -> None:
+    twice = _done_before(c, _skipped_by)
     line = skip(c.athena, c.draft_id, c.revision, c.person, via=c.via)
+    _its_card(c, twice)
     await cards.close(c.athena, c.draft_id, line, buttons=[Button(AGAIN_WORDS, AGAIN, c.key)])
 
 
@@ -206,12 +211,33 @@ async def _again(c: Click) -> None:
 
 
 async def _snooze(c: Click) -> None:
-    await cards.close(c.athena, c.draft_id, snooze(c.athena, c.draft_id, c.revision, c.person, c.choice, via=c.via))
+    twice = _done_before(c, lambda draft: _snoozed(c.athena, draft, now()))
+    line = snooze(c.athena, c.draft_id, c.revision, c.person, c.choice, via=c.via)
+    _its_card(c, twice)
+    await cards.close(c.athena, c.draft_id, line)
 
 
 async def _stop(c: Click) -> None:
+    twice = _done_before(c, lambda draft: _stopped(c.athena, draft))
     stop(c.athena, c.draft_id, c.revision, c.person, via=c.via)
-    await cards.refresh(c.athena, c.draft_id, changed_only=True)  # the same card: its line changed, and Stop is gone
+    _its_card(c, twice)
+    # The same cards: their line changed, and Stop is gone. A press that came twice finds them so, and leaves them.
+    await cards.refresh(c.athena, c.draft_id, changed_only=twice)
+
+
+def _done_before(c: Click, found: Callable[[Draft], Any]) -> bool:
+    """Whether the work of this press was done before it came (`found` gives something for its draft): the press was
+    delivered twice, or someone else did the same a moment ago. Asked before the action runs."""
+    draft = c.athena.dispatcher.get(c.draft_id)
+    return draft is not None and found(draft) is not None
+
+
+def _its_card(c: Click, twice: bool) -> None:
+    """The card that was pressed is one of its draft's cards, and is written with them, also when the tick had given
+    it up (older than cards.KEEP, or refused too often): otherwise the press would do its work and show nothing. Not
+    for a press that came twice: the first one wrote that card, and it stays as it is."""
+    if not twice:
+        cards.remember(c.athena, c.draft_id, c.bot.name, c.channel, c.message_id)
 
 
 # What each button does, by action id, and each choice of a menu (MENUS). A new button or choice gets its line here.
@@ -302,14 +328,22 @@ def _skipped_by(draft: Draft) -> str | None:
 
 
 def draft_again(athena: Athena, draft_id: str, person: Principal, *, via: str) -> str:
-    """Draft it after all, on the card of a skipped ticket: the hold is lifted and a draft is started now, as `person`
-    (Athena.queue_case, like "Draft a reply" in the console). Returns the card's line: a draft is on its way, or why
-    none could start (the ticket then stays flagged, and the loop drafts it when it can)."""
+    """Draft it after all, on the card of a skipped ticket: the skip is lifted (hands_off.lift, which writes who ended
+    whose) and a draft is started now, as `person` (Athena.queue_case, like "Draft a reply" in the console). Returns
+    the card's line: a draft is on its way, or why none could start (the ticket then stays flagged, and the loop
+    drafts it when it can). Only on the card of a draft that was skipped. The button stays on that card for as long
+    as nobody presses it, so the ticket may have moved on: a hold someone set since for another reason (a teammate
+    snoozed its new draft) is theirs to end, and the press is refused."""
     draft, case = _allowed(athena, draft_id, person, "draft_again", via)
+    if _skipped_by(draft) is None:
+        raise Refused("That button doesn't belong on this draft's card.")
     if permissions.lacks(person, "work_cases"):  # what "Draft a reply" in the console asks for
         _denied(athena, draft, draft_id, person, "draft_again", "may not work cases", via)
         raise Refused(f"Not done: {permissions.only_words('work_cases')}.")
-    hands_off.release(athena, case.id)
+    hold = hands_off.held(athena, case)
+    if hold is not None and hold.get("why") != "skip":
+        raise Refused(f"Not done: {hands_off.reason(athena, case)}")
+    hands_off.lift(athena, case.id, person.id, via=via)
     answer = athena.queue_case(case.id, person.id)
     if answer.get("queued"):
         athena.db.audit(athena.config.organization_id, person.id, "case.draft_asked", case.id, draft_id=draft.id, ai=answer.get("with"),
@@ -380,8 +414,7 @@ def stop(athena: Athena, draft_id: str, revision: int, person: Principal, *, via
     audit entry). The draft waits for a person as usual. Returns the line its card then shows. Too late, or nothing
     planned: Refused, and nothing changes."""
     draft, _ = _allowed(athena, draft_id, person, "stop", via)
-    plan = _plan(athena, draft.id)
-    if draft.status == "pending" and plan is not None and plan.status == "cancelled" and plan.revision == draft.revision:
+    if (plan := _stopped(athena, draft)) is not None:
         return cards.stopped_line(athena, plan.decided_by)  # pressed twice, or stopped somewhere else: nothing left to stop
     _waiting(draft, revision)
     ended = _stop_send(athena, draft, person, f"stopped from {via}")
@@ -396,6 +429,13 @@ def _plan(athena: Athena, draft_id: str) -> AutoSend | None:
     """The automatic send Athena planned for this draft, however it ended. A draft is one revision, so there is one."""
     with athena.db.session() as s:
         return s.scalars(select(AutoSend).where(AutoSend.draft_id == draft_id).order_by(AutoSend.created_at.desc())).first()
+
+
+def _stopped(athena: Athena, draft: Draft) -> AutoSend | None:
+    """The plan a person cancelled, for a draft that still waits at that revision: its automatic send is stopped."""
+    plan = _plan(athena, draft.id)
+    stopped = draft.status == "pending" and plan is not None and plan.status == "cancelled" and plan.revision == draft.revision
+    return plan if stopped else None
 
 
 def _stop_send(athena: Athena, draft: Draft, person: Principal, note: str) -> str:
@@ -415,7 +455,8 @@ def _stop_send(athena: Athena, draft: Draft, person: Principal, note: str) -> st
 async def tick(athena: Athena, at: datetime | None = None) -> int:
     """The tick step: each snooze whose time has come ends. A draft that still waits at the snoozed revision gets a
     fresh card, posted like a new draft's; one that was decided, replaced or set aside meanwhile gets none. Either way
-    the snooze is forgotten first, so a tick that runs twice, or two at once, never bring one card back twice. Returns
+    the snooze is forgotten first, and only the tick that took it away goes on with it: a tick that runs twice, or two
+    at once (the loop's and one started by hand, in this process or another), never bring one card back twice. Returns
     how many cards came back. `at` is now."""
     if not cards.enabled(athena):
         return 0
@@ -426,8 +467,10 @@ async def tick(athena: Athena, at: datetime | None = None) -> int:
         if until is not None and until > at:
             continue
         with athena.db.session() as s:
-            s.execute(delete(KV).where(KV.namespace == SNOOZE_NS, KV.key == draft_id))
+            mine = s.execute(delete(KV).where(KV.namespace == SNOOZE_NS, KV.key == draft_id)).rowcount
             case = s.get(Case, str(kept.get("case_id") or "")) if until is not None else None
+        if not mine:
+            continue  # another tick took this one while this tick was posting a card: that tick brings it back
         if case is not None:
             hands_off.reason(athena, case, at)  # the ticket's hold for this snooze is over by now: asking lets go of it
         draft = athena.dispatcher.get(draft_id) if until is not None else None

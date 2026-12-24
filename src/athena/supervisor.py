@@ -45,7 +45,7 @@ class Supervisor:
         self.dispatcher = dispatcher
         self.org_id = config.organization_id
         self.on_resolved: list[Callable[[str, str], Any]] = []  # (case id, actor), once resolved with evidence
-        self.left_alone: Callable[[Case, datetime], Any] | None = None  # why a person has Athena leave a case alone (hands_off.py)
+        self.left_alone: Callable[..., Any] | None = None  # (case, at): why a person has Athena leave a case alone (hands_off.py)
         dispatcher.on_sent.append(self._on_sent)
         self.autosend = AutoSender(db, config, dispatcher)  # replies people let Athena send for them (features.auto_send)
         self.judge = judged.SupervisorJudge(db, config, jev)  # judgments only; answers nothing while its flag is off
@@ -142,7 +142,7 @@ class Supervisor:
                 if s.get(ScheduledJob, job.id).status != "pending":
                     continue  # an earlier job in this batch, or a new message, cancelled it
             try:
-                await self._run_job(job)
+                await self._run_job(job, at)
                 status = "done"
             except Exception:
                 log.exception("job %s failed", job.id)
@@ -153,7 +153,7 @@ class Supervisor:
                     j.status, j.done_at = status, now()
         return len(jobs)
 
-    async def _run_job(self, job: ScheduledJob) -> None:
+    async def _run_job(self, job: ScheduledJob, at: datetime) -> None:
         with self.db.session() as s:
             case = s.get(Case, job.case_id) if job.case_id else None
             customer = s.get(Customer, case.customer_id) if case and case.customer_id else None
@@ -170,6 +170,10 @@ class Supervisor:
                 skip = followups.skip_reason(s, s.get(Case, case.id))
             if skip is not None:  # spam, a newsletter or autoresponder, or nobody on the team ever replied (#86)
                 self.db.audit(self.org_id, "supervisor", "followup.skipped", case.id, stage=stage, reason=skip)
+                return
+            if self.left_alone is not None and (why := self.left_alone(case, at, handled=True)):
+                # A person skipped this ticket (hands_off.py): they handle it themselves, so Athena's follow-up is dropped.
+                self.db.audit(self.org_id, "supervisor", "followup.skipped", case.id, stage=stage, reason=str(why))
                 return
             if await self._followup_held(job, stage):
                 return

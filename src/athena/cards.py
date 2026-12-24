@@ -106,9 +106,14 @@ def remember(athena: Athena, draft_id: str, connector: str, channel: str, messag
 def forget(bot: Any, draft_id: str, channel: str, message_id: str) -> None:
     """This one message of `bot` is closed already, by whoever updated it (a click on its own button, ChatBot.decide).
     It is no longer one of the draft's remembered cards: the tick closes only the others, and never writes this one a
-    second time in other words."""
+    second time in other words. Not while the draft still waits (the first of two approvals an L5 action needs): what
+    the click wrote is not how that ends, so the message stays remembered and the tick closes it with what became of
+    the draft."""
     athena = bot.ctx.runtime
     if athena is None or not enabled(athena):
+        return
+    draft = athena.dispatcher.get(draft_id)
+    if draft is not None and draft.status == "pending":
         return
     cards = _cards(athena, draft_id)
     gone = (bot.name, str(channel), str(message_id))
