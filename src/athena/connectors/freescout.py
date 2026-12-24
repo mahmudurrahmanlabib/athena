@@ -480,9 +480,11 @@ class FreeScout(Connector):
         passed[cid] = [owner, str(conv.get("mailboxId") or "")]
         if told or not self._has_case(cid):
             return []
+        brought = self.brought_in_case(cid)
+        conv = self.published_only(conv) if brought else conv  # a hidden message is no wait here either (issue #180)
         turns = rest_turns(conv, holding_ids(self.ctx.db, self.name, cid))
         # A case brought in keeps an untimed wait here too (issue #180), as conversation_events does
-        status = status_event(self.name, conv, turns, reported, self.setting("user_id"), keep_untimed=self.brought_in_case(cid))
+        status = status_event(self.name, conv, turns, reported, self.setting("user_id"), keep_untimed=brought)
         return [status] if status is not None else []
 
     async def _poll_mailbox(self, mailbox: str | None, names: dict[str, str], state: dict[str, Any], seen: dict[str, int],

@@ -4007,6 +4007,7 @@ def test_a_quiet_brought_in_ticket_rated_sev1_reads_as_a_plain_rating_until_it_w
     assert got["queue"] == ("sev1", "Sev 1") if owner_sla else got["queue"] is None
     assert got["snap"] == ("sev1", True) and got["list"] == ("sev1", True)
     assert 'class="chip sev1"' not in got["page"] and "Urgent" not in got["inbox"]
+    assert 'writes again">Sev 1</span>' in got["page"]  # the case page's chip: the plain rating's words
 
     thread(fake, 11, "customer", minutes_ago=-1)  # the customer writes again
     fake.convs[11]["updatedAt"] = fake.stamp()
@@ -4139,3 +4140,129 @@ def test_the_late_queue_alert_reads_its_drafts_in_its_one_query(tmp_path, monkey
     assert observability._queue_alerts(athena, late) == []
     queue.add(athena, case_id=plain_id, kind="reply", level=3)
     assert [a.text for a in observability._queue_alerts(athena, late)] != []
+
+
+# ----- round fourteen ---------------------------------------------------------------------------------------------
+
+
+def test_an_unrated_quiet_ticket_reads_unrated_not_as_a_plain_rating(tmp_path, monkeypatch, fake):
+    """Should-fix 1: a brought-in ticket nobody has rated keeps reading "Unrated" (with owner_sla on) or its usual
+    "Normal": it is never shown as a plain rating, so the chat app and the console can't disagree about it."""
+    from athena.inbox_stats import open_cases
+    from athena.tools import case_snapshot
+    from test_approvals_e2e_r9 import signed_in
+
+    conversation(fake, 11, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    athena.config.features["owner_sla"] = True
+    bring(athena)
+    case = cases_by_ref(athena)["11"]
+    assert brought_in_quiet(case) and not case.severity_set_by
+    alex = athena.identity.get("alex")
+    row = {r["id"]: r for r in open_cases(athena, alex)[0]}[case.id]
+    assert (row["severity_words"], row["severity_tone"], row["severity_plain"]) == ("Unrated", "muted", False)
+    assert case_snapshot(athena, case.id)["case"]["severity_plain"] is False
+    web = signed_in(athena, "alex@example.com")
+    assert {r["id"]: r for r in web.get("/api/cases").json()}[case.id]["severity_plain"] is False
+    assert ">unrated</span>" in web.get(f"/cases/{case.id}").text
+
+
+def test_a_report_for_an_owner_left_out_takes_no_hidden_customer_message_as_a_wait(tmp_path, monkeypatch, fake):
+    """Nit 2: the team answered a brought-in ticket last. A customer message hidden in FreeScout is added, and the ticket
+    goes to an owner the connection leaves out: the poll's report for that owner takes no wait from the hidden message,
+    as the reads for an owner on the list don't."""
+    conversation(fake, 12, minutes_ago=900)
+    thread(fake, 12, "message", minutes_ago=800)
+    set_status(fake, 12, "pending", assignee=LEE)
+    conversation(fake, 13, minutes_ago=600)  # an active one, so the first poll has a place to start from
+    athena = build(tmp_path, monkeypatch, ack=False)
+    athena.connectors.get("freescout").settings["assignees"] = [-1, 12]
+    bring(athena)
+    poll(athena)  # the poll has its place: later ones read pending tickets too
+    case = cases_by_ref(athena)["12"]
+    assert (case.status, case.waiting_since) == ("awaiting_customer", None)
+    thread(fake, 12, "customer", minutes_ago=1, state="hidden")
+    set_status(fake, 12, "pending", assignee=SAM)
+    fake.convs[12]["updatedAt"] = fake.stamp()
+    poll(athena)
+    case = cases_by_ref(athena)["12"]
+    assert case.assignee is None or case.assignee == "sam"
+    assert (case.status, case.waiting_since, case.needs_attention) == ("awaiting_customer", None, False)
+
+
+def test_the_reopen_rule_asks_about_quiet_tickets_only_for_cases_it_would_flag_and_in_pieces(tmp_path, monkeypatch, fake):
+    """Nit 1: the reopen rule asks which cases are quiet brought-in tickets only for those it would flag (not one already
+    flagged), and asks in pieces, so a big bring-in stays under the database's limit on one query's values."""
+    from sqlalchemy import event, insert
+
+    from athena import riskflags
+    from athena.db_flags import CaseFlag
+    from athena.riskflags import RiskFlags
+
+    monkeypatch.setattr(riskflags, "QUIET_CHUNK", 100, raising=False)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    athena.config.features["risk_flags"] = True
+    org, t, n = athena.config.organization_id, now(), 1_000
+    with athena.db.session() as s:
+        s.execute(insert(Case), [{"id": f"case_q{i}", "org_id": org, "kind": "customer", "title": "Old", "status": "new",
+                                  "source": "freescout", "severity": "sev3", "severity_set_by": "athena",
+                                  "needs_attention": True, "waiting_since": t - timedelta(hours=10), "last_activity_at": t,
+                                  "created_at": t, "meta": {BROUGHT_IN: {"at": t.isoformat()}}} for i in range(n)])
+        s.execute(insert(Case), [{"id": "case_flagged", "org_id": org, "kind": "customer", "title": "Flagged", "status": "new",
+                                  "source": "manual", "created_at": t, "last_activity_at": t, "meta": {}}])
+        s.execute(insert(AuditEvent), [{"org_id": org, "case_id": cid, "actor": "athena", "action": "case.reopened", "detail": {},
+                                        "created_at": t} for cid in [f"case_q{i}" for i in range(n)] + ["case_flagged"] for _ in range(2)])
+        s.add(CaseFlag(org_id=org, case_id="case_flagged", type="at_risk", reason="r", evidence=["e"], source="person",
+                       created_by="alex"))
+    asked: list[str] = []
+    real = RiskFlags._quiet
+
+    def spy(s: Any, ids: Any) -> set[str]:
+        ids = list(ids)
+        asked.extend(ids)
+        return real(s, ids)
+
+    monkeypatch.setattr(RiskFlags, "_quiet", staticmethod(spy))
+    widest = [0]
+
+    def values(conn: Any, cursor: Any, statement: str, params: Any, context: Any, many: bool) -> None:
+        if "FROM cases" in statement and not many:
+            widest[0] = max(widest[0], len(params) if isinstance(params, (list, tuple, dict)) else 0)
+
+    event.listen(athena.db.engine, "before_cursor_execute", values)
+    try:
+        assert asyncio.run(athena.riskflags._reopens()) == 0
+    finally:
+        event.remove(athena.db.engine, "before_cursor_execute", values)
+    assert "case_flagged" not in asked and len(asked) == n
+    assert widest[0] <= 110  # a hundred case ids, and the few other values, a query
+    assert count(athena, CaseFlag) == 1 and audits(athena, "flag.held") == []
+
+    from athena.db_feedback import CsatResponse  # the low-score rule asks the same way
+
+    with athena.db.session() as s:
+        s.add(CsatResponse(org_id=org, case_id="case_flagged", token="tf", score=1, answered_at=now() - timedelta(minutes=1)))
+    asked.clear()
+    assert asyncio.run(athena.riskflags._low_scores(now())) == 0
+    assert "case_flagged" not in asked
+
+
+def test_the_late_queue_alert_judges_a_held_draft_by_its_own_case(tmp_path, monkeypatch, fake):
+    """Nit 3: a queued row whose case isn't its draft's (no normal path makes one) is judged by the draft's own case, as
+    the off-hours shift does: a draft held for a quiet brought-in ticket raises no late-queue alert either way."""
+    from athena import observability, queue
+
+    conversation(fake, 11, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    bring(athena)
+    quiet = cases_by_ref(athena)["11"].id
+    with athena.db.session() as s:
+        held = Draft(case_id=quiet, thread_key="held", kind="reply", body="Thanks for waiting.", content_hash="h",
+                     required_level=3, meta={NOTICE_HELD: "brought_in"})
+        other = Case(org_id=athena.config.organization_id, kind="customer", title="Other", status="new", source="manual")
+        s.add_all([held, other])
+        s.flush()
+        held_id, other_id = held.id, other.id
+    queue.add(athena, case_id=other_id, kind="reply", level=3, draft_id=held_id)
+    assert athena.offhours._held(next(r for r in queue.pending(athena) if r.draft_id == held_id))
+    assert observability._queue_alerts(athena, now() + timedelta(hours=5)) == []

@@ -221,7 +221,7 @@ export const sevCode = (sev) => String(sev || '').toUpperCase().replace('SEV', '
 // `plain`: Athena says to show it as a plain rating (a ticket brought in already waiting, not urgent yet; issue #180).
 export function Severity({ value, words, tone, plain }) {
   if (!value) return null;
-  if (plain) return html`<span class="pill" title=${sevCode(value)}>${sevCode(value)}</span>`;
+  if (plain) return html`<span class="pill" title=${sevCode(value)}>${words || sevCode(value)}</span>`;
   const [w, t] = SEVERITY[value] || [label(value), ''];
   return html`<span class=${cx('pill', tone ?? t)} title=${sevCode(value)}>${words || w}</span>`;
 }

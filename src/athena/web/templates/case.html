@@ -7,7 +7,7 @@
 <div class="cluster fx-case-chips">
   {% if c.link %}<a class="chip chip-ext" href="{{ c.link.url }}" target="_blank" rel="noopener" title="{{ c.link.title }}">{{ c.link.label }} ↗</a>{% endif %}
   <span class="chip{% if c.link %} muted{% endif %}" title="Athena's case id">{{ c.id }}</span><span class="chip">{{ c.kind }}</span><span class="chip">{{ c.status.replace('_',' ') }}</span>
-  <span class="chip {{ 'muted' if c.severity_plain else c.severity }}"{% if c.severity_plain %} title="Brought in already waiting: nothing is urgent until the customer writes again"{% endif %}>{{ c.severity if c.severity_set_by or c.kind != 'customer' else 'unrated' }}</span>{% if c.product %}<span class="chip">{{ c.product }}</span>{% endif %}
+  <span class="chip {{ 'muted' if c.severity_plain else c.severity }}"{% if c.severity_plain %} title="Brought in already waiting: nothing is urgent until the customer writes again"{% endif %}>{{ (c.severity|upper|replace('SEV', 'Sev ')) if c.severity_plain else (c.severity if c.severity_set_by or c.kind != 'customer' else 'unrated') }}</span>{% if c.product %}<span class="chip">{{ c.product }}</span>{% endif %}
   {% if c.channel %}<span class="chip">via {{ c.channel }}</span>{% endif %}
   {% if trace %}<a class="chip case-cost" href="#trace" title="What this case cost in model calls{% if trace.total.unpriced %}; {{ trace.total.unpriced }} without a known price{% endif %}">Cost ${{ '%.4f'|format(trace.total.cost_usd) }}</a>{% endif %}
   {% if c.mailbox %}<span class="chip" title="FreeScout mailbox">{{ c.mailbox }} mailbox</span>{% endif %}

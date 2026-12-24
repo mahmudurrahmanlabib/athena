@@ -152,9 +152,13 @@ def brought_in_quiet(case: Any) -> bool:
 def plain_severity(case: Any) -> str | None:
     """How a person sees the severity of a ticket brought in already waiting whose customer hasn't written since (issue
     #180): a plain rating ("Sev 1") in a muted tone, never "Urgent" or the bad tone, since nothing about it is urgent yet.
-    None for any other case: its usual words. The stored severity doesn't change; the model and integrations read it."""
+    None for any other case: its usual words. None too for a customer case nobody has rated (no `severity_set_by`): it
+    reads "Unrated" or its default's words, as before. The stored severity doesn't change; the model and integrations
+    read it."""
     if not brought_in_quiet(case) or not getattr(case, "severity", None):
         return None
+    if getattr(case, "kind", "customer") == "customer" and not getattr(case, "severity_set_by", None):
+        return None  # unrated: never a rating it wasn't given
     return str(case.severity).upper().replace("SEV", "Sev ")
 
 

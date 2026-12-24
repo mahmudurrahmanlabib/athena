@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, or_, select
@@ -21,7 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from .db import AuditEvent, Case, Customer, Message, now
 from .db_flags import CaseFlag
 from .events import OPEN_STATUSES
-from .helpdesk import brought_in_quiet, stored_before
+from .helpdesk import BROUGHT_IN, brought_in_quiet, stored_before
 from .owner_sla import send_private
 from .ownership import owner_now
 from .policy import Level
@@ -48,6 +49,7 @@ NEXT_STEPS = {
 }
 SEVERITY_RANK = {"sev1": 0, "sev2": 1, "sev3": 2, "sev4": 3}
 # The long-wait rule's reason starts with this. Its flags clear themselves and are announced once per tick, not each.
+QUIET_CHUNK = 500  # case ids per query when the rules ask which are quiet brought-in tickets (bind limits)
 LONG_WAIT = "The customer has waited"
 
 
@@ -338,8 +340,13 @@ class RiskFlags:
         """Of these cases, the tickets brought in already waiting whose customer hasn't written since (issue #180). A rule
         that reads the same history every round skips them, as `_long_waits` does: raise_flag would hold the flag back and
         audit that again every round."""
-        ids = sorted({i for i in case_ids if i})
-        return {c.id for c in s.scalars(select(Case).where(Case.id.in_(ids))) if brought_in_quiet(c)} if ids else set()
+        ids, quiet = sorted({i for i in case_ids if i}), set()
+        for n in range(0, len(ids), QUIET_CHUNK):  # in pieces, and only the cases with a bring-in mark, only what the rule reads
+            for cid, meta, waiting in s.execute(select(Case.id, Case.meta, Case.waiting_since).where(
+                    Case.id.in_(ids[n:n + QUIET_CHUNK]), Case.meta[(BROUGHT_IN, "at")].as_string().is_not(None))):
+                if brought_in_quiet(SimpleNamespace(meta=meta, waiting_since=waiting)):
+                    quiet.add(cid)
+        return quiet
 
     @staticmethod
     def _fresh(flagged: dict[str, datetime | None], case_id: str, evidence_at: datetime | None) -> bool:
@@ -360,7 +367,7 @@ class RiskFlags:
                 AuditEvent.org_id == self.org_id, AuditEvent.action == "case.reopened", AuditEvent.case_id.is_not(None))
                 .group_by(AuditEvent.case_id).having(func.count() >= n)).all()
             flagged = self._at_risk(s)
-            quiet = self._quiet(s, (c for c, _, _ in counts))
+            quiet = self._quiet(s, (c for c, _, last in counts if self._fresh(flagged, c, last)))
         raised = 0
         for case_id, count, last in counts:
             if case_id in quiet or not self._fresh(flagged, case_id, last):
@@ -380,7 +387,7 @@ class RiskFlags:
                 Case.org_id == self.org_id, CsatResponse.score.is_not(None), CsatResponse.score <= low,
                 CsatResponse.answered_at >= at - timedelta(days=30))).all()
             flagged = self._at_risk(s)
-            quiet = self._quiet(s, (c for c, _, _ in rows))
+            quiet = self._quiet(s, (c for c, _, answered in rows if self._fresh(flagged, c, answered)))
         raised = 0
         for case_id, score, answered in rows:
             if case_id in quiet or not self._fresh(flagged, case_id, answered):
