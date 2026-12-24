@@ -62,7 +62,8 @@ class FakeSlack:
         return [b for m, b in self.calls if m == method]
 
 
-def build(tmp_path, script: list[Any] | None = None, **slack: Any) -> tuple[Athena, Any, FakeSlack]:
+def build(tmp_path, script: list[Any] | None = None, features: dict[str, bool] | None = None,
+          **slack: Any) -> tuple[Athena, Any, FakeSlack]:
     cfg = make_config(
         tmp_path,
         reviewers=[
@@ -73,7 +74,7 @@ def build(tmp_path, script: list[Any] | None = None, **slack: Any) -> tuple[Athe
         connectors=[ConnectorConfig(type="fake", name="desk"),
                     ConnectorConfig(type="slack", name="slack", bot_token="xoxb-test", signing_secret=SECRET,
                                     channel="#support", alert_channel="#alerts", **slack)],
-        features={"slack_bot": True},
+        features={"slack_bot": True, **(features or {})},
     )
     athena = Athena(cfg, client=FakeClient(script or []))
     fake = FakeSlack()

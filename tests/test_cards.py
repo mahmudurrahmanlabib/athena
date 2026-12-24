@@ -1,0 +1,899 @@
+"""Approval cards in chat that keep up with their drafts (features.card_actions, cards.py). Slack as in test_slack.py."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from datetime import datetime, timedelta
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from athena import autosend, cards
+from athena.config import ConnectorConfig
+from athena.connectors.base import ConnectorSet
+from athena.connectors.chat_bot import MAX_BODY
+from athena.db import Approval, Case, Draft, Outbound, Product, now
+from athena.db_autosend import AutoSend
+from athena.dispatch import AUTO_SEND, IN_FLIGHT_GRACE, DispatchError
+from athena.events import SET_ASIDE, UNJUDGED
+from athena.helpdesk import parse_time
+from athena.profile import update_profile
+from athena.runtime import Athena
+from athena.web.app import create_app
+from test_mattermost import BASE as MATTERMOST
+from test_mattermost import FakeMattermost
+from test_slack import SECRET, FakeSlack, build, click, draft_on_case
+
+from conftest import message_event
+
+FLAG = "card_actions"
+NOON = datetime(2026, 12, 24, 6, 0)  # 12:00 in Dhaka, where these tests' team works
+
+
+def desk(tmp_path: Any, *, on: bool = True, features: dict[str, bool] | None = None, **slack: Any) -> tuple[Athena, Any, FakeSlack]:
+    """Athena with the Slack bot of test_slack.py, and the flag on unless `on` is False."""
+    return build(tmp_path, features={FLAG: on, **(features or {})}, **slack)
+
+
+def remembered(athena: Athena, draft_id: str) -> list[dict[str, Any]]:
+    return list(athena.db.kv_get(cards.NS, draft_id) or [])
+
+
+class Refusing(FakeSlack):
+    """Slack that takes a card and then refuses to change it (the message was deleted, the bot left the channel)."""
+
+    def __call__(self, r: httpx.Request) -> httpx.Response:
+        if r.url.path.endswith("/chat.update"):
+            self.calls.append(("chat.update", json.loads(r.content)))
+            return httpx.Response(200, json={"ok": False, "error": "message_not_found"})
+        return super().__call__(r)
+
+
+class Unreachable(FakeSlack):
+    """Slack that takes a card and then can't be reached to change it: no answer, or an answer that says "not now"."""
+
+    def __init__(self, how: Any) -> None:
+        super().__init__()
+        self.how = how
+
+    def __call__(self, r: httpx.Request) -> httpx.Response:
+        if r.url.path.endswith("/chat.update"):
+            self.calls.append(("chat.update", json.loads(r.content)))
+            if isinstance(self.how, int):
+                return httpx.Response(self.how, json={"ok": False})
+            raise self.how("no answer", request=r)
+        return super().__call__(r)
+
+
+def second_slack(athena: Athena, fake: FakeSlack | None = None, **settings: Any) -> tuple[Any, FakeSlack]:
+    """A second Slack bot beside the first: one person's DM (`threads: false`), where every card is its own message."""
+    cfg = ConnectorConfig(type="slack", name="dm", bot_token="xoxb-test", signing_secret=SECRET, channel="D0LENA", threads=False,
+                          **settings)
+    bot = ConnectorSet([cfg], athena.ctx).get("dm")
+    athena.connectors.add(bot)
+    fake = fake or FakeSlack()
+    bot._http = httpx.AsyncClient(transport=httpx.MockTransport(fake))
+    return bot, fake
+
+
+def mattermost(athena: Athena) -> tuple[Any, FakeMattermost]:
+    """A Mattermost bot beside the Slack one: another surface with its own cards."""
+    athena.config.features["mattermost_bot"] = True
+    cfg = ConnectorConfig(type="mattermost", name="mattermost", url=MATTERMOST, bot_token="mm-bot-token", channel="chsupport",
+                          action_token="act-secret", websocket=False)
+    bot = ConnectorSet([cfg], athena.ctx).get("mattermost")
+    athena.connectors.add(bot)
+    fake = FakeMattermost()
+    bot._http = httpx.AsyncClient(transport=httpx.MockTransport(fake))
+    return bot, fake
+
+
+def closed(update: dict[str, Any]) -> str:
+    """The one line a closed Slack card ends with. It has no buttons left."""
+    assert not any(b["type"] == "actions" for b in update["blocks"])
+    last = update["blocks"][-1]
+    assert last["type"] == "context"
+    return last["elements"][0]["text"]
+
+
+def buttons(card: dict[str, Any]) -> list[dict[str, Any]]:
+    return [e for b in card["blocks"] if b["type"] == "actions" for e in b["elements"]]
+
+
+def summary(card: dict[str, Any]) -> str:
+    return card["blocks"][0]["text"]["text"]
+
+
+async def approve(athena: Athena, d: Draft, *, by: str = "lead", via: str = "web") -> Draft:
+    return await athena.dispatcher.approve(d.id, by, revision=d.revision, content_hash=d.content_hash, via=via)
+
+
+def quiet(athena: Athena, case_id: str) -> None:
+    """Nothing on this case for the loop to work, so a whole tick starts no run."""
+    with athena.db.session() as s:
+        s.get(Case, case_id).needs_attention = False
+
+
+def key(d: Draft) -> str:
+    """What the Approve button of this draft's card carries."""
+    return f"{d.id}:{d.revision}:{d.content_hash[:16]}"
+
+
+async def draft_on_case_again(athena: Athena, n: int = 2) -> tuple[str, Draft]:
+    """Another customer's case with a waiting reply."""
+    case_id = (await athena.ingest(message_event(body="Site is slow", thread=f"t{n}", key=f"k{n}"))).case_id
+    d = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body="Hi, we cleared the cache.", case_id=case_id))
+    return case_id, d
+
+
+# ----- remembering --------------------------------------------------------------------------------------------------
+
+
+async def test_with_the_flag_on_a_posted_card_is_remembered(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    (card,) = remembered(athena, d.id)
+    assert (card["connector"], card["channel"], card["ts"]) == ("slack", "CSUP", "100.0002")
+    assert abs((now() - parse_time(card["at"])).total_seconds()) < 60
+    assert list(athena.db.kv_items(cards.NS)) == [d.id]  # the case's thread parent is no card
+
+
+async def test_with_the_flag_off_nothing_is_stored_and_the_card_is_the_same(tmp_path):
+    athena, bot, fake = desk(tmp_path, on=False)
+    _, d = await draft_on_case(athena)
+    assert athena.db.kv_items(cards.NS) == {}
+    before = fake.of("chat.postMessage")[-1]
+    await cards.announce(athena, d)  # with the flag off this module posts nothing either
+    assert len(fake.of("chat.postMessage")) == 2
+
+    athena.config.features[FLAG] = True
+    await cards.announce(athena, d)  # the same draft's card again, now with the flag on
+    after = fake.of("chat.postMessage")[-1]
+    assert len(fake.of("chat.postMessage")) == 3 and after == before
+    assert [c["ts"] for c in remembered(athena, d.id)] == ["100.0003"]
+
+
+async def test_a_notice_without_a_draft_is_not_remembered_as_a_card(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    case_id, d = await draft_on_case(athena)
+    # What a rework run that wrote nothing tells the team (rework._say_no_draft): kind "approval", no draft attached.
+    await athena.dispatcher.notify_team(f"No new draft on {case_id} \"Help\" after Lena Lead's reject.", case=case_id, kind="approval")
+    assert len(fake.of("chat.postMessage")) == 3
+    assert list(athena.db.kv_items(cards.NS)) == [d.id] and len(remembered(athena, d.id)) == 1
+
+
+def test_kv_items_lists_one_namespace(athena):
+    athena.db.kv_set("one", "a", {"n": 1})
+    athena.db.kv_set("one", "b", [2])
+    athena.db.kv_set("two", "a", "other")
+    assert athena.db.kv_items("one") == {"a": {"n": 1}, "b": [2]}
+    assert athena.db.kv_items("none") == {}
+
+
+# ----- settling: a card closes when its draft was decided somewhere else ---------------------------------------------
+
+
+@pytest.mark.parametrize("via, where", [("web", "the console"), ("api", "the console"), ("telegram", "Telegram"), ("cli", "the terminal")])
+async def test_a_draft_approved_elsewhere_closes_its_slack_card_and_says_who_and_where(tmp_path, via, where):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    await approve(athena, d, via=via)
+    assert await cards.settle(athena) == 1
+    (update,) = fake.of("chat.update")
+    assert (update["channel"], update["ts"]) == ("CSUP", "100.0002")
+    assert closed(update) == f"Approved by Lena Lead in {where} (r1): sent"
+    assert "Hi Priya, we re-ran the backup" in json.dumps(update["blocks"])  # the card still shows what was sent
+    assert athena.db.kv_items(cards.NS) == {}
+    assert await cards.settle(athena) == 0 and len(fake.of("chat.update")) == 1  # forgotten: never updated twice
+
+
+async def test_a_card_approved_on_slack_names_slack(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    await click(bot, "ULEAD", "athena_approve", key(d))
+    assert await cards.settle(athena) == 1
+    assert closed(fake.of("chat.update")[-1]) == "Approved by Lena Lead in Slack (r1): sent"
+
+
+async def test_a_draft_that_was_sent_automatically_closes_its_card_with_the_time(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    athena.config.timezone = "Asia/Dhaka"
+    _, d = await draft_on_case(athena)
+    await approve(athena, d, via=AUTO_SEND)
+    with athena.db.session() as s:  # the stored time, moved: sent at 08:15 UTC, a quarter past two in Dhaka
+        s.scalars(select(Outbound).where(Outbound.draft_id == d.id)).one().sent_at = datetime(2026, 12, 24, 8, 15)
+    assert cards.outcome_line(athena, athena.dispatcher.get(d.id), at=datetime(2026, 12, 24, 8, 16)) == "Sent automatically at 14:15"
+    assert await cards.settle(athena) == 1  # whenever this runs: the day is named once it is no longer that day
+    assert re.fullmatch(r"Sent automatically at (24 Dec )?14:15", closed(fake.of("chat.update")[-1]))
+
+
+async def test_a_card_closed_on_a_later_day_names_the_day_it_was_sent(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    athena.config.timezone = "Asia/Dhaka"
+    _, d = await draft_on_case(athena)
+    await approve(athena, d, via=AUTO_SEND)
+    with athena.db.session() as s:  # sent at 19:30 UTC, which is 01:30 on the 25th in Dhaka
+        s.scalars(select(Outbound).where(Outbound.draft_id == d.id)).one().sent_at = datetime(2026, 12, 24, 19, 30)
+    assert cards.outcome_line(athena, athena.dispatcher.get(d.id), at=datetime(2026, 12, 24, 19, 31)) == "Sent automatically at 01:30"
+    assert cards.outcome_line(athena, athena.dispatcher.get(d.id), at=datetime(2026, 12, 26, 3, 0)) == "Sent automatically at 25 Dec 01:30"
+
+
+async def test_a_rejected_drafts_card_says_who_and_why_with_contact_details_hidden(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    said = "Ask which plan.\nShe wrote from priya@example.com and +1 555 123 4567. " + "x" * 300
+    await athena.dispatcher.reject(d.id, "lead", note=said, via="web")
+    assert await cards.settle(athena) == 1
+    line = closed(fake.of("chat.update")[-1])
+    assert line.startswith("Rejected by Lena Lead: Ask which plan. She wrote from [email] and [phone]. xxx")
+    assert len(line) == len("Rejected by Lena Lead: ") + 200 and line.endswith("…")
+
+    _, other = await draft_on_case_again(athena)
+    await athena.dispatcher.reject(other.id, "lead", via="web")
+    await cards.settle(athena)
+    assert closed(fake.of("chat.update")[-1]) == "Rejected by Lena Lead: no reason given"
+
+
+async def test_a_replaced_drafts_card_names_the_revision_and_the_person_who_edited_it(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    newer = athena.dispatcher.edit(d.id, body="Hi Priya, fixed for good.", editor="lead")
+    assert await cards.settle(athena) == 1
+    update = fake.of("chat.update")[-1]
+    assert update["ts"] == "100.0002" and closed(update) == f"Replaced by r{newer.revision} (edited by Lena Lead)"
+    assert "re-ran the backup" in json.dumps(update["blocks"])  # the card it closes is the old revision's
+
+
+async def test_a_replaced_drafts_card_says_when_the_customer_wrote_again(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    case_id, d = await draft_on_case(athena)
+    await athena.ingest(message_event(body="It failed again last night", key="m2"))  # intake sets the waiting draft aside
+    assert SET_ASIDE in athena.dispatcher.get(d.id).meta
+    newer = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body="Hi Priya, we found the cause.",
+                                                                          case_id=case_id))
+    assert await cards.settle(athena) == 1
+    assert closed(fake.of("chat.update")[-1]) == f"Replaced by r{newer.revision}: the customer wrote again"
+    assert [c["ts"] for c in remembered(athena, newer.id)] == ["100.0003"] and list(athena.db.kv_items(cards.NS)) == [newer.id]
+
+
+async def test_a_draft_the_customer_overtook_closes_its_card_before_a_new_one_is_written(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    await athena.ingest(message_event(body="It failed again last night", key="m2"))
+    assert await cards.settle(athena) == 1
+    assert closed(fake.of("chat.update")[-1]) == "No longer waiting: the customer wrote again"
+
+
+async def test_a_dismissed_drafts_card_says_who_dismissed_it_and_why(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    athena.recheck.dismiss([d.id], actor="lead", reason="I'll call her on +1 555 123 4567 myself", via="web")
+    assert await cards.settle(athena) == 1
+    assert closed(fake.of("chat.update")[-1]) == "Dismissed by Lena Lead: I'll call her on [phone] myself"
+
+
+async def test_a_withdrawn_drafts_card_says_why(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    case_id, d = await draft_on_case(athena)
+    athena.dispatcher.withdraw(d.id, actor="athena", code="answered", reason="Sam already answered this in the helpdesk", via="send")
+    # A newer draft on the same thread does not make the withdrawn one "replaced": it left review before that.
+    await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body="Hi Priya, one more thing.", case_id=case_id))
+    assert await cards.settle(athena) == 1
+    assert closed(fake.of("chat.update")[-1]) == "Withdrawn: Sam already answered this in the helpdesk"
+
+
+async def test_a_failed_send_closes_the_card_and_never_claims_nothing_was_sent_when_that_is_unknown(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    athena.connectors.get("desk").fail_next = True
+    with pytest.raises(DispatchError):
+        await approve(athena, d)
+    assert athena.dispatcher.get(d.id).status == "failed"
+    assert cards.outcome_line(athena, athena.dispatcher.get(d.id)) == "Not sent: delivery failed. The console has the details."
+    with athena.db.session() as s:  # the helpdesk never said whether it arrived (DeliveryUnknown)
+        s.scalars(select(Outbound).where(Outbound.draft_id == d.id)).one().status = "unknown"
+    assert await cards.settle(athena) == 1
+    assert closed(fake.of("chat.update")[-1]) == ("Not confirmed: it may or may not have reached the customer. Check the conversation "
+                                                  "before sending again.")
+
+
+async def test_any_other_end_says_the_status(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    with athena.db.session() as s:
+        s.get(Draft, d.id).status = "superseded"  # set aside with nothing that says why or by what
+    assert await cards.settle(athena) == 1
+    assert closed(fake.of("chat.update")[-1]) == "No longer waiting (superseded)."
+
+
+async def test_a_pending_drafts_card_is_not_touched(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    before = remembered(athena, d.id)
+    assert await cards.settle(athena) == 0
+    assert fake.of("chat.update") == [] and remembered(athena, d.id) == before
+
+
+async def test_an_approved_draft_on_its_way_out_keeps_its_card_until_it_is_known_how_it_ended(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    with athena.db.session() as s:  # approved a moment ago, the delivery still in flight
+        row = s.get(Draft, d.id)
+        row.status = "approved"
+        s.add(Approval(draft_id=d.id, revision=d.revision, content_hash=d.content_hash, approver="lead", decision="approve", via="web"))
+    assert await cards.settle(athena) == 0 and fake.of("chat.update") == [] and len(remembered(athena, d.id)) == 1
+    # Still approved and unsent long after: it will not go out by itself, so the card stops asking.
+    assert await cards.settle(athena, at=now() + IN_FLIGHT_GRACE + timedelta(minutes=1)) == 1
+    assert closed(fake.of("chat.update")[-1]) == "No longer waiting (approved)."
+
+
+async def test_a_draft_the_callback_may_put_back_keeps_its_card_while_that_is_decided(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    case_id, d = await draft_on_case(athena)
+    await athena.ingest(message_event(body="Any update?", key="m2"))
+    with athena.db.session() as s:  # alone mode: the callback has not judged this message yet (events.note_unjudged)
+        case = s.get(Case, case_id)
+        case.meta = {**case.meta, UNJUDGED: [{"id": "msg_1", "at": now().isoformat()}]}
+    assert await cards.settle(athena) == 0 and fake.of("chat.update") == []
+    with athena.db.session() as s:  # judged: new information, so the draft stays set aside
+        case = s.get(Case, case_id)
+        case.meta = {k: v for k, v in case.meta.items() if k != UNJUDGED}
+    assert await cards.settle(athena) == 1
+
+
+async def test_two_cards_of_one_draft_on_two_chat_connectors_are_both_closed(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    mm, posts = mattermost(athena)
+    _, d = await draft_on_case(athena)
+    assert [(c["connector"], c["channel"], c["ts"]) for c in remembered(athena, d.id)] == [("slack", "CSUP", "100.0002"),
+                                                                                         ("mattermost", "chsupport", "post2")]
+    await approve(athena, d)
+    assert await cards.settle(athena) == 2
+    assert closed(fake.of("chat.update")[-1]) == "Approved by Lena Lead in the console (r1): sent"
+    (patch,) = posts.of("PUT", "/posts/post2/patch")
+    (attachment,) = patch["props"]["attachments"]
+    assert "actions" not in attachment and attachment["text"].endswith("Approved by Lena Lead in the console (r1): sent")
+    assert athena.db.kv_items(cards.NS) == {}
+
+
+async def test_a_discord_card_in_its_cases_thread_is_closed_where_it_lives(tmp_path):
+    import test_discord as discord
+
+    athena, bot, chat, _, case = await discord.asked(tmp_path, features={"discord_bot": True, FLAG: True})
+    d = await discord.drafted(athena, case.id)
+    (shown,) = [m for msgs in chat.messages.values() for m in msgs if m.get("components") and "Approval needed" in m["content"]]
+    assert chat.channels[shown["channel_id"]]["parent_id"] == discord.TEAM  # the card went into the case's own thread
+    assert [(c["connector"], c["channel"], c["ts"]) for c in remembered(athena, d.id)] == [
+        ("discord-bot", shown["channel_id"], shown["id"])]
+    await approve(athena, d)
+    assert await cards.settle(athena) == 1
+    ((path, patch),) = [(p, b) for m, p, b in chat.calls if m == "PATCH"]
+    assert path == f"/channels/{shown['channel_id']}/messages/{shown['id']}"  # a thread's messages are reached through the thread
+    assert patch["components"] == [] and patch["content"].endswith("Approved by Lena Lead in the console (r1): sent")
+    assert athena.db.kv_items(cards.NS) == {}
+
+
+async def test_a_card_slack_refuses_to_update_is_tried_three_times_and_the_others_still_close(tmp_path, caplog):
+    athena, bot, fake = desk(tmp_path)
+    dm, refusing = second_slack(athena, Refusing())
+    case_id, d = await draft_on_case(athena)
+    await athena.dispatcher.reject(d.id, "lead", note="No", via="web")
+    quiet(athena, case_id)
+    with caplog.at_level(logging.WARNING, logger="athena.cards"):
+        stats = await athena.tick()  # the whole tick: the step is there, and a card that fails does not break it
+        assert stats["cards"] == 1 and "cards" not in (athena.db.kv_get("health", "tick_errors") or {})
+        assert closed(fake.of("chat.update")[-1]) == "Rejected by Lena Lead: No" and len(refusing.of("chat.update")) == 1
+        assert [(c["connector"], c["failures"]) for c in remembered(athena, d.id)] == [("dm", 1)]
+        assert await cards.settle(athena) == 0
+        assert [(c["connector"], c["failures"]) for c in remembered(athena, d.id)] == [("dm", 2)]
+        assert await cards.settle(athena) == 0  # the third failure: the card is given up
+        assert athena.db.kv_items(cards.NS) == {} and len(refusing.of("chat.update")) == 3
+        assert await cards.settle(athena) == 0
+    assert len(refusing.of("chat.update")) == 3 and len(fake.of("chat.update")) == 1
+    said = [r.getMessage() for r in caplog.records if r.name == "athena.cards"]
+    assert len(said) == 3 and all(d.id in line and "dm" in line and "\n" not in line for line in said)
+    assert "Priya" not in caplog.text and "backup" not in caplog.text  # no customer text, no draft text
+
+
+@pytest.mark.parametrize("how", [httpx.ConnectTimeout, httpx.ReadTimeout, 503, 429])
+async def test_while_slack_cannot_be_reached_its_cards_wait_and_it_is_tried_once_a_tick(tmp_path, how, caplog):
+    athena, bot, fake = desk(tmp_path)
+    dm, away = second_slack(athena, Unreachable(how))
+    _, d = await draft_on_case(athena)
+    _, other = await draft_on_case_again(athena)
+    await approve(athena, d)
+    await approve(athena, other)
+    with caplog.at_level(logging.WARNING, logger="athena.cards"):
+        for _ in range(4):  # longer than a refused card is given: an outage is not the card's fault
+            await cards.settle(athena)
+    assert len(fake.of("chat.update")) == 2  # the channel's own cards closed on the first tick
+    assert len(away.of("chat.update")) == 4  # one try a tick, not one per card: a Slack that hangs must not hold the tick up
+    assert [(c["connector"], c.get("failures")) for c in remembered(athena, d.id) + remembered(athena, other.id)] == [("dm", None)] * 2
+    said = [r.getMessage() for r in caplog.records if r.name == "athena.cards"]
+    assert len(said) == 4 and all("dm" in line and "Priya" not in line for line in said)
+
+    working = FakeSlack()
+    dm._http = httpx.AsyncClient(transport=httpx.MockTransport(working))  # Slack is back
+    assert await cards.settle(athena) == 2 and athena.db.kv_items(cards.NS) == {}
+    assert closed(working.of("chat.update")[-1]) == "Approved by Lena Lead in the console (r1): sent"
+
+
+async def test_a_card_whose_connector_is_gone_is_given_up_after_three_ticks(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    dm, direct = second_slack(athena)
+    _, d = await draft_on_case(athena)
+    athena.connectors.remove("dm")
+    await approve(athena, d)
+    assert await cards.settle(athena) == 1 and [c["connector"] for c in remembered(athena, d.id)] == ["dm"]
+    await cards.settle(athena)
+    await cards.settle(athena)
+    assert athena.db.kv_items(cards.NS) == {} and direct.of("chat.update") == []
+
+
+async def test_cards_older_than_seven_days_are_dropped_without_an_update(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    await approve(athena, d)
+    assert await cards.settle(athena, at=now() + timedelta(days=7, minutes=1)) == 0
+    assert fake.of("chat.update") == [] and athena.db.kv_items(cards.NS) == {}
+
+
+async def test_a_tick_updates_at_most_twenty_cards_and_the_rest_follow(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    for _ in range(24):  # the same draft shown again and again
+        await cards.announce(athena, d)
+    assert len(remembered(athena, d.id)) == 25
+    await approve(athena, d)
+    assert await cards.settle(athena) == 20 and len(remembered(athena, d.id)) == 5
+    assert await cards.settle(athena) == 5 and athena.db.kv_items(cards.NS) == {}
+
+
+async def test_with_the_flag_off_the_tick_updates_nothing(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    case_id, d = await draft_on_case(athena)
+    await approve(athena, d)
+    quiet(athena, case_id)
+    athena.config.features[FLAG] = False
+    stats = await athena.tick()
+    assert "cards" not in stats and fake.of("chat.update") == [] and len(remembered(athena, d.id)) == 1
+    assert await cards.settle(athena) == 0 and fake.of("chat.update") == []
+
+
+async def test_a_draft_that_is_gone_is_forgotten(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    cards.remember(athena, "drf_gone", "slack", "CSUP", "100.0009")
+    assert await cards.settle(athena) == 0
+    assert fake.of("chat.update") == [] and athena.db.kv_items(cards.NS) == {}
+
+
+# ----- closing a card now, and moving it to another draft --------------------------------------------------------------
+
+
+async def test_close_updates_the_cards_at_once_and_forgets_them(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    mm, posts = mattermost(athena)
+    _, d = await draft_on_case(athena)
+    await cards.close(athena, d.id, "Skipped by Lena Lead <!channel>. Athena leaves this ticket to you.")
+    (update,) = fake.of("chat.update")
+    assert update["ts"] == "100.0002" and closed(update) == "Skipped by Lena Lead &lt;!channel&gt;. Athena leaves this ticket to you."
+    assert len(posts.of("PUT", "/posts/post2/patch")) == 1
+    assert athena.db.kv_items(cards.NS) == {}
+    assert athena.dispatcher.get(d.id).status == "pending"  # closing a card decides nothing about its draft
+
+    await cards.close(athena, d.id, "Skipped by Lena Lead.")  # the click arrived twice
+    assert len(fake.of("chat.update")) == 1 and len(posts.of("PUT", "/posts/post2/patch")) == 1
+
+
+async def test_a_card_closed_without_words_still_loses_its_buttons(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    await cards.close(athena, d.id, " ")
+    assert closed(fake.of("chat.update")[-1]) == "No longer waiting." and athena.db.kv_items(cards.NS) == {}
+
+
+async def test_two_closes_at_the_same_moment_update_the_card_once(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+
+    async def slack_takes_a_moment(r: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0)  # the second close gets its turn while the first one's update is on its way
+        return fake(r)
+
+    bot._http = httpx.AsyncClient(transport=httpx.MockTransport(slack_takes_a_moment))
+    await asyncio.gather(cards.close(athena, d.id, "Skipped by Lena Lead."), cards.close(athena, d.id, "Skipped by Lena Lead."))
+    assert len(fake.of("chat.update")) == 1 and athena.db.kv_items(cards.NS) == {}
+
+
+async def test_a_card_that_could_not_be_closed_stays_for_the_tick_to_close(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    dm, refusing = second_slack(athena, Refusing())
+    _, d = await draft_on_case(athena)
+    athena.recheck.dismiss([d.id], actor="lead", reason="I'll handle it myself", via="slack")
+    await cards.close(athena, d.id, "Skipped by Lena Lead.")
+    assert closed(fake.of("chat.update")[-1]) == "Skipped by Lena Lead."
+    assert [(c["connector"], c["failures"]) for c in remembered(athena, d.id)] == [("dm", 1)]
+    working = FakeSlack()
+    dm._http = httpx.AsyncClient(transport=httpx.MockTransport(working))  # Slack answers again
+    assert await cards.settle(athena) == 1
+    assert closed(working.of("chat.update")[-1]) == "Dismissed by Lena Lead: I'll handle it myself"
+    assert athena.db.kv_items(cards.NS) == {}
+
+
+async def test_with_the_flag_off_close_updates_nothing(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    athena.config.features[FLAG] = False
+    await cards.close(athena, d.id, "Skipped by Lena Lead.")
+    assert fake.of("chat.update") == [] and len(remembered(athena, d.id)) == 1
+
+
+async def test_repoint_moves_a_drafts_cards_to_another_draft_and_refresh_shows_it_there(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    newer = athena.dispatcher.edit(d.id, body="Hi Priya, fixed for good.", editor="lead")
+    cards.repoint(athena, d.id, newer.id)
+    assert remembered(athena, d.id) == [] and [c["ts"] for c in remembered(athena, newer.id)] == ["100.0002"]
+    cards.repoint(athena, d.id, newer.id)  # twice: nothing is left to move
+    assert [c["ts"] for c in remembered(athena, newer.id)] == ["100.0002"]
+
+    assert await cards.refresh(athena, newer.id) == 1  # the same message now shows the new revision
+    (update,) = fake.of("chat.update")
+    assert update["ts"] == "100.0002" and "fixed for good" in json.dumps(update["blocks"])
+    assert buttons(update)[0]["value"] == key(newer)
+    assert await cards.settle(athena) == 0 and len(fake.of("chat.update")) == 1  # up to date: the tick leaves it alone
+
+
+async def test_a_repointed_card_nobody_refreshed_is_brought_up_to_date_by_the_tick(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    newer = athena.dispatcher.edit(d.id, body="Hi Priya, fixed for good.", editor="lead")
+    cards.repoint(athena, d.id, newer.id)
+    assert await cards.settle(athena) == 1
+    (update,) = fake.of("chat.update")
+    assert buttons(update)[0]["value"] == key(newer)
+    assert await cards.settle(athena) == 0 and len(fake.of("chat.update")) == 1
+
+
+async def test_refresh_leaves_a_decided_drafts_cards_to_settle(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    await approve(athena, d)
+    assert await cards.refresh(athena, d.id) == 0 and fake.of("chat.update") == []  # buttons are never put back on it
+
+
+# ----- a draft edited in the console gets a card ----------------------------------------------------------------------
+
+
+def form_token(client: TestClient, draft_id: str) -> str:
+    """Lena's form token, from the page of a draft that waits (it is hers, not the draft's)."""
+    found = re.search(r'name="token" value="([^"]+)"', client.get(f"/drafts/{draft_id}", auth=("lead", "t")).text)
+    assert found, "no form token on the page"
+    return found.group(1)
+
+
+def edit_in_the_console(client: TestClient, path: str, draft_id: str, body: str, token: str) -> int:
+    """Edit a draft through the JSON API or the console's own form. 200 when it was saved, 409 when it was refused."""
+    if path == "api":
+        return client.post(f"/api/drafts/{draft_id}/edit", json={"body": body}, auth=("lead", "t")).status_code
+    r = client.post(f"/ui/drafts/{draft_id}/edit", data={"body": body, "token": token}, auth=("lead", "t"), follow_redirects=False)
+    assert r.status_code == 303
+    return 409 if "error=" in r.headers["location"] else 200
+
+
+@pytest.mark.parametrize("path", ["api", "ui"])
+def test_a_draft_edited_in_the_console_gets_a_card_for_its_new_revision(tmp_path, path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = asyncio.run(draft_on_case(athena))
+    with TestClient(create_app(athena, run_loop=False)) as client:
+        token = form_token(client, d.id)
+        assert edit_in_the_console(client, path, d.id, "Hi Priya, fixed for good.", token) == 200
+        with athena.db.session() as s:
+            newer = s.scalars(select(Draft).where(Draft.thread_key == d.thread_key, Draft.status == "pending")).one()
+        card = fake.of("chat.postMessage")[-1]
+        assert len(fake.of("chat.postMessage")) == 3 and card["thread_ts"] == "100.0001"  # in the case's thread, like the first
+        assert f"draft {newer.id} r2" in card["text"] and "fixed for good" in json.dumps(card["blocks"])
+        assert buttons(card)[0]["value"] == key(newer)
+        assert [c["ts"] for c in remembered(athena, newer.id)] == ["100.0003"]
+        assert edit_in_the_console(client, path, d.id, "Too late.", token) == 409  # the old revision can't be edited again
+        assert len(fake.of("chat.postMessage")) == 3  # and a refused edit posts nothing
+        assert asyncio.run(cards.settle(athena)) == 1  # the tick closes the old revision's card
+    update = fake.of("chat.update")[-1]
+    assert update["ts"] == "100.0002" and closed(update) == "Replaced by r2 (edited by Lena Lead)"
+
+
+@pytest.mark.parametrize("path", ["api", "ui"])
+def test_with_the_flag_off_an_edit_in_the_console_posts_no_card(tmp_path, path):
+    athena, bot, fake = desk(tmp_path, on=False)
+    _, d = asyncio.run(draft_on_case(athena))
+    with TestClient(create_app(athena, run_loop=False)) as client:
+        assert edit_in_the_console(client, path, d.id, "Hi Priya, fixed for good.", form_token(client, d.id)) == 200
+    assert len(fake.of("chat.postMessage")) == 2 and athena.db.kv_items(cards.NS) == {}
+
+
+# ----- what a card says besides the draft ------------------------------------------------------------------------------
+
+
+async def first_reply(athena: Athena, case_id: str, body: str, at: datetime) -> Draft:
+    """The fixed first reply in Lena's name, sent without a click (first_reply.py), at a time the test knows."""
+    d = athena.dispatcher.create_draft(kind="ack", body=body, case_id=case_id, created_by="policy:first_reply",
+                                       meta={"act_as": "lead", "stage": "first"})
+    await approve(athena, d, via=AUTO_SEND)
+    with athena.db.session() as s:
+        s.scalars(select(Outbound).where(Outbound.draft_id == d.id)).one().sent_at = at
+    return d
+
+
+def wrote_at(athena: Athena, case_id: str, at: datetime) -> None:
+    """When the customer last wrote, moved to a time the test knows."""
+    with athena.db.session() as s:
+        s.get(Case, case_id).last_inbound_at = at
+
+
+async def test_a_card_says_what_the_customer_was_already_told(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    athena.config.timezone = "Asia/Dhaka"
+    case_id = (await athena.ingest(message_event(body="Backups fail"))).case_id
+    wrote_at(athena, case_id, datetime(2026, 12, 24, 5, 0))
+    await first_reply(athena, case_id, "Hi Priya, thanks for writing.", datetime(2026, 12, 24, 5, 10))
+    await first_reply(athena, case_id, "Hi Priya,\n\nI'm looking into it.\nUrgent? Call +1 555 123 4567 or write to help@example.com.",
+                      datetime(2026, 12, 24, 5, 30))
+    d = athena.dispatcher.create_draft(kind="reply", body="Hi Priya, the backup ran.", case_id=case_id)
+    described = athena.dispatcher.describe(d)
+    told = "“Hi Priya, I'm looking into it. Urgent? Call [phone] or write to [email].”"  # the latest one, on one line
+    assert cards.lines(athena, described, at=NOON) == [f"Customer was told 11:30: {told}"]
+    assert cards.lines(athena, described, at=NOON + timedelta(days=1)) == [f"Customer was told 24 Dec 11:30: {told}"]
+    wrote_at(athena, case_id, datetime(2026, 12, 24, 5, 45))  # they wrote again: nothing they were told answers that
+    assert cards.lines(athena, described, at=NOON) == []
+
+
+async def test_what_the_customer_was_told_is_cut_at_200_characters(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    case_id = (await athena.ingest(message_event(body="Backups fail"))).case_id
+    await first_reply(athena, case_id, "word " * 100, now())
+    d = athena.dispatcher.create_draft(kind="reply", body="Hi Priya, the backup ran.", case_id=case_id)
+    (line,) = cards.lines(athena, athena.dispatcher.describe(d))
+    quoted = line.split(": “", 1)[1].removesuffix("”")
+    assert len(quoted) == 200 and quoted.endswith("word…")
+    await first_reply(athena, case_id, " \n ", now() + timedelta(seconds=1))  # a later message with no words: nothing to quote
+    assert cards.lines(athena, athena.dispatcher.describe(d)) == []
+
+
+async def test_the_line_is_on_the_card_under_the_reviewer_note(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    case_id = (await athena.ingest(message_event(body="Backups fail"))).case_id
+    await first_reply(athena, case_id, "Hi Priya, I'm on it. Mail help@example.com if it is <urgent>.", now())
+    await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body="Hi Priya, the backup ran.", case_id=case_id,
+                                                                  internal_summary="Backup fixed"))
+    lines = summary(fake.of("chat.postMessage")[-1]).split("\n")
+    assert lines[-2] == "Reviewer note: Backup fixed"
+    said = r"“Hi Priya, I'm on it\. Mail \[email\] if it is &lt;urgent&gt;\.”"
+    assert re.fullmatch(rf"Customer was told (\d+ \w+ )?\d\d:\d\d: {said}", lines[-1])  # the day too, should midnight fall in between
+
+
+async def test_a_card_never_quotes_its_own_draft_as_what_the_customer_was_told(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    await approve(athena, d)
+    assert cards.lines(athena, athena.dispatcher.describe(athena.dispatcher.get(d.id))) == []
+    await cards.settle(athena)
+    assert "Customer was told" not in json.dumps(fake.of("chat.update")[-1])
+
+
+async def test_a_card_says_when_its_draft_sends_itself_or_why_auto_send_held_it(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    athena.config.timezone = "Asia/Dhaka"
+    case_id, d = await draft_on_case(athena)
+    described = athena.dispatcher.describe(d)
+    assert cards.lines(athena, described, at=NOON) == []  # auto-send never looked at it
+
+    def held(reason: str, detail: str, **about: Any) -> None:
+        athena.db.audit("test", "athena", "autosend.held", case_id, user_id="lead", mode="all", reason=reason, detail=detail,
+                        **{"draft_id": d.id, "revision": d.revision, **about})
+
+    held("low_confidence", "55% is under 80%.", revision=d.revision + 1)  # about another revision
+    held("flagged", "Flags: vip.", draft_id="drf_another")  # about another draft on the case
+    assert cards.lines(athena, described, at=NOON) == []
+    held("low_confidence", "55% is under 80%.")
+    assert cards.lines(athena, described, at=NOON) == ["Auto-send held: Athena isn't sure enough of this reply."]
+    held("customer_risk", "The customer wrote: I want my money back")  # the latest entry counts, and only its sentence
+    assert cards.lines(athena, described, at=NOON) == ["Auto-send held: The customer wrote about a refund, a cancellation or legal action."]
+
+    with athena.db.session() as s:
+        s.add(AutoSend(org_id="test", draft_id=d.id, revision=d.revision, content_hash=d.content_hash, case_id=case_id, user_id="lead",
+                       mode="all", due_at=datetime(2026, 12, 24, 6, 1)))
+    assert cards.lines(athena, described, at=NOON) == ["Sends itself at 12:01"]
+
+
+async def test_a_card_says_what_it_was_reworked_from(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    case_id, old = await draft_on_case(athena)
+    await athena.dispatcher.reject(old.id, "lead", note="Shorter", via="web")
+    asked = "Shorter, and ask priya@example.com\nwhich plan she is on"
+    new = await athena.dispatcher.submit(athena.dispatcher.create_draft(
+        kind="reply", body="Hi Priya, which plan are you on?", case_id=case_id, meta={"rework_of": old.id, "rework_note": asked}))
+    assert summary(fake.of("chat.postMessage")[-1]).endswith("\nReworked from r1: Shorter, and ask [email] which plan she is on")
+
+    await athena.dispatcher.reject(new.id, "lead", via="web")  # no reason given this time
+    await athena.dispatcher.submit(athena.dispatcher.create_draft(
+        kind="reply", body="Hi Priya, are you on Pro?", case_id=case_id, meta={"rework_of": new.id, "rework_note": ""}))
+    assert summary(fake.of("chat.postMessage")[-1]).endswith("\nReworked after a reject")
+
+
+async def test_a_card_with_nothing_to_say_has_no_extra_lines(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    assert cards.lines(athena, athena.dispatcher.describe(d)) == []
+    assert summary(fake.of("chat.postMessage")[-1]).split("\n")[-1] == "Reviewer note: Backup fixed"
+
+
+async def test_every_extra_line_is_masked_and_escaped_on_the_card_whoever_wrote_it(tmp_path):
+    athena, bot, fake = build(tmp_path, threads=False, show_contact_details=True)  # even where the reply itself is shown whole
+    _, d = await draft_on_case(athena)
+    described = {**athena.dispatcher.describe(d), "card_lines": ["Call priya@example.com <!channel>"]}
+    assert bot.card_text(described)[0].endswith("\nCall [email] &lt;!channel&gt;")
+    # The way to the ticket where it lives stays the summary's last line.
+    linked = {**described, "case_link": {"url": "https://desk.example.com/conversation/7", "label": "#7", "title": "Open in FreeScout"}}
+    assert bot.card_text(linked)[0].split("\n")[-2:] == ["Call [email] &lt;!channel&gt;",
+                                                         "<https://desk.example.com/conversation/7|Open in FreeScout: #7>"]
+
+
+async def test_a_long_reviewer_note_gives_way_to_the_cards_lines(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    case_id, old = await draft_on_case(athena)
+    await athena.dispatcher.reject(old.id, "lead", note="Shorter", via="web")
+    await athena.dispatcher.submit(athena.dispatcher.create_draft(
+        kind="reply", body="Hi Priya, which plan are you on?", case_id=case_id, internal_summary="n" * 4000,
+        meta={"rework_of": old.id, "rework_note": "w" * 400}))
+    shown = summary(fake.of("chat.postMessage")[-1])
+    line = "Reworked from r1: " + "w" * 199 + "…"
+    assert shown.endswith("\n" + line)  # whole, inside what Slack shows of one block
+    note = next(x for x in shown.split("\n") if x.startswith("Reviewer note: "))
+    assert len(note) == len("Reviewer note: ") + 2000 - len(line) - 1 and len(shown) < 2900
+
+
+ANSWER = "Hi Priya,\n\nYou can reset it from Settings, Account, Reset password. The link in the email works once."
+CHECKED = {"verification": {"revision": 1, "status": "verified", "counts": {"supported": 1, "unsupported": 0, "unverifiable": 0}}}
+
+
+async def lets_athena_send(tmp_path: Any, person: str = "all") -> tuple[Athena, Any, FakeSlack, str]:
+    """Lena lets Athena send for her on Klasio (features.auto_send) and owns a new ticket there. Returns the case too."""
+    athena, bot, fake = desk(tmp_path, features={"accounts": True, "auto_send": True})
+    athena.products.sync(["Klasio"])
+    with athena.db.session() as s:
+        s.get(Product, athena.products.resolve("Klasio").id).settings = {"auto_send": "all"}
+    update_profile(athena.db, "lead", by="test", auto_send=person, auto_send_permitted=True)
+    case_id = (await athena.ingest(message_event(body="How do I reset my password?", product="Klasio"))).case_id
+    with athena.db.session() as s:
+        s.get(Case, case_id).assignee = "lead"
+    return athena, bot, fake, case_id
+
+
+async def reply(athena: Athena, case_id: str, **kw: Any) -> Draft:
+    return await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body=ANSWER, case_id=case_id, **kw))
+
+
+async def test_the_card_says_it_sends_itself_once_auto_send_has_decided_and_closes_when_it_went(tmp_path):
+    athena, bot, fake, case_id = await lets_athena_send(tmp_path)
+    d = await reply(athena, case_id, confidence=0.9, meta=CHECKED)
+    card = fake.of("chat.postMessage")[-1]
+    assert "Sends itself" not in summary(card)  # the card is posted before auto-send looks at the draft (dispatch.submit)
+    with athena.db.session() as s:
+        row = s.scalars(select(AutoSend).where(AutoSend.draft_id == d.id)).one()
+    assert row.status == "scheduled"
+    (update,) = fake.of("chat.update")  # the same card, a moment later, in place
+    assert (update["channel"], update["ts"]) == ("CSUP", "100.0002")
+    assert re.search(rf"\nSends itself at (\d+ \w+ )?{row.due_at:%H:%M}$", summary(update))
+    assert [b["text"]["text"] for b in buttons(update)] == ["Approve", "Reject", "Edit in console"]  # it can still be decided
+    assert buttons(update)[0]["value"] == key(d)
+    assert await cards.settle(athena) == 0 and len(fake.of("chat.update")) == 1  # nothing changed since: left alone
+
+    assert await athena.supervisor.autosend.tick(now() + autosend.DELAY + timedelta(seconds=1)) == 1
+    assert await cards.settle(athena) == 1
+    assert closed(fake.of("chat.update")[-1]).startswith("Sent automatically at ")
+
+
+async def test_the_card_says_why_auto_send_held_its_draft(tmp_path):
+    athena, bot, fake, case_id = await lets_athena_send(tmp_path)
+    d = await reply(athena, case_id, confidence=0.5)
+    (update,) = fake.of("chat.update")
+    assert update["ts"] == "100.0002" and summary(update).endswith("\nAuto-send held: Athena isn't sure enough of this reply.")
+    assert buttons(update)[0]["value"] == key(d)
+    assert await cards.settle(athena) == 0 and len(fake.of("chat.update")) == 1
+
+
+async def test_a_card_is_left_as_posted_when_auto_send_has_nothing_to_say(tmp_path):
+    athena, bot, fake, case_id = await lets_athena_send(tmp_path, person="off")  # Lena sends her own replies
+    d = await reply(athena, case_id, confidence=0.9, meta=CHECKED)
+    assert fake.of("chat.update") == [] and await cards.on_review(athena, d) is None
+    assert await cards.settle(athena) == 0 and fake.of("chat.update") == []
+
+
+async def test_a_send_that_is_skipped_when_due_changes_the_cards_line_on_the_next_tick(tmp_path):
+    athena, bot, fake, case_id = await lets_athena_send(tmp_path)
+    d = await reply(athena, case_id, confidence=0.9, meta=CHECKED)
+    assert "Sends itself at" in summary(fake.of("chat.update")[-1])
+    autosend.pause(athena, "lead")  # an Admin stops auto-send before this one is due
+    assert await athena.supervisor.autosend.tick(now() + autosend.DELAY + timedelta(seconds=1)) == 0
+    assert athena.dispatcher.get(d.id).status == "pending"
+    assert await cards.settle(athena) == 1  # the card no longer says it will send itself
+    update = fake.of("chat.update")[-1]
+    assert "Sends itself" not in summary(update) and summary(update).endswith("\nAuto-send held: An Admin paused auto-send.")
+    assert update["ts"] == "100.0002" and buttons(update)[0]["value"] == key(d)  # it waits for a person, on the same card
+    assert await cards.settle(athena) == 0 and len(fake.of("chat.update")) == 2
+
+
+async def test_with_the_flag_off_a_card_with_everything_to_say_is_todays_card(tmp_path):
+    athena, bot, fake = desk(tmp_path, on=False)
+    case_id, old = await draft_on_case(athena)
+    await first_reply(athena, case_id, "Hi Priya, I'm on it.", now())
+    await athena.dispatcher.reject(old.id, "lead", note="Longer", via="web")
+    d = await athena.dispatcher.submit(athena.dispatcher.create_draft(
+        kind="reply", body="Hi Priya. " * 320, case_id=case_id, internal_summary="Longer now",
+        meta={"rework_of": old.id, "rework_note": "Longer"}))
+    off = fake.of("chat.postMessage")[-1]
+    assert summary(off).split("\n")[-1] == "Reviewer note: Longer now" and buttons(off)[0]["text"]["text"] == "Approve"
+    assert athena.db.kv_items(cards.NS) == {}
+
+    athena.config.features[FLAG] = True
+    await cards.announce(athena, d)  # the same draft with the flag on: two lines more, and the button says how much
+    on = fake.of("chat.postMessage")[-1]
+    extra = summary(on).removeprefix(summary(off)).split("\n")
+    assert extra[0] == "" and extra[1].startswith("Customer was told ") and extra[2] == "Reworked from r1: Longer" and len(extra) == 3
+    assert buttons(on)[0]["text"]["text"] == "Approve all 3,200 characters"
+    # Nothing else differs.
+    on["blocks"][0]["text"]["text"] = summary(off)
+    buttons(on)[0]["text"]["text"] = "Approve"
+    assert on == off
+
+
+# ----- contact details in one person's own DM (a setting, not the flag) -----------------------------------------------
+
+
+@pytest.mark.parametrize("settings, whole", [
+    ({"threads": False, "show_contact_details": True}, True),
+    ({"show_contact_details": True}, False),  # a channel with case threads: never
+    ({"threads": False}, False),  # a DM, and nobody asked for it
+    ({"threads": False, "show_contact_details": "yes"}, False),  # only a plain true turns it on
+])
+async def test_the_reply_is_shown_whole_only_with_the_setting_on_a_dm_connector(tmp_path, settings, whole):
+    athena, bot, fake = build(tmp_path, **settings)
+    case_id = (await athena.ingest(message_event(body="Invoice please", subject="Invoice for priya@example.com"))).case_id
+    await athena.dispatcher.submit(athena.dispatcher.create_draft(
+        kind="reply", case_id=case_id, internal_summary="Told her to write to billing@example.com",
+        body="Hi Priya, write to billing@example.com or call +1 555 123 4567. Your key is sk-ant-abcdefghijklmnop."))
+    card = fake.of("chat.postMessage")[-1]
+    body = card["blocks"][1]["text"]["text"]
+    assert ("billing@example.com" in body and "+1 555 123 4567" in body) is whole
+    assert ("[email]" in body or "[phone]" in body) is not whole
+    assert "sk-ant-" not in body and "[REDACTED API KEY]" in body  # a secret stays hidden wherever the card goes
+    # The case's title, the reviewer note and the notice's own text never show them.
+    assert "priya@example.com" not in summary(card) and "billing@example.com" not in summary(card)
+    assert summary(card).count("[email]") == 2 and "@example.com" not in card["text"]
+
+
+# ----- the Approve button says when the card was cut ------------------------------------------------------------------
+
+
+async def test_the_approve_button_names_the_full_length_when_the_card_was_cut(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    case_id = (await athena.ingest(message_event(body="Backups fail"))).case_id
+    d = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body="Hi Priya. " * 320, case_id=case_id))
+    card = fake.of("chat.postMessage")[-1]
+    assert "truncated" in card["blocks"][1]["text"]["text"]
+    assert [b["text"]["text"] for b in buttons(card)] == ["Approve all 3,200 characters", "Reject", "Edit in console"]
+    assert buttons(card)[0]["value"] == key(d)
+
+    described = athena.dispatcher.describe(d)
+    labelled = {**described, "approve_label": "Run refund"}  # a draft with a label of its own keeps it
+    assert buttons({"blocks": bot.blocks(labelled)})[0]["text"]["text"] == "Run refund"
+    whole = {**described, "body": "x" * MAX_BODY}  # exactly what the card shows: nothing was cut
+    assert buttons({"blocks": bot.blocks(whole)})[0]["text"]["text"] == "Approve"
+    athena.config.features[FLAG] = False
+    assert buttons({"blocks": bot.blocks(described)})[0]["text"]["text"] == "Approve"

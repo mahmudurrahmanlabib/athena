@@ -17,6 +17,7 @@ from sqlalchemy import select
 from . import (
     adoption,
     ai_connections,
+    cards,
     freescout_mailboxes,
     freescout_people,
     helpdesk_sync,
@@ -241,6 +242,8 @@ class Athena:
         self.dispatcher.send_guards.append(self.holding.guard)
         self.callback = Callback(self)  # a customer writes again while their case is held or queued
         self.dispatcher.on_review.append(self.offhours.on_review)
+        # Last, after auto-send's own hook (Supervisor): a card then says whether its draft sends itself (cards.py)
+        self.dispatcher.on_review.append(lambda draft: cards.on_review(self, draft))
         self.pager.alone = self.alone.for_pager  # pager.page_l5 "alone" pages only while nobody covers the product
         self.storage = StorageService(self.db, config, lambda: self.secret_box)  # original uploads: this server or a bucket
         self.backups = BackupService(self.db, config, lambda: self.secret_box, self.storage)  # Settings → Backups
@@ -433,6 +436,10 @@ class Athena:
         ok, notices = await self._step("notices", self.dispatcher.drain_notices)  # team notices a channel refused before
         if ok:
             stats["notices"] = notices
+        if self.config.feature(cards.FLAG):  # approval cards in chat close when their draft was decided elsewhere
+            ok, settled = await self._step("cards", lambda: cards.settle(self))
+            if ok:
+                stats["cards"] = settled
         try:
             if (watch := await self.techwatch.tick()) is not None:
                 stats["techwatch"] = watch

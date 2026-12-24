@@ -21,6 +21,7 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
     event,
+    select,
     text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
@@ -426,6 +427,11 @@ class Database:
         with self.session() as s:
             row = s.get(KV, (namespace, key))
             return row.value if row else default
+
+    def kv_items(self, namespace: str) -> dict[str, Any]:
+        """Every key of one namespace with its value. Read-only: for the few namespaces something has to walk."""
+        with self.session() as s:
+            return {row.key: row.value for row in s.scalars(select(KV).where(KV.namespace == namespace))}
 
     def kv_set(self, namespace: str, key: str, value: Any) -> None:
         with self.session() as s:

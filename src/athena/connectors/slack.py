@@ -121,6 +121,8 @@ class Slack(ChatBot):
         return f"<{self.escape(url)}|{self.plain(words)}>"
 
     def blocks(self, draft: dict[str, Any], outcome: str | None = None) -> list[dict[str, Any]]:
+        from .. import cards  # what Approve says when the reply was cut (features.card_actions); it imports the dispatcher
+
         summary, body = self.card_text(draft)
         blocks: list[dict[str, Any]] = [
             {"type": "section", "text": {"type": "mrkdwn", "text": summary[:2900]}},
@@ -135,7 +137,7 @@ class Slack(ChatBot):
         value = approval_key(draft)
         buttons: list[dict[str, Any]] = [
             {"type": "button", "action_id": APPROVE, "style": "primary", "value": value,
-             "text": {"type": "plain_text", "text": draft.get("approve_label") or "Approve"}},
+             "text": {"type": "plain_text", "text": draft.get("approve_label") or cards.approve_label(self, draft)}},
             {"type": "button", "action_id": REJECT, "style": "danger", "value": value,
              "text": {"type": "plain_text", "text": "Reject"}},
         ]

@@ -345,6 +345,13 @@ class ChatBot(Connector):
         a thread the person never wrote in."""
         return self.setting("threads", True) is False
 
+    @property
+    def shows_contact_details(self) -> bool:
+        """`show_contact_details: true` on a bot that posts to one person's DM (`threads: false`): an approval card shows
+        the email addresses and phone numbers in the reply, the one thing worth checking before it is approved. Off by
+        default, and never in a channel with case threads. Everything else on the card stays hidden as before."""
+        return self.flat and self.setting("show_contact_details", False) is True
+
     def _threaded_here(self, case: dict[str, Any] | None) -> tuple[str, str] | None:
         """(channel, root id) of the case's thread when this bot already started one."""
         if not case or not case.get("id"):
@@ -358,11 +365,13 @@ class ChatBot(Connector):
 
     async def notify(self, text: str, *, draft: dict[str, Any] | None = None, case: dict[str, Any] | None = None,
                      kind: str | None = None) -> None:
+        from .. import cards  # a draft's card is remembered (features.card_actions); it imports the dispatcher
+
         if self.routes_only and not self.routes.pick(case, kind):
             threaded = self._threaded_here(case)
             if threaded is None:
                 return  # not this channel's business: nothing posted, the notice counts as handled
-            await self.post(threaded[0], self.markup(self.escape(private(text))), thread=threaded[1], draft=draft)
+            await cards.post(self, threaded[0], self.markup(self.escape(private(text))), thread=threaded[1], draft=draft)
             return
         channel, shared = self._route(case, kind)
         if case is not None and case.get("id", "") is None:
@@ -378,7 +387,7 @@ class ChatBot(Connector):
         rows = [Row("", [Button("Close", CLOSE_ACTION, case["id"], style="primary")])] if kind in CLOSE_KINDS and case else None
         if draft is None and case and case.get("judgments"):  # features.jev_supervisor; an approval card has its own line
             text += f"\n{case['judgments']}"
-        await self.post(channel, self.markup(self.escape(private(text))) + links, thread=thread, draft=draft, rows=rows)
+        await cards.post(self, channel, self.markup(self.escape(private(text))) + links, thread=thread, draft=draft, rows=rows)
 
     async def case_thread(self, case: dict[str, Any], channel: str) -> tuple[str, str]:
         """The (channel, root id) of a case's thread in `channel`, posting its parent message the first time."""
@@ -423,10 +432,14 @@ class ChatBot(Connector):
 
     def card_text(self, draft: dict[str, Any]) -> tuple[str, str]:
         """(summary, body) of an approval card, made safe for a team channel."""
+        # What cards.py adds (features.card_actions); without the key the card is as it always was. The reviewer note
+        # gives up the room these lines take, so they are never what gets cut off the end.
+        extra = [private(str(line)) for line in draft.get("card_lines") or []]
+        room = max(MAX_NOTE - sum(len(line) + 1 for line in extra), 200)
         summary = (f"**{self.escape(self.headline(draft))}**\n"
                    f"Case: {self.escape(evidence.clip(private(draft.get('case_title') or draft.get('case_id') or '-'), 300))}\n"
                    f"{self.escape(sure) + chr(10) if (sure := evidence.confidence_line(draft)) else ''}"
-                   f"Reviewer note: {self.escape(evidence.clip(private(draft.get('internal_summary') or '-'), MAX_NOTE))}")
+                   f"Reviewer note: {self.escape(evidence.clip(private(draft.get('internal_summary') or '-'), room))}")
         from .. import verification  # it imports the dispatcher, which imports the connectors
 
         if checked := verification.card_line(draft.get("verification")):  # the claim check (features.draft_verification)
@@ -435,9 +448,11 @@ class ChatBot(Connector):
             summary += f"\nWritten by: {self.escape(str(draft['model']))}"
         if draft.get("judgments"):  # what Jev judged about the case (features.jev_supervisor)
             summary += f"\n{self.escape(str(draft['judgments']))}"
+        summary += "".join(f"\n{self.escape(line)}" for line in extra)
         summary += self._ext(draft.get("case_link"))
         body = draft.get("body") or ""
-        shown = private(body[:MAX_BODY])
+        # In one person's own DM the reply may show its addresses and numbers (shows_contact_details); secrets never.
+        shown = (redact if self.shows_contact_details else private)(body[:MAX_BODY])
         note = []
         if len(body) > MAX_BODY:
             note.append("truncated")

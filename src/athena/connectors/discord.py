@@ -411,7 +411,7 @@ class Discord(ChatBot):
         except DiscordError as e:
             into = await self._start_thread(channel, thread) if e.code == dc.UNKNOWN_CHANNEL else channel
             sent = await self.api.call("POST", f"/channels/{into}/messages", json=message)
-        return Posted(channel, str(sent["id"]))
+        return Posted(into, str(sent["id"]))  # where it is now: a thread's message is updated through the thread (cards.py)
 
     async def _start_thread(self, channel: str, root: str) -> str:
         """The case's thread under its first message; the channel itself when that can't be, so no approval gets lost."""

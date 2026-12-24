@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 
-from .. import attachments, model_health, observability, permissions, verification
+from .. import attachments, cards, model_health, observability, permissions, verification
 from ..connectors.base import WebhookReply
 from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, Product, now
 from ..dispatch import DispatchError
@@ -460,6 +460,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             d = athena.dispatcher.edit(draft_id, body=payload["body"], subject=payload.get("subject"), editor=r.id)
         except (DispatchError, KeyError) as e:
             raise HTTPException(409, str(e)) from e
+        await cards.edited(athena, d)  # features.card_actions: the new revision gets a card in chat
         return athena.dispatcher.describe(d)
 
     @app.get("/api/metrics")
@@ -740,7 +741,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             elif verb == "reject":
                 await athena.dispatcher.reject(draft_id, r.id, note=note, via="web")
             elif verb == "edit":
-                athena.dispatcher.edit(draft_id, body=body, editor=r.id)
+                await cards.edited(athena, athena.dispatcher.edit(draft_id, body=body, editor=r.id))  # features.card_actions
             else:
                 raise HTTPException(404)
         except DispatchError as e:

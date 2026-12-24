@@ -125,6 +125,7 @@ def test_with_every_flag_on_and_nothing_configured_each_feature_says_what_it_wai
         "slack_knowledge_first": ["a Slack or Mattermost bot connection", "knowledge for at least one product"],
         "slack_teach": ["a Slack or Mattermost bot connection"],
         "slack_ask_budget": ["a Slack or Mattermost bot connection"],
+        "card_actions": ["a Slack, Mattermost or Discord bot connection"],
     }
     assert readiness_of(athena)["owner_sla"] == {"ready": True, "waiting_for": []}  # nothing to wait for
     off = build(tmp_path / "off", monkeypatch, features={"review_prompts": True})

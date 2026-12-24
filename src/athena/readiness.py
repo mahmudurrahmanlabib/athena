@@ -35,6 +35,7 @@ WORDS: dict[str, str] = {
     "setting:feedback.reviews.invite_url|product_setting:feedback.invite_url": "a review link (feedback.reviews.invite_url)",
     "product_setting:auto_send": "a product that allows auto-send (its auto_send setting)",
     "connector:slack|connector:mattermost": "a Slack or Mattermost bot connection",
+    "connector:slack|connector:mattermost|connector:discord": "a Slack, Mattermost or Discord bot connection",
     "setting:code.checkouts": "a product checkout (code.checkouts in athena.yaml)",
     "setting:routing": "named models for drafts and heavy work (routing: in athena.yaml, with both under models:)",
 }
