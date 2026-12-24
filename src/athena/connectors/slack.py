@@ -19,6 +19,7 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import parse_qs
 
+from . import slack_cards
 from .base import WebhookReply, register
 from .chat_bot import SLASH_COMMANDS, Button, ChatBot, ChatMessage, Field, Posted, Row, approval_key
 
@@ -133,7 +134,7 @@ class Slack(ChatBot):
             blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"*{title}*\n{shown}", "verbatim": True}})
         if outcome:
             blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": outcome[:2900]}]})
-            return blocks
+            return blocks + slack_cards.closed(self, draft)  # a button cards.close left on it (features.card_actions)
         value = approval_key(draft)
         buttons: list[dict[str, Any]] = [
             {"type": "button", "action_id": APPROVE, "style": "primary", "value": value,
@@ -148,7 +149,8 @@ class Slack(ChatBot):
         if str(link.get("url") or "").startswith("http"):  # round 10: the ticket where it lives
             buttons.append({"type": "button", "action_id": f"{CONSOLE}_ext", "url": link["url"],
                             "text": {"type": "plain_text", "text": f"{link.get('title') or 'Open'} {link.get('label') or ''}".strip()[:75]}})
-        blocks.append({"type": "actions", "block_id": "athena_draft", "elements": buttons})
+        # A reply to a customer gets the new card's rows around these buttons (features.card_actions); otherwise this row.
+        blocks += slack_cards.rows(self, draft, buttons) or [{"type": "actions", "block_id": "athena_draft", "elements": buttons}]
         return blocks
 
     @staticmethod
@@ -293,7 +295,7 @@ class Slack(ChatBot):
             message_id = container.get("message_ts") or (p.get("message") or {}).get("ts", "")
             thread = (p.get("message") or {}).get("thread_ts")
             for action in p.get("actions") or []:
-                aid, value = action.get("action_id"), action.get("value", "")
+                aid, value = action.get("action_id"), slack_cards.value_of(action)  # a menu sends what was chosen in it
                 if aid == APPROVE:
                     self.spawn(self.decide(user=user, verb="approve", value=value, channel=channel, message_id=message_id, thread=thread))
                 elif aid == REJECT:
@@ -307,7 +309,7 @@ class Slack(ChatBot):
         if p.get("type") != "view_submission":
             return WebhookReply()
         meta = json.loads(view.get("private_metadata") or "{}")
-        values = {block: (next(iter(fields.values()), {}) or {}).get("value") or ""
+        values = {block: slack_cards.value_of(next(iter(fields.values()), {}) or {})  # what was typed, or chosen
                   for block, fields in ((view.get("state") or {}).get("values") or {}).items()}
         if view.get("callback_id") == REJECT_VIEW:
             self.spawn(self.decide(user=user, verb="reject", value=meta.get("value", ""), channel=meta.get("channel", ""),

@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
-from . import autosend
+from . import autosend, hands_off
 from .db import Case, Customer, Draft, Product, now
 from .db_autosend import AutoSend
 from .dispatch import AUTO_SEND, FIRST, DispatchError, has_reply_channel
@@ -81,6 +81,9 @@ async def _one(athena: Athena, case: Case, at: datetime) -> tuple[int, int]:
     if (conn is None or "deliver" not in conn.capabilities or not conn.auto_acknowledge
             or not has_reply_channel(case.thread_ref, case.meta) or (case.meta or {}).get("inbound_endpoint")):
         _done(athena, case, "no_channel")
+        return 0, 0
+    if (why := hands_off.reason(athena, case, at)) is not None:  # a person skipped or snoozed it (features.card_actions)
+        _done(athena, case, "left_alone", why)
         return 0, 0
     took = 0
     if not case.assignee:

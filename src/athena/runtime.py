@@ -17,9 +17,11 @@ from sqlalchemy import select
 from . import (
     adoption,
     ai_connections,
+    card_actions,
     cards,
     freescout_mailboxes,
     freescout_people,
+    hands_off,
     helpdesk_sync,
     ledger,
     model_router,
@@ -165,6 +167,7 @@ class Athena:
         self.ctx.dispatcher = self.dispatcher
         self.ctx.runtime = self
         self.supervisor = Supervisor(self.db, config, self.dispatcher, jev=self.jev)
+        self.supervisor.left_alone = lambda case, at: hands_off.reason(self, case, at)  # a snoozed ticket is not nagged about
         # What runs proactive work (PRD R17), and the remote MCP OAuth provider once web/remote_mcp.py installs it.
         self.background: Background | None = Background(self) if config.feature("background_work") else None
         self.remote_mcp: Any = None
@@ -440,6 +443,9 @@ class Athena:
             ok, settled = await self._step("cards", lambda: cards.settle(self))
             if ok:
                 stats["cards"] = settled
+            ok, back = await self._step("snoozes", lambda: card_actions.tick(self))  # a snoozed draft's card comes back when due
+            if ok:
+                stats["snoozes"] = back
         try:
             if (watch := await self.techwatch.tick()) is not None:
                 stats["techwatch"] = watch
@@ -669,7 +675,7 @@ class Athena:
         and new activity from the customer puts it back. A closed case's last learning pass still runs."""
         keep: list[Case] = []
         idle: list[str] = []
-        for c in cases:
+        for c in hands_off.sift(self, cases):  # without the tickets a person skipped or snoozed (features.card_actions)
             if c.kind == "customer" and c.waiting_since is None and not (c.meta or {}).get("learning_pending"):
                 idle.append(c.id)
             else:

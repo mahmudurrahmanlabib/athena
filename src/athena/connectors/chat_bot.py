@@ -510,6 +510,7 @@ class ChatBot(Connector):
         current = dispatcher.get(draft_id)
         described = cards.placed(self, channel, dispatcher.describe(current))
         await self.update(channel, message_id, self.escape(self.headline(described)), draft=described, outcome=self.escape(outcome))
+        cards.forget(self, draft_id, channel, message_id)  # closed here: the tick does not write it again
 
     async def reject_clicked(self, *, user: str, value: str, channel: str, message_id: str, thread: str | None,
                              trigger: str | None) -> None:
@@ -550,6 +551,12 @@ class ChatBot(Connector):
                         trigger: str | None = None) -> None:
         """Buttons other than Approve and Reject: Close on a "Ready to close" notice, "I've got it" on a page
         (connectors/pager.py), then quests and setup (the team desk). Link buttons need nothing."""
+        from .. import card_actions  # the new card's buttons (features.card_actions); it imports the dispatcher
+
+        if action_id.startswith(card_actions.PREFIX):
+            await card_actions.press(self, user=user, action=action_id, value=value, channel=channel, message_id=message_id,
+                                     thread=thread, trigger=trigger)
+            return
         if action_id == CLOSE_ACTION:
             await self.close_case(user=user, case_id=value, channel=channel, thread=thread)
             return
@@ -600,6 +607,10 @@ class ChatBot(Connector):
 
     async def on_dialog(self, *, user: str, callback: str, values: dict[str, str], meta: dict[str, Any]) -> dict[str, str]:
         """A submitted form. Returns field errors to show, or {} to close it."""
+        from .. import card_actions  # the new card's forms (features.card_actions); it imports the dispatcher
+
+        if callback.startswith(card_actions.PREFIX):
+            return await card_actions.submit(self, user=user, callback=callback, values=values, meta=meta)
         if self.team is not None:
             return await self.team.on_dialog(self, user=user, callback=callback, values=values, meta=meta)
         return {}
@@ -682,6 +693,7 @@ class ChatBot(Connector):
         """Someone wrote "approve it": show them the card again, where a click is checked for who, which revision and which
         text. Only drafts they may see, named by id or on this thread's case; in a channel only that case's own."""
         from .. import permissions
+        from ..cards import show  # a card shown again is remembered like any other (features.card_actions)
         from ..scope import scope_for
 
         if who is None:
@@ -695,7 +707,7 @@ class ChatBot(Connector):
         await self.post(msg.channel, self.markup(ON_THE_CARD + ("" if cards else " `/athena approvals` lists what is waiting.")), thread=reply_in)
         for d in cards[:3]:
             described = dispatcher.describe(d)
-            await self.post(msg.channel, self.escape(self.headline(described)), thread=reply_in, draft=described)
+            await show(self, msg.channel, self.escape(self.headline(described)), thread=reply_in, draft=described)
 
     async def answer_from_knowledge(self, msg: ChatMessage, who: Any, asker: str, case_id: str | None, reply_in: str | None) -> bool:
         """features.slack_knowledge_first: a verified entry answers the question, word for word and named as such. Only of

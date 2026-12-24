@@ -12,6 +12,11 @@ edited, sent automatically or withdrawn kept its live Approve and Reject buttons
 - A draft edited in the console gets a card for its new revision (`edited`, `announce`); `repoint` moves a draft's
   cards to another draft and `refresh` shows them as that draft is now.
 - A Slack card whose reply was cut says how much its Approve button approves (`approve_label`).
+- A card shown again outside ChatBot.notify (for "approve it", or as a "Hello Athena" nudge) is posted through `show`,
+  so it is remembered and closed like the rest. A card closed by a click on its own button is done with (`forget`):
+  the tick closes the draft's other cards and leaves that one as the click wrote it.
+- A button on a card (card_actions.py) closes the draft's cards at once with its own line, and may leave buttons on
+  them (`close`); a press on a card whose draft no longer waits closes them with what became of it (`close_stale`).
 
 Kept in kv namespace "draft_cards", one entry per draft: a list of {"connector", "channel", "ts", "at"}, one per card,
 with "shows" (a mark of what the card shows, to tell when that changed) and "failures" once an update was refused.
@@ -37,7 +42,7 @@ from sqlalchemy import delete, func, select
 
 from . import evidence
 from .autosend import REASONS
-from .connectors.chat_bot import MAX_BODY, ChatBot, Posted, Row, private
+from .connectors.chat_bot import MAX_BODY, Button, ChatBot, Posted, Row, private
 from .connectors.discord_api import DiscordError
 from .db import KV, Approval, AuditEvent, Case, Draft, Outbound, now
 from .db_autosend import AutoSend
@@ -66,6 +71,8 @@ PLACES = {"web": "the console", "api": "the console", "slack": "Slack", "matterm
 WHOLE = "show_contact_details"
 # A bot's cursor: its own channel under the id the surface gave it, {"asked": the `channel` setting, "channel": the id}.
 OWN_CHANNEL = "own_channel"
+# On a described draft: the buttons its closed card keeps (`close`), as chat_bot.Button. A surface that shows none ignores it.
+BUTTONS = "closed_buttons"
 
 # One at a time per draft: a click handled twice, or a tick beside a click, never updates the same card twice.
 _locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
@@ -94,6 +101,19 @@ def remember(athena: Athena, draft_id: str, connector: str, channel: str, messag
             **({"shows": shows} if shows is not None else {})}
     if _key(card) not in {_key(c) for c in cards}:
         athena.db.kv_set(NS, draft_id, [*cards, card])
+
+
+def forget(bot: Any, draft_id: str, channel: str, message_id: str) -> None:
+    """This one message of `bot` is closed already, by whoever updated it (a click on its own button, ChatBot.decide).
+    It is no longer one of the draft's remembered cards: the tick closes only the others, and never writes this one a
+    second time in other words."""
+    athena = bot.ctx.runtime
+    if athena is None or not enabled(athena):
+        return
+    cards = _cards(athena, draft_id)
+    gone = (bot.name, str(channel), str(message_id))
+    if any(_key(c) == gone for c in cards):
+        _save(athena, draft_id, [c for c in cards if _key(c) != gone])
 
 
 def _cards(athena: Athena, draft_id: str) -> list[dict[str, Any]]:
@@ -174,6 +194,16 @@ async def post(bot: Any, channel: str, text: str, *, thread: str | None = None, 
     except Exception:  # noqa: BLE001 - the card is out either way; one that isn't remembered stays as cards always did
         log.exception("could not remember the card of draft %s on %s", draft.get("id"), bot.name)
     return posted
+
+
+async def show(bot: Any, channel: str, text: str, *, thread: str | None = None, draft: dict[str, Any] | None = None) -> Posted:
+    """A card shown outside ChatBot.notify: again for someone who wrote "approve it" (ChatBot.point_at_cards), or as a
+    "Hello Athena" nudge (team.py). With the flag on it is posted like every card (`post`): placed, with its lines,
+    remembered, and so closed with the draft's other cards. With the flag off it is the plain post it always was."""
+    athena = bot.ctx.runtime
+    if draft is not None and athena is not None and enabled(athena):
+        return await post(bot, channel, text, thread=thread, draft=draft)
+    return await bot.post(channel, text, thread=thread, draft=draft)
 
 
 def placed(bot: Any, channel: Any, described: dict[str, Any]) -> dict[str, Any]:
@@ -284,10 +314,12 @@ def lines(athena: Athena, described: dict[str, Any], at: datetime | None = None)
             # Only of a draft that still waits. A planned send stays "scheduled" until it comes due, also after a person
             # approved or rejected the draft (autosend.py ends it then as "not pending"): a closed card must not go on
             # saying that a rejected reply sends itself, or that auto-send held one a person already decided.
-            due = s.scalar(select(AutoSend.due_at).where(AutoSend.draft_id == draft.id, AutoSend.revision == draft.revision,
-                                                         AutoSend.status == "scheduled"))
-            if due is not None:
-                found.append(f"Sends itself at {_clock(athena, due, at)}")
+            plan = s.execute(select(AutoSend.status, AutoSend.due_at, AutoSend.decided_by).where(
+                AutoSend.draft_id == draft.id, AutoSend.revision == draft.revision)).first()
+            if plan is not None and plan.status == "scheduled":
+                found.append(f"Sends itself at {_clock(athena, plan.due_at, at)}")
+            elif plan is not None and plan.status == "cancelled":  # a person stopped it: Stop or Snooze on a card, or the console
+                found.append(stopped_line(athena, plan.decided_by))
             elif (why := _held(s, draft)):
                 found.append(f"Auto-send held: {why}")
         meta = draft.meta or {}
@@ -299,6 +331,11 @@ def lines(athena: Athena, described: dict[str, Any], at: datetime | None = None)
             else:
                 found.append("Reworked after a reject")
     return found
+
+
+def stopped_line(athena: Athena, by: Any) -> str:
+    """What a waiting draft's card says once a person stopped its automatic send (AutoSender.cancel)."""
+    return f"Automatic send stopped by {_name(athena, by)}."
 
 
 def _held(s: Any, draft: Draft) -> str:
@@ -444,28 +481,52 @@ async def settle(athena: Athena, at: datetime | None = None) -> int:
     return updated
 
 
-async def close(athena: Athena, draft_id: str, outcome: str) -> None:
+async def close(athena: Athena, draft_id: str, outcome: str, buttons: list[Button] | None = None) -> None:
     """Close every remembered card of this draft now: the buttons go and `outcome`, one plain line, says what happened.
     Then they are forgotten, so a second call changes nothing. For a button whose action sets a draft aside, so its card
-    doesn't wait for the tick. A card that can't be updated now stays remembered, and the tick closes it."""
+    doesn't wait for the tick. A card that can't be updated now stays remembered, and the tick closes it. `buttons` stay
+    on the closed card, under the line, where the surface can show them (a way back from what was just done); the tick
+    never adds any."""
     if not enabled(athena):
         return
     async with _lock(draft_id):
         draft = athena.dispatcher.get(draft_id) if _cards(athena, draft_id) else None
         if draft is not None:  # a card closed with no words would keep its buttons, so it always gets some
-            await _show(athena, draft, now(), line=outcome.strip() or "No longer waiting.")
+            await _show(athena, draft, now(), line=outcome.strip() or "No longer waiting.", buttons=buttons)
 
 
-async def refresh(athena: Athena, draft_id: str) -> int:
+async def refresh(athena: Athena, draft_id: str, *, changed_only: bool = False) -> int:
     """Show every remembered card of a draft that waits as the draft is now: its text, its lines, and buttons that
-    carry its revision. For a card that was moved to another draft (`repoint`). Returns how many were updated."""
+    carry its revision. For a card that was moved to another draft (`repoint`), and with `changed_only` for one whose
+    lines or buttons just changed (an automatic send was stopped): then a card that already shows the draft as it is
+    stays untouched, so a second call updates nothing. Returns how many were updated."""
     if not enabled(athena):
         return 0
     async with _lock(draft_id):
         draft = athena.dispatcher.get(draft_id)
         if draft is None or draft.status != "pending":
             return 0  # a decided draft's card is closed by `settle`; buttons are never put back on it
-        return (await _show(athena, draft, now()))[1]
+        return (await _show(athena, draft, now(), changed_only=changed_only))[1]
+
+
+async def close_stale(athena: Athena, draft_id: str, at: datetime | None = None) -> str | None:
+    """Someone pressed a button on a card whose draft no longer waits. Close the draft's remembered cards now, the way
+    `settle` would on its next pass, and return the line that says what became of the draft, for telling that person.
+    A draft that may wait again in a moment (it is being sent, or the customer just wrote and the callback is still
+    deciding) keeps its cards, and the line says so. None for a draft that still waits, or is gone."""
+    if not enabled(athena):
+        return None
+    at = at or now()
+    async with _lock(draft_id):
+        draft = athena.dispatcher.get(draft_id)
+        if draft is None or draft.status == "pending":
+            return None
+        if _undecided(athena, draft, at):
+            return "It is being decided right now: the card says how that ended in a moment."
+        line = outcome_line(athena, draft, at)
+        if _cards(athena, draft_id):
+            await _show(athena, draft, at, line=line)
+        return line
 
 
 def repoint(athena: Athena, old_draft_id: str, new_draft_id: str) -> None:
@@ -512,11 +573,12 @@ def _undecided(athena: Athena, draft: Draft, at: datetime) -> bool:
 
 
 async def _show(athena: Athena, draft: Draft, at: datetime, *, line: str | None = None, changed_only: bool = False,
-                room: int | None = None, down: set[str] | None = None) -> tuple[int, int]:
+                room: int | None = None, down: set[str] | None = None, buttons: list[Button] | None = None) -> tuple[int, int]:
     """Update a draft's cards in place, at most `room` of them. With `line` they are closed: the buttons go, the line
-    says what happened, and they are forgotten. Without it they are shown as the draft is now, buttons kept; with
-    `changed_only`, only those known to show something else. `down` names the connectors that gave no answer: their
-    cards are left for later, and one that gives none here is added. Returns (updates tried, cards updated)."""
+    says what happened, and they are forgotten; `buttons` are the ones a closed card keeps (`close`). Without `line`
+    they are shown as the draft is now, buttons kept; with `changed_only`, only those known to show something else.
+    `down` names the connectors that gave no answer: their cards are left for later, and one that gives none here is
+    added. Returns (updates tried, cards updated)."""
     down = set() if down is None else down
     cards = [c for c in _cards(athena, draft.id) if c.get("connector") not in down]
     described = {"id": draft.id, "revision": draft.revision, "case_id": draft.case_id}
@@ -527,6 +589,8 @@ async def _show(athena: Athena, draft: Draft, at: datetime, *, line: str | None 
     if not cards:
         return 0, 0
     described, shows = dressed(athena, athena.dispatcher.describe(draft), at)
+    if line is not None and buttons:
+        described = {**described, BUTTONS: list(buttons)}
     tried, results = 0, {}
     for card in cards:
         if card.get("connector") in down:

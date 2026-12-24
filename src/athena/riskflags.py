@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
-from . import rework
+from . import hands_off, rework
 from .db import AuditEvent, Case, Customer, Message, now
 from .db_flags import CaseFlag
 from .events import OPEN_STATUSES
@@ -271,7 +271,8 @@ class RiskFlags:
             _, created = await self.raise_flag(c.id, "at_risk", reason=f"{LONG_WAIT} {hours:.0f}h for our reply.",
                                                evidence=[f"waiting since {c.waiting_since:%Y-%m-%d %H:%M} UTC, no reply since"],
                                                source="rule", actor="riskflags")
-            raised += created
+            # Flagged all the same, but not announced while a person has Athena leave it alone (features.card_actions).
+            raised += int(created and hands_off.reason(self.athena, c, at) is None)
         return raised
 
     def _clear_finished_waits(self) -> int:

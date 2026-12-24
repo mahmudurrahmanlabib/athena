@@ -45,6 +45,7 @@ class Supervisor:
         self.dispatcher = dispatcher
         self.org_id = config.organization_id
         self.on_resolved: list[Callable[[str, str], Any]] = []  # (case id, actor), once resolved with evidence
+        self.left_alone: Callable[[Case, datetime], Any] | None = None  # why a person has Athena leave a case alone (hands_off.py)
         dispatcher.on_sent.append(self._on_sent)
         self.autosend = AutoSender(db, config, dispatcher)  # replies people let Athena send for them (features.auto_send)
         self.judge = judged.SupervisorJudge(db, config, jev)  # judgments only; answers nothing while its flag is off
@@ -292,6 +293,8 @@ class Supervisor:
                 continue  # still flagged for attention; only the alert is switched off for this project
             if self._once("stall_alert", c.id, at.date().isoformat()):
                 if c.id in drafted:
+                    if self.left_alone is not None and self.left_alone(c, at):
+                        continue  # a person snoozed it: its card comes back by itself, and nobody is nagged before then
                     n += 1
                     await self.dispatcher.notify_team(f"A draft is waiting: {c.id} \"{c.title}\" has a draft that nobody has approved "
                                                       f"or rejected for {self.config.policy.stall_hours:.0f}h.", case=c.id, kind="stalled")

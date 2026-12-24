@@ -17,7 +17,7 @@ from sqlalchemy import select
 from athena import autosend, cards
 from athena.config import ConnectorConfig
 from athena.connectors.base import ConnectorSet
-from athena.connectors.chat_bot import MAX_BODY, ChatMessage
+from athena.connectors.chat_bot import MAX_BODY, Button, ChatMessage
 from athena.db import Approval, Case, Draft, Outbound, Product, now
 from athena.db_autosend import AutoSend
 from athena.dispatch import AUTO_SEND, IN_FLIGHT_GRACE, DispatchError
@@ -28,7 +28,7 @@ from athena.runtime import Athena
 from athena.web.app import create_app
 from test_mattermost import BASE as MATTERMOST
 from test_mattermost import FakeMattermost
-from test_slack import SECRET, FakeSlack, build, click, draft_on_case
+from test_slack import SECRET, FakeSlack, build, click, draft_on_case, rows_of, said
 
 from conftest import message_event
 
@@ -106,6 +106,11 @@ def buttons(card: dict[str, Any]) -> list[dict[str, Any]]:
     return [e for b in card["blocks"] if b["type"] == "actions" for e in b["elements"]]
 
 
+def without_rows(card: dict[str, Any]) -> dict[str, Any]:
+    """A posted card without its rows of buttons: everything the reviewer reads."""
+    return {**card, "blocks": [b for b in card["blocks"] if b["type"] != "actions"]}
+
+
 def summary(card: dict[str, Any]) -> str:
     return card["blocks"][0]["text"]["text"]
 
@@ -153,9 +158,11 @@ async def test_with_the_flag_off_nothing_is_stored_and_the_card_is_the_same(tmp_
     assert len(fake.of("chat.postMessage")) == 2
 
     athena.config.features[FLAG] = True
-    await cards.announce(athena, d)  # the same draft's card again, now with the flag on
+    await cards.announce(athena, d)  # the same draft's card again, now with the flag on: only its rows of buttons differ
     after = fake.of("chat.postMessage")[-1]
-    assert len(fake.of("chat.postMessage")) == 3 and after == before
+    assert len(fake.of("chat.postMessage")) == 3 and without_rows(after) == without_rows(before)
+    assert [said(e) for e in rows_of(before["blocks"])[0]] == ["Approve", "Reject", "Edit in console"]
+    assert [[said(e) for e in row] for row in rows_of(after["blocks"])] == [["Approve", "Reject", "Skip"], ["More", "Edit in console"]]
     assert [c["ts"] for c in remembered(athena, d.id)] == ["100.0003"]
 
 
@@ -193,12 +200,42 @@ async def test_a_draft_approved_elsewhere_closes_its_slack_card_and_says_who_and
     assert await cards.settle(athena) == 0 and len(fake.of("chat.update")) == 1  # forgotten: never updated twice
 
 
-async def test_a_card_approved_on_slack_names_slack(tmp_path):
+async def test_a_card_closed_by_a_click_is_not_written_again_and_the_drafts_other_cards_name_slack(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    dm, direct = second_slack(athena)  # the same draft's card in Lena's own DM
+    _, d = await draft_on_case(athena)
+    assert [c["connector"] for c in remembered(athena, d.id)] == ["slack", "dm"]
+    await click(bot, "ULEAD", "athena_approve", key(d))
+    assert closed(fake.of("chat.update")[-1]) == "✅ Approved by Lena Lead (r1): sent"
+    assert [c["connector"] for c in remembered(athena, d.id)] == ["dm"]  # the card that was clicked is done with
+    assert await cards.settle(athena) == 1
+    assert len(fake.of("chat.update")) == 1  # it keeps the words the click gave it: no second wording a tick later
+    assert closed(direct.of("chat.update")[-1]) == "Approved by Lena Lead in Slack (r1): sent"
+    assert athena.db.kv_items(cards.NS) == {}
+
+
+async def test_a_rejected_cards_own_message_is_not_written_again_either(tmp_path):
     athena, bot, fake = desk(tmp_path)
     _, d = await draft_on_case(athena)
-    await click(bot, "ULEAD", "athena_approve", key(d))
+    await bot.decide(user="ULEAD", verb="reject", value=key(d), channel="CSUP", message_id="100.0002", note="Shorter")
+    assert "Rejected by Lena Lead: Shorter" in closed(fake.of("chat.update")[-1])
+    assert await cards.settle(athena) == 0 and len(fake.of("chat.update")) == 1 and athena.db.kv_items(cards.NS) == {}
+
+
+async def test_a_click_that_decided_nothing_leaves_the_card_to_the_tick(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    await click(bot, "UJUN", "athena_approve", key(d))  # may not approve L3: told so, and the card stays as it is
+    assert fake.of("chat.update") == [] and len(remembered(athena, d.id)) == 1
+    await approve(athena, d)
     assert await cards.settle(athena) == 1
-    assert closed(fake.of("chat.update")[-1]) == "Approved by Lena Lead in Slack (r1): sent"
+
+
+async def test_with_the_flag_off_a_click_closes_its_card_as_it_always_did(tmp_path):
+    athena, bot, fake = desk(tmp_path, on=False)
+    _, d = await draft_on_case(athena)
+    await click(bot, "ULEAD", "athena_approve", key(d))
+    assert closed(fake.of("chat.update")[-1]) == "✅ Approved by Lena Lead (r1): sent" and athena.db.kv_items(cards.NS) == {}
 
 
 async def test_a_draft_that_was_sent_automatically_closes_its_card_with_the_time(tmp_path):
@@ -551,6 +588,28 @@ async def test_close_updates_the_cards_at_once_and_forgets_them(tmp_path):
     assert len(fake.of("chat.update")) == 1 and len(posts.of("PUT", "/posts/post2/patch")) == 1
 
 
+async def test_a_closed_card_keeps_the_buttons_close_was_given_and_no_other(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    mm, posts = mattermost(athena)
+    _, d = await draft_on_case(athena)
+    again = Button("Draft it after all", "athena_card_again", key(d))
+    await cards.close(athena, d.id, "Skipped by Lena Lead.", buttons=[again])
+    (update,) = fake.of("chat.update")
+    *_, line, row = update["blocks"]
+    assert line == {"type": "context", "elements": [{"type": "mrkdwn", "text": "Skipped by Lena Lead."}]}
+    assert row["type"] == "actions" and row["elements"] == [
+        {"type": "button", "action_id": "athena_card_again", "value": key(d), "text": {"type": "plain_text", "text": "Draft it after all"}}]
+    assert [b["action_id"] for b in buttons(update)] == ["athena_card_again"]  # Approve and Reject are gone
+    (patch,) = posts.of("PUT", "/posts/post2/patch")  # a surface that shows no such button closes its card as it always did
+    assert "actions" not in patch["props"]["attachments"][0] and patch["props"]["attachments"][0]["text"].endswith("Skipped by Lena Lead.")
+    assert athena.db.kv_items(cards.NS) == {}
+
+    _, other = await draft_on_case_again(athena)
+    await approve(athena, other)
+    assert await cards.settle(athena) == 2  # and a card the tick closes never gains one
+    assert closed(fake.of("chat.update")[-1]) == "Approved by Lena Lead in the console (r1): sent"
+
+
 async def test_a_card_closed_without_words_still_loses_its_buttons(tmp_path):
     athena, bot, fake = desk(tmp_path)
     _, d = await draft_on_case(athena)
@@ -771,6 +830,27 @@ async def test_a_card_says_when_its_draft_sends_itself_or_why_auto_send_held_it(
     assert cards.lines(athena, described, at=NOON) == ["Sends itself at 12:01"]
 
 
+async def test_a_card_says_who_stopped_its_automatic_send_while_it_waits(tmp_path):
+    athena, bot, fake, case_id = await lets_athena_send(tmp_path)
+    d = await reply(athena, case_id, confidence=0.9, meta=CHECKED)
+    assert "Sends itself at" in summary(fake.of("chat.update")[-1])
+    athena.supervisor.autosend.cancel(d.id, "lead", note="cancelled in the console")  # POST /api/me/auto-sends/…/cancel
+    assert cards.lines(athena, athena.dispatcher.describe(d)) == ["Automatic send stopped by Lena Lead."]
+    assert await cards.settle(athena) == 1  # the card follows on the tick
+    update = fake.of("chat.update")[-1]
+    assert summary(update).endswith("\nAutomatic send stopped by Lena Lead.") and "Sends itself" not in summary(update)
+    assert "Stop" not in [said(b) for b in buttons(update)]
+    await approve(athena, d)
+    assert cards.lines(athena, athena.dispatcher.describe(athena.dispatcher.get(d.id))) == []  # decided: nothing about auto-send
+
+
+async def test_refresh_can_leave_cards_that_already_show_the_draft_as_it_is(tmp_path):
+    athena, bot, fake = desk(tmp_path)
+    _, d = await draft_on_case(athena)
+    assert await cards.refresh(athena, d.id, changed_only=True) == 0 and fake.of("chat.update") == []
+    assert await cards.refresh(athena, d.id) == 1  # without it, every card is shown again
+
+
 async def test_a_card_says_what_it_was_reworked_from(tmp_path):
     athena, bot, fake = desk(tmp_path)
     case_id, old = await draft_on_case(athena)
@@ -851,7 +931,8 @@ async def test_the_card_says_it_sends_itself_once_auto_send_has_decided_and_clos
     (update,) = fake.of("chat.update")  # the same card, a moment later, in place
     assert (update["channel"], update["ts"]) == ("CSUP", "100.0002")
     assert re.search(rf"\nSends itself at (\d+ \w+ )?{row.due_at:%H:%M}$", summary(update))
-    assert [b["text"]["text"] for b in buttons(update)] == ["Approve", "Reject", "Edit in console"]  # it can still be decided
+    # It can still be decided, and stopped (card_actions.py).
+    assert [said(b) for b in buttons(update)] == ["Approve", "Reject", "Skip", "Stop", "More", "Edit in console"]
     assert buttons(update)[0]["value"] == key(d)
     assert await cards.settle(athena) == 0 and len(fake.of("chat.update")) == 1  # nothing changed since: left alone
 
@@ -916,10 +997,9 @@ async def test_a_card_approved_with_a_click_does_not_gain_the_auto_send_line_on_
     athena, bot, fake, case_id = await lets_athena_send(tmp_path)
     d = await reply(athena, case_id, confidence=0.9, meta=CHECKED)
     await click(bot, "ULEAD", "athena_approve", key(d))
-    assert closed(fake.of("chat.update")[-1]) == "✅ Approved by Lena Lead (r1): sent"  # the click's own update
-    assert await cards.settle(athena) == 1
-    update = fake.of("chat.update")[-1]
-    assert closed(update) == "Approved by Lena Lead in Slack (r1): sent" and "Sends itself" not in summary(update)
+    update = fake.of("chat.update")[-1]  # the click's own update, and the last this card gets
+    assert closed(update) == "✅ Approved by Lena Lead (r1): sent" and "Sends itself" not in summary(update)
+    assert await cards.settle(athena) == 0 and fake.of("chat.update")[-1] == update
 
 
 async def test_a_card_closed_after_auto_send_held_its_draft_no_longer_says_why(tmp_path):
@@ -950,10 +1030,11 @@ async def test_with_the_flag_off_a_card_with_everything_to_say_is_todays_card(tm
     extra = summary(on).removeprefix(summary(off)).split("\n")
     assert extra[0] == "" and extra[1].startswith("Customer was told ") and extra[2] == "Reworked from r1: Longer" and len(extra) == 3
     assert buttons(on)[0]["text"]["text"] == "Approve all 3,200 characters"
-    # Nothing else differs.
+    # Nothing else differs, but the rows of buttons (card_actions.py): what was there is still there, in its order.
     on["blocks"][0]["text"]["text"] = summary(off)
     buttons(on)[0]["text"]["text"] = "Approve"
-    assert on == off
+    assert without_rows(on) == without_rows(off)
+    assert [b for b in buttons(on) if not b["action_id"].startswith("athena_card_")] == buttons(off)
 
 
 # ----- contact details in one person's own DM (a setting, not the flag) -----------------------------------------------
@@ -1055,8 +1136,11 @@ async def test_a_card_in_the_bots_own_channel_stays_whole_when_it_is_updated_and
     await click(bot, "ULEAD", "athena_approve", key(d), ts="100.0001")  # a click names the channel by that id too
     update = fake.of("chat.update")[-1]
     assert closed(update) == "✅ Approved by Lena Lead (r1): sent" and shows_contacts(update)
-    if flag:
+    if flag:  # and a card the tick closes there is whole as well
+        _, other = await reply_with_contacts(athena, n=2)
+        await approve(athena, other)
         assert await cards.settle(athena) == 1 and shows_contacts(fake.of("chat.update")[-1])
+        assert closed(fake.of("chat.update")[-1]) == "Approved by Lena Lead in the console (r1): sent"
 
 
 async def test_a_card_somewhere_else_stays_hidden_when_it_is_updated_and_closed(tmp_path):
@@ -1073,7 +1157,11 @@ async def test_a_card_somewhere_else_stays_hidden_when_it_is_updated_and_closed(
     await click(bot, "ULEAD", "athena_approve", key(d), channel="C0KLASIO", ts="100.0002")
     update = fake.of("chat.update")[-1]
     assert (update["channel"], closed(update)) == ("C0KLASIO", "✅ Approved by Lena Lead (r1): sent") and not shows_contacts(update)
-    assert await cards.settle(athena) == 1 and not shows_contacts(fake.of("chat.update")[-1])
+    _, other = await reply_with_contacts(athena, product="Klasio", n=3)  # and a card the tick closes there stays hidden too
+    await approve(athena, other)
+    assert await cards.settle(athena) == 1
+    update = fake.of("chat.update")[-1]
+    assert (update["channel"], closed(update)) == ("C0KLASIO", "Approved by Lena Lead in the console (r1): sent") and not shows_contacts(update)
 
 
 async def test_a_card_shown_again_in_someone_elses_conversation_hides_contact_details(tmp_path):
@@ -1085,6 +1173,57 @@ async def test_a_card_shown_again_in_someone_elses_conversation_hides_contact_de
     await bot.point_at_cards(asked, athena.identity.get("agent"), None, None)
     again = fake.of("chat.postMessage")[-1]
     assert again["channel"] == "D0ALI" and buttons(again)[0]["value"] == key(d) and not shows_contacts(again)
+
+
+@pytest.mark.parametrize("on", [True, False])
+async def test_a_card_shown_again_for_approve_it_is_remembered_and_closed_like_any_card(tmp_path, on):
+    athena, bot, fake = desk(tmp_path, on=on)
+    _, d = await draft_on_case(athena)
+    # Lena writes "approve drf_…" to the bot in her DM (features.slack_intent) and is shown the card again there.
+    asked = ChatMessage(user="ULEAD", channel="D0LENA", text=f"approve {d.id}", id="200.0001", dm=True)
+    await bot.point_at_cards(asked, athena.identity.get("lead"), None, None)
+    again = fake.of("chat.postMessage")[-1]
+    assert again["channel"] == "D0LENA" and buttons(again)[0]["value"] == key(d)
+    assert [(c["channel"], c["ts"]) for c in remembered(athena, d.id)] == ([("CSUP", "100.0002"), ("D0LENA", "100.0004")] if on else [])
+    if not on:  # exactly the card it always was: nothing added, nothing kept
+        assert again["blocks"] == bot.blocks(athena.dispatcher.describe(d))
+    await approve(athena, d)
+    assert await cards.settle(athena) == (2 if on else 0)
+    if on:
+        (update,) = [u for u in fake.of("chat.update") if u["ts"] == "100.0004"]
+        assert update["channel"] == "D0LENA" and closed(update) == "Approved by Lena Lead in the console (r1): sent"
+
+
+async def test_with_the_flag_on_a_card_shown_again_is_whole_only_in_the_bots_own_channel(tmp_path):
+    athena, bot, fake = desk(tmp_path, threads=False, show_contact_details=True)
+    _, d = await reply_with_contacts(athena)
+    here = ChatMessage(user="ULEAD", channel="CSUP", text=f"approve {d.id}", id="200.0001", dm=True)  # "#support", by its id
+    await bot.point_at_cards(here, athena.identity.get("lead"), None, None)
+    assert shows_contacts(fake.of("chat.postMessage")[-1])
+    elsewhere = ChatMessage(user="UAGT", channel="D0ALI", text=f"approve {d.id}", id="200.0002", dm=True)
+    await bot.point_at_cards(elsewhere, athena.identity.get("agent"), None, None)
+    assert fake.of("chat.postMessage")[-1]["channel"] == "D0ALI" and not shows_contacts(fake.of("chat.postMessage")[-1])
+
+
+@pytest.mark.parametrize("on", [True, False])
+async def test_a_hello_athena_nudge_card_is_remembered_and_closed_like_any_card(tmp_path, on):
+    from test_team import dhaka, opt_in, team
+
+    athena, bot, fake = team(tmp_path)
+    athena.config.features[FLAG] = on
+    await opt_in(athena, bot)
+    _, d = await draft_on_case(athena)
+    assert (await athena.team.tick(at=dhaka(9, 30)))["nudges"] == 1  # Lena is at work: the new approval reaches her DM
+    nudge = fake.of("chat.postMessage")[-1]
+    assert nudge["channel"] == "DULEAD" and buttons(nudge)[0]["value"] == key(d)
+    assert [c["channel"] for c in remembered(athena, d.id)] == (["CSUP", "DULEAD"] if on else [])
+    assert not on or remembered(athena, d.id)[-1]["ts"] == f"100.{fake.n:04d}"  # the message Slack took last
+    if not on:
+        assert nudge["blocks"] == bot.blocks(athena.dispatcher.describe(d))
+    await approve(athena, d)
+    assert await cards.settle(athena) == (2 if on else 0)
+    if on:
+        assert closed([u for u in fake.of("chat.update") if u["channel"] == "DULEAD"][-1]) == "Approved by Lena Lead in the console (r1): sent"
 
 
 async def test_a_reply_is_whole_only_where_the_card_was_placed_and_only_on_a_bot_set_to_show_it(tmp_path):
@@ -1136,7 +1275,7 @@ async def test_the_approve_button_names_the_full_length_when_the_card_was_cut(tm
     d = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body="Hi Priya. " * 320, case_id=case_id))
     card = fake.of("chat.postMessage")[-1]
     assert "truncated" in card["blocks"][1]["text"]["text"]
-    assert [b["text"]["text"] for b in buttons(card)] == ["Approve all 3,200 characters", "Reject", "Edit in console"]
+    assert [said(b) for b in buttons(card)] == ["Approve all 3,200 characters", "Reject", "Skip", "More", "Edit in console"]
     assert buttons(card)[0]["value"] == key(d)
 
     described = athena.dispatcher.describe(d)
