@@ -10,14 +10,13 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from . import closing, followups, routines
+from . import closing, followups, rework, routines
 from . import jev_supervisor as judged
 from .autosend import AutoSender
 from .db import Case, Customer, Database, DevIssue, Draft, Message, Outbound, ScheduledJob, now
-from .dispatch import AWAITING_KINDS
 from .events import OPEN_STATUSES
 from .evidence import as_list
 from .investigations import evidence_text
@@ -294,7 +293,7 @@ class Supervisor:
             if self._once("stall_alert", c.id, at.date().isoformat()):
                 if c.id in drafted:
                     n += 1
-                    await self.dispatcher.notify_team(f"A draft is waiting: {c.id} \"{c.title}\" has a reply that nobody has approved "
+                    await self.dispatcher.notify_team(f"A draft is waiting: {c.id} \"{c.title}\" has a draft that nobody has approved "
                                                       f"or rejected for {self.config.policy.stall_hours:.0f}h.", case=c.id, kind="stalled")
                     continue
                 hold, chasing = await self._stall_judged(c, cutoff)
@@ -307,10 +306,9 @@ class Supervisor:
 
     @staticmethod
     def _draft_waits(s: Any, case: Case) -> bool:
-        """An answer waits for approval, and the customer hasn't written since it was made."""
-        made = s.scalar(select(func.max(Draft.created_at)).where(Draft.case_id == case.id, Draft.status == "pending",
-                                                                Draft.kind.in_(AWAITING_KINDS)))
-        return made is not None and (case.last_inbound_at is None or made >= case.last_inbound_at)
+        """An answer, or a proposal to close without one, waits for approval, and the customer hasn't written since it
+        was made (rework.waiting_draft: the same test keeps a waiting draft from being written again)."""
+        return rework.waiting_draft(s, case)
 
     async def _stall_judged(self, case: Case, cutoff: datetime) -> tuple[bool, str]:
         """(hold today's stall alert, words to add to it). (False, "") is the plain alert."""

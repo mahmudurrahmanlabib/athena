@@ -288,6 +288,56 @@ async def test_many_long_waits_send_one_notice(tmp_path):
     assert len([n for n in desk.notices if n["kind"] == "risk_flag"]) == 1
 
 
+def a_waiting_draft(athena: Athena, case_id: str) -> Draft:
+    """A reply that waits for approval, with the ticket off the queue, as the run that wrote it leaves it."""
+    draft = athena.dispatcher.create_draft(kind="reply", body="Yes: the fix went live this morning.", case_id=case_id)
+    with athena.db.session() as s:
+        s.get(Case, case_id).needs_attention = False
+    return draft
+
+
+def flag_note(athena: Athena, case_id: str) -> tuple[bool, str]:
+    """(whether the ticket is on the queue, the flag's own note on it)."""
+    with athena.db.session() as s:
+        note = s.scalars(select(Message).where(Message.case_id == case_id, Message.author == "riskflags")).one()
+        return bool(s.get(Case, case_id).needs_attention), note.body
+
+
+async def test_a_long_wait_flag_does_not_ask_for_a_draft_that_already_waits(tmp_path):
+    athena, desk = build(tmp_path, long_wait_hours=8)
+    case_id = (await athena.ingest(message_event(body="Any update?", product="Klasio"))).case_id
+    draft = a_waiting_draft(athena, case_id)
+    stats = await athena.riskflags.tick(now() + timedelta(hours=9))
+    flag = flags(athena, case_id)["at_risk"]
+    assert stats["waits"] == 1 and "waited 9h" in flag.reason and flag.routed_to == "lead"  # the flag itself is as before
+    queued, note = flag_note(athena, case_id)
+    assert not queued  # nothing for a run to pick up: the draft needs its reviewer
+    assert "Draft a reply" not in note and note.endswith("A draft already waits for approval.")
+    assert "Flag: At risk." in note and "Next step: " in note  # the rest of the note is unchanged
+    assert athena.dispatcher.get(draft.id).status == "pending"
+
+
+async def test_a_long_wait_flag_still_asks_for_a_draft_when_the_customer_wrote_after_the_last_one(tmp_path):
+    athena, desk = build(tmp_path, long_wait_hours=8)
+    case_id = (await athena.ingest(message_event(body="Any update?", product="Klasio"))).case_id
+    a_waiting_draft(athena, case_id)
+    with athena.db.session() as s:  # the draft answers an earlier message
+        s.get(Case, case_id).last_inbound_at = now() + timedelta(minutes=5)
+    await athena.riskflags.tick(now() + timedelta(hours=9))
+    queued, note = flag_note(athena, case_id)
+    assert queued and re.search(r"Draft a reply for lead( \(on call\))? to approve\.$", note)
+
+
+async def test_another_flag_on_a_ticket_whose_draft_waits_still_asks_for_a_draft(tmp_path):
+    athena, desk = build(tmp_path)
+    case_id = (await athena.ingest(message_event(body="This is broken again. I want a refund for this month.", product="Klasio"))).case_id
+    a_waiting_draft(athena, case_id)
+    await athena.riskflags.tick()
+    assert flags(athena, case_id)["refund"].source == "rule"
+    queued, note = flag_note(athena, case_id)
+    assert queued and re.search(r"Draft a reply for lead( \(on call\))? to approve\.$", note)
+
+
 async def test_the_model_flags_anger_with_evidence(tmp_path):
     athena, desk = build(tmp_path)
     case_id = (await athena.ingest(message_event(body="THIS IS THE THIRD TIME. Unacceptable.", product="Klasio"))).case_id

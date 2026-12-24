@@ -90,10 +90,12 @@ def tools(athena: Athena) -> list[Tool]:
         if level is None:
             raise ValueError("this install's policy lets every level run without a person, so Athena won't propose closing "
                              "a conversation; draft a reply instead")
+        from . import rework  # it imports this module
+
         draft = athena.dispatcher.create_draft(
             kind=KIND, body=card(category, reason), case_id=case_id, required_level=level,
             action={"tool": CLOSE, "input": {"case_id": case_id, "category": category, "reason": reason}},
-            meta={"no_reply": {"category": category, "reason": reason}}, created_by=ctx.actor,
+            meta={"no_reply": {"category": category, "reason": reason}, **rework.carried(ctx)}, created_by=ctx.actor,
             internal_summary=f"Athena thinks this needs no reply ({category}): {reason}", thread_key=f"{case_id}:{KIND}",
         )
         if not athena.policy.needs_human(draft.required_level):  # a product's level must never let it close on its own

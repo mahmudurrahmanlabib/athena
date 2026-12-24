@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import String, cast, delete, func, or_, select, update
 
+from . import rework
 from .accounts import AccountError
 from .attachments import delete_files, keys_of
 from .db import AgentRun, AuditEvent, Base, Case, Customer, Draft, Event, Knowledge, now
@@ -205,6 +206,7 @@ class Retention:
                         s.execute(update(table).where(cols.case_id.in_(ids)).values(case_id=None))
                     else:
                         s.execute(delete(table).where(cols.case_id.in_(ids)))
+            rework.forget(s, ids)  # a rejected draft's text kept for the next run (kv, not a table on the lists above)
             s.execute(update(AuditEvent).where(AuditEvent.case_id.in_(ids)).values(detail={"removed": "retention"}))
             # Only the id and links of entries that cite a case at all; the bodies stay in the database.
             gone = set(ids)

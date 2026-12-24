@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
+from . import rework
 from .db import AuditEvent, Case, Customer, Message, now
 from .db_flags import CaseFlag
 from .events import OPEN_STATUSES
@@ -165,7 +166,8 @@ class RiskFlags:
     # ----- routing ------------------------------------------------------------------
 
     async def _route(self, flag_id: str) -> None:
-        """Tell the product's lead (on-call outside hours), and have Athena draft a reply for them on open cases."""
+        """Tell the product's lead (on-call outside hours), and have Athena draft a reply for them on open cases. A long
+        wait on a case whose draft already waits for approval asks for no second draft."""
         with self.db.session() as s:
             flag = s.get(CaseFlag, flag_id)
             case = s.get(Case, flag.case_id)
@@ -178,11 +180,16 @@ class RiskFlags:
             # A long wait is common and clears itself: it doesn't count as new activity on the case (that would re-trigger
             # other alerts), and tick() sends one notice for all of them instead of one each.
             long_wait = is_long_wait(flag)
+            # The wait can be for a person, not for Athena: when the answer is written and waits for approval, another
+            # run would only write it again (a second card for the same draft). The flag stays; the run is not asked for.
+            drafted = long_wait and open_case and rework.waiting_draft(s, case)
             if open_case:
+                ask = "A draft already waits for approval." if drafted else f"Draft a reply for {who} to approve."
                 s.add(Message(case_id=case.id, direction="internal", author="riskflags",
                               body=f"Flag: {LABELS[flag.type]}. {flag.reason}\nEvidence: " + " | ".join(flag.evidence or [])
-                                   + f"\nNext step: {NEXT_STEPS[flag.type]}\nDraft a reply for {who} to approve."))
-                case.needs_attention = True
+                                   + f"\nNext step: {NEXT_STEPS[flag.type]}\n{ask}"))
+                if not drafted:
+                    case.needs_attention = True
                 if not long_wait:
                     case.last_activity_at = now()
             text = (f"{LABELS[flag.type]} flag on {case.id} \"{case.title}\" ({case.severity}): {flag.reason} "

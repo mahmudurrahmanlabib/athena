@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from athena import ai_connections as ai
-from athena import notifications, owner_sla
+from athena import notifications, owner_sla, rework
 from athena.brain import BrainUnavailable, RunResult
 from athena.db import AgentRun, AuditEvent, Case, Draft, Message, now
 from athena.identity import CLI
@@ -179,8 +179,8 @@ async def test_a_ticket_with_no_owner_waits(tmp_path, clis):
     assert not athena._tasks and len(clis.calls()) == tested  # nobody's plan was picked for it
     assert flagged(athena, case_id)  # still queued, no notice
     assert athena.db.kv_get("background", "waiting_on") == {"no_owner": 1, "owner_cant_see": {}, "no_draft_this_wait": 0,
-                                                            "owner_has_no_ai": {}, "owner_switched_off": {}, "owner_paused": {},
-                                                            "over_cap": {}}
+                                                            "draft_waits": 0, "owner_has_no_ai": {}, "owner_switched_off": {},
+                                                            "owner_paused": {}, "over_cap": {}}
     with athena.db.session() as s:
         assert list(s.scalars(select(AgentRun))) == []
 
@@ -560,3 +560,79 @@ async def test_a_run_whose_tools_cant_see_the_case_is_a_failed_run(tmp_path, cli
     inbox_owned_by(athena, inbox_owner="kim")
     assert await athena._dispatch_work() == 0  # not run again in this wait, on anyone's plan
     assert athena.db.kv_get("background", "waiting_on")["no_draft_this_wait"] == 1
+
+
+# ----- a draft that waits is not written again; a reviewer's change is --------------------------------------------------
+
+
+def a_waiting_draft(athena: Athena, case_id: str, body: str = "Try clearing the cache.") -> Draft:
+    """A reply that waits for approval, with the ticket off the queue, as the run that wrote it leaves it."""
+    draft = athena.dispatcher.create_draft(kind="reply", body=body, case_id=case_id)
+    with athena.db.session() as s:
+        s.get(Case, case_id).needs_attention = False
+    return draft
+
+
+def flag_again(athena: Athena, case_id: str) -> None:
+    """What the long-wait flag and other sweeps do to a ticket: back on the queue, with nothing new on it."""
+    with athena.db.session() as s:
+        s.get(Case, case_id).needs_attention = True
+
+
+async def test_a_waiting_draft_is_not_written_again_when_the_ticket_is_flagged(tmp_path, clis):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    case_id = await ticket(athena, 1, owner="sam")
+    draft = a_waiting_draft(athena, case_id)
+    flag_again(athena, case_id)
+    assert await athena._dispatch_work() == 0
+    assert clis.runs() == [] and not flagged(athena, case_id)  # nothing ran on Sam's plan, and it is off the queue
+    assert athena.db.kv_get("background", "waiting_on")["draft_waits"] == 1
+    assert athena.dispatcher.get(draft.id).status == "pending" and ai.background_runs_today(athena, "sam") == 0
+    flag_again(athena, case_id)
+    assert await athena._dispatch_work() == 0 and clis.runs() == []  # and again, however often it is raised
+
+
+async def test_a_new_customer_message_still_gets_a_new_draft(tmp_path, clis):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    case_id = await ticket(athena, 1, owner="sam")
+    old = a_waiting_draft(athena, case_id)
+    flag_again(athena, case_id)
+    assert await athena._dispatch_work() == 0  # nothing new: the draft waits for Sam
+    await athena.ingest(message_event("It still fails after that.", thread="t1", key="m1-again"))
+    assert athena.dispatcher.get(old.id).status == "superseded" and flagged(athena, case_id)  # intake set the old draft aside
+    assert await athena._dispatch_work() == 1
+    await finish(athena)
+    assert clis.runs() == [SAM_TOKEN] and athena.db.kv_get("background", "waiting_on")["draft_waits"] == 0
+
+
+async def test_a_ticket_with_a_pending_rework_is_drafted_although_nothing_else_waits(tmp_path, clis):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    case_id = await ticket(athena, 1, owner="sam")
+    draft = a_waiting_draft(athena, case_id, "We are very sorry. This will be fixed on Friday.")
+    await athena.dispatcher.reject(draft.id, "sam", note="Shorter, and no day.")
+    assert flagged(athena, case_id)  # the reject put it back on the queue
+    assert await athena._dispatch_work() == 1
+    await finish(athena)
+    assert clis.runs() == [SAM_TOKEN]
+    with athena.db.session() as s:
+        task = s.scalars(select(AgentRun).where(AgentRun.case_id == case_id)).one().task
+    assert "Sam Rivera read draft r1 (reply) and asked for a change." in task
+    assert "<reviewer_instruction>\nShorter, and no day.\n</reviewer_instruction>" in task and "This will be fixed on Friday." in task
+    assert "Write the draft they would send" not in task
+    assert rework.pending(athena, case_id) is not None  # the fake CLI wrote no draft: the instruction waits for the next try
+
+
+async def test_a_reviewers_change_is_drafted_even_while_another_draft_waits(tmp_path, clis):
+    athena = build(tmp_path)
+    await ai.connect_claude(athena, "sam", SAM_TOKEN)
+    case_id = await ticket(athena, 1, owner="sam")
+    reply = a_waiting_draft(athena, case_id)
+    question = athena.dispatcher.create_draft(kind="info_request", body="Which plugin version is it?", case_id=case_id)
+    await athena.dispatcher.reject(reply.id, "sam", note="Say which cache.")
+    assert athena.dispatcher.get(question.id).status == "pending"  # a draft still waits, and nothing is new from the customer
+    assert await athena._dispatch_work() == 1  # but a reviewer asked for a change
+    await finish(athena)
+    assert clis.runs() == [SAM_TOKEN] and athena.db.kv_get("background", "waiting_on")["draft_waits"] == 0

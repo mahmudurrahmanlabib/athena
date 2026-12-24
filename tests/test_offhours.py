@@ -189,6 +189,78 @@ async def test_a_customer_who_already_got_the_acknowledgment_isnt_sent_it_twice(
     assert kinds(athena, case_id) == ["ack"] and len(desk(athena).sent) == 1
 
 
+def acknowledgments(athena: Athena, case_id: str) -> list[Draft]:
+    """Every acknowledgment ever written on the case, whatever became of it."""
+    with athena.db.session() as s:
+        return list(s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.kind == "ack").order_by(Draft.created_at)))
+
+
+def while_the_reply_is_checked(athena: Athena, happens: Any) -> None:
+    """Jev can't answer about the holding reply, so the fixed acknowledgment is next; meanwhile `happens`."""
+
+    def down(r: httpx.Request) -> httpx.Response:
+        happens()
+        return httpx.Response(500, json={"error": "down"})
+
+    athena.jev.transport = httpx.MockTransport(down)
+
+
+async def test_the_acknowledgment_is_not_written_once_someone_came_on_shift(tmp_path, monkeypatch, night):
+    athena, _ = build(tmp_path, monkeypatch, script=says(GOOD))
+    while_the_reply_is_checked(athena, lambda: setattr(night, "alone", False))
+    case_id = await opened(athena)
+    await drafted(athena, case_id)
+    assert not night.alone and desk(athena).sent == []
+    assert acknowledgments(athena, case_id) == []  # not written only to be refused and withdrawn
+    assert meta(athena, case_id)["holding"]["status"] == "none"
+    assert [a.detail["sent"] for a in audits(athena, "holding.fallback")] == [False]
+    assert [(a.actor, a.detail["reason"]) for a in audits(athena, "holding.ack_skipped")] == [(AUTO, "someone is on shift now")]
+    assert audits(athena, "draft.withdrawn") == []
+
+
+async def test_the_acknowledgment_is_not_written_once_the_case_gets_no_holding_reply(tmp_path, monkeypatch, night):
+    athena, _ = build(tmp_path, monkeypatch, script=says(GOOD))
+    case: list[str] = []
+    while_the_reply_is_checked(athena, lambda: team_replied(athena, case[0]))  # a teammate answers in the helpdesk meanwhile
+    case.append(await opened(athena))
+    await drafted(athena, case[0])
+    assert desk(athena).sent == [] and acknowledgments(athena, case[0]) == []
+    assert meta(athena, case[0])["holding"]["status"] == "none"
+    assert [a.detail["sent"] for a in audits(athena, "holding.fallback")] == [False]
+    assert [a.detail["reason"] for a in audits(athena, "holding.ack_skipped")] == ["a teammate answered"]
+
+
+async def test_a_product_whose_acknowledgment_waits_for_a_person_gets_no_card_for_it_once_someone_is_on_shift(tmp_path, monkeypatch, night):
+    athena, _ = build(tmp_path, monkeypatch, script=says(GOOD), features={"product_levels": True})
+    athena.levels.set(athena.products.resolve("FlyWP").id, "draft:ack", 3, actor="lead")
+    while_the_reply_is_checked(athena, lambda: setattr(night, "alone", False))
+    case_id = await opened(athena)
+    await drafted(athena, case_id)
+    assert acknowledgments(athena, case_id) == []
+    assert not [draft for _, draft in desk(athena).notices if draft and draft["kind"] == "ack"]  # nobody is asked to approve one
+
+
+async def test_the_acknowledgment_still_goes_when_nothing_changed_meanwhile(tmp_path, monkeypatch, night):
+    athena, _ = build(tmp_path, monkeypatch, script=says(GOOD))
+    while_the_reply_is_checked(athena, lambda: None)
+    case_id = await opened(athena)
+    await drafted(athena, case_id)
+    [ack] = acknowledgments(athena, case_id)
+    assert ack.status == "sent" and ack.meta["stage"] == "held" and [d.kind for d in desk(athena).sent] == ["ack"]
+    assert meta(athena, case_id)["holding"]["status"] == "ack" and meta(athena, case_id)["holding"]["draft_id"] == ack.id
+    assert [a.detail["sent"] for a in audits(athena, "holding.fallback")] == [True] and audits(athena, "holding.ack_skipped") == []
+
+
+async def test_a_customer_who_has_the_acknowledgment_gets_nothing_new_whoever_came_on_shift(tmp_path, monkeypatch, night):
+    athena, _ = build(tmp_path, monkeypatch, script=says(GOOD), policy={"auto_acknowledge": True})
+    case_id = await opened(athena)  # acknowledged as it came in
+    [first] = acknowledgments(athena, case_id)
+    while_the_reply_is_checked(athena, lambda: setattr(night, "alone", False))
+    await drafted(athena, case_id)
+    assert [a.id for a in acknowledgments(athena, case_id)] == [first.id] and len(desk(athena).sent) == 1
+    assert meta(athena, case_id)["holding"]["status"] == "ack" and meta(athena, case_id)["holding"]["draft_id"] == first.id
+
+
 def test_the_text_itself_is_checked_for_times_links_and_questions():
     assert code_check(GOOD) == []
     for bad in ("We'll be back within 2 hours with an answer for you.", "Someone will read this tomorrow morning, thank you.",

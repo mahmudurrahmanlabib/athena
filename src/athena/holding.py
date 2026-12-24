@@ -215,13 +215,20 @@ class HoldingReplies:
         return self.athena.policy.needs_human(draft.required_level)
 
     async def _acknowledge(self, case_id: str) -> tuple[str, str | None]:
+        """The fixed acknowledgment in place of a holding reply: ("ack", its draft) when the customer has it, now or
+        from before, else ("none", None). Writing and checking the holding reply took a while, so the case is looked
+        at again first: once it gets no holding reply any more, or someone is on shift, no acknowledgment is written
+        and the audit log says why (holding.ack_skipped)."""
         with self.db.session() as s:
             had = s.scalars(select(Draft.id).where(Draft.case_id == case_id, Draft.kind == "ack", Draft.status == "sent")).first()
+            why = None if had else self._refusal(s, s.get(Case, case_id))
         if had:
             return "ack", had  # the customer has the fixed text already: the same words twice help nobody
-            if (why := self._refusal(s, s.get(Case, case_id))) is not None or not self.athena.offhours.alone_on(case_id):
-                log.info("no acknowledgment for %s: %s", case_id, why or "someone is on shift now")
-                return "none", None
+        if why is not None or not self.athena.offhours.alone_on(case_id):
+            why = why or "someone is on shift now"
+            log.info("no acknowledgment for %s: %s", case_id, why)
+            self.db.audit(self.config.organization_id, "athena:auto", "holding.ack_skipped", case_id, reason=why)
+            return "none", None
         draft = await self.athena.dispatcher.acknowledge(case_id, stage="held")  # guard() and the helpdesk are asked again
         if draft is None or draft.status == "sent":
             return ("ack", draft.id) if draft is not None else ("none", None)

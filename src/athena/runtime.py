@@ -27,6 +27,7 @@ from . import (
     permissions,
     person_tools,
     product_voice,
+    rework,
     scope,
     tool_levels,
 )
@@ -209,6 +210,8 @@ class Athena:
         self.evals = EvalCapture(self)  # rejects and substantive edits kept as eval cases (features.eval_cases)
         self.dispatcher.on_sent.append(self.evals.on_sent)
         self.dispatcher.on_reject.append(self.evals.on_reject)
+        # A reviewer's reject, with their note and the draft they read, is kept for the next run on the case (rework.py)
+        self.dispatcher.on_reject.append(lambda draft, person, note: rework.on_reject(self, draft, person, note))
         self.candidates = KnowledgeCandidates(self)  # sent answers and solved tickets proposed as knowledge (features.knowledge_candidates)
         self.dispatcher.on_sent.append(self.candidates.on_sent)
         self.supervisor.on_resolved.append(self.candidates.on_resolved)
@@ -577,10 +580,12 @@ class Athena:
         paused, over their daily cap) stays queued without a notice; kv("background", "waiting_on") counts them for
         Health and the weekly message. A ticket whose background run already ended without a draft in this wait isn't
         run again until the customer writes (no_draft_this_wait): the risk flag and the stall watchdog raise it again
-        and again, and the run would only repeat itself. One run per person at a time, so a backlog can't spend
+        and again, and the run would only repeat itself. Neither is a ticket whose draft already waits for a person
+        while nothing changed (draft_waits): it is drafted again when the customer writes or a reviewer asks for a
+        change (rework.py), not because a flag raised it. One run per person at a time, so a backlog can't spend
         someone's plan in a minute. Incidents and other work have no owner here: they wait for a person."""
-        waiting_on: dict[str, Any] = {"no_owner": 0, "owner_cant_see": {}, "no_draft_this_wait": 0, "owner_has_no_ai": {},
-                                      "owner_switched_off": {}, "owner_paused": {}, "over_cap": {}}
+        waiting_on: dict[str, Any] = {"no_owner": 0, "owner_cant_see": {}, "no_draft_this_wait": 0, "draft_waits": 0,
+                                      "owner_has_no_ai": {}, "owner_switched_off": {}, "owner_paused": {}, "over_cap": {}}
         started = 0
         tried: list[str] = []
         for case in cases:
@@ -588,6 +593,10 @@ class Athena:
                 continue  # only a waiting ticket gets a draft on someone's plan
             if self.db.kv_get(NO_DRAFT_NS, case.id) == _this_wait(case):
                 waiting_on["no_draft_this_wait"] += 1
+                tried.append(case.id)
+                continue
+            if rework.nothing_new(self, case):
+                waiting_on["draft_waits"] += 1
                 tried.append(case.id)
                 continue
             unseen: list[str] = []
@@ -806,8 +815,11 @@ class Athena:
             case.needs_attention = False  # claim it; new activity will raise the flag again
             learning = bool((case.meta or {}).get("learning_pending"))
         snapshot = case_snapshot(self, case_id)
+        asked = None if learning else rework.pending(self, case_id)
         if learning:
             reason = "This case is closed. Put on the knowledge hat: capture anything reusable it taught, then stop."
+        elif asked is not None:  # a reviewer asked for a change: their words and the draft they read are the assignment
+            reason = rework.blocks(self, asked)
         elif (snapshot["case"]["meta"] or {}).get("awaiting_approval"):
             reason = "A draft is already waiting for approval. Only act on information newer than that draft."
         else:
@@ -826,9 +838,12 @@ class Athena:
                 reason += f" A verified knowledge entry ({route.knowledge_id}) may answer this: check it, and draft from it if it does."
         task = self._case_task(case_id, reason, snapshot=snapshot)
         run_ctx = ctx or ToolContext(origin="proactive", case_id=case_id)
+        if asked is not None:
+            rework.give(run_ctx, asked)
         routed = self._route(run_ctx, "draft", case_id, deep_triage=route is not None and route.model == "deep")
         result = await self._guarded_run(f"case:{case_id}", task, run_ctx, listener=listener, case_id=case_id, model_id=routed)
         self.triage.after_run(case_id, started)
+        rework.after_run(self, case_id, asked)  # used once a draft was written from it; else it waits for the next try
         if result is not None:
             with self.db.session() as s:
                 case = s.get(Case, case_id)
@@ -904,6 +919,10 @@ class Athena:
         else:
             reason = f"{name} asked for a draft reply on this case. " + self.draft_steps(ctx)
             work = f"Draft requested by {name}"
+        asked = rework.pending(self, case_id)
+        if asked is not None:  # a reviewer asked for a change: their words and the draft they read come first (rework.py)
+            reason = rework.blocks(self, asked, then=self.draft_steps(ctx))
+            rework.give(ctx, asked)
         task = self._case_task(case_id, reason, work=work)
         if run_env is None:  # the team's AI: Sonnet drafts, Opus takes heavy cases (features.model_routing)
             model_id = self._route(ctx, "draft", case_id, current=model_id) or model_id
@@ -947,6 +966,7 @@ class Athena:
         elif not background:  # a background run that failed is retried by _guarded_run's own counting, quietly
             await self._draft_failed(case_id, person, "the run stopped before it finished. The case stays flagged for the next try.",
                                      listener)
+        rework.after_run(self, case_id, asked)  # used once a draft was written from it; else it waits for the next try
         return result
 
     def investigation_tools(self, ctx: ToolContext) -> list[str]:
