@@ -60,7 +60,7 @@ from ..projects import (
     save_logo,
 )
 from ..scope import scope_for
-from ..sources import _GH_TREE, MAX_UPLOAD_BYTES, UPLOAD_TYPES, SourceError, hidden_upload
+from ..sources import _GH_TREE, MAX_UPLOAD_BYTES, UPLOAD_TYPES, SourceError, hidden_upload, settings_refusal
 from . import forms, ui
 from .ui import SettingsLink, add_settings_link
 
@@ -241,6 +241,8 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
                 settings = json.loads(settings or "{}")
             except ValueError as e:
                 raise HTTPException(400, f"settings must be JSON: {e}") from e
+        if refused := settings_refusal(settings, admin=getattr(principal(r), "role", None) == "admin"):
+            raise HTTPException(*refused)
         try:
             src = athena.sources.add(p.id, kind=str(payload.get("kind") or ""), url=payload.get("url"), mcp_server=payload.get("mcp_server"),
                                      trust=payload.get("trust") or None, schedule=payload.get("schedule") or "nightly",
