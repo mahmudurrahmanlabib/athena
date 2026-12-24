@@ -38,7 +38,7 @@ from sqlalchemy import case as sa_case
 
 from .db import Case, Customer, Product, ScheduledJob, now
 from .events import OPEN_STATUSES
-from .helpdesk import BROUGHT_IN, brought_in_quiet
+from .helpdesk import BROUGHT_IN, brought_in_quiet, plain_severity
 from .overview import zone_for
 from .policy import Policy
 from .scope import scope_for
@@ -421,6 +421,8 @@ def _row(c: Case, customer: Customer | None, product: Product | None, types: dic
          sla: timedelta) -> dict[str, Any]:
     k = kind_of(c, types)
     sev_words, sev_tone = SEVERITY_WORDS.get(c.severity, (c.severity, "muted"))
+    if plain := plain_severity(c):  # issue #180: a quiet brought-in ticket is nobody's urgent one
+        sev_words, sev_tone = plain, "muted"
     open_ = c.status not in ("resolved", "closed")
     their_turn = open_ and c.status != "awaiting_customer" and c.last_inbound_at is not None and (
         c.last_outbound_at is None or c.last_inbound_at > c.last_outbound_at)
@@ -441,5 +443,6 @@ def _row(c: Case, customer: Customer | None, product: Product | None, types: dic
             "status": c.status, "status_words": STATUS_WORDS.get(c.status, c.status.replace("_", " ").capitalize()),
             "status_tone": "warn" if c.status == "escalated" else "ok" if c.status == "resolved" else "info" if c.status == "new" else "muted",
             "severity": c.severity, "severity_words": sev_words, "severity_tone": sev_tone, "severity_code": c.severity.upper().replace("SEV", "Sev "),
+            "severity_plain": plain is not None,
             "wait": wait, "wait_tone": wait_tone, "assignee": c.assignee,
             "draft_waiting": bool((c.meta or {}).get("awaiting_approval")), "last_activity_at": c.last_activity_at}

@@ -19,7 +19,7 @@ from sqlalchemy import or_, select
 
 from . import investigations, no_reply, permissions, product_voice, technical_level
 from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, now
-from .helpdesk import BROUGHT_IN, brought_in_quiet, is_team_reply, wants_attention
+from .helpdesk import BROUGHT_IN, brought_in_quiet, is_team_reply, plain_severity, wants_attention
 from .identity import Principal, read_only, read_only_words
 from .policy import NOT_REVIEWERS, Level
 from .redact import redact
@@ -458,6 +458,7 @@ def case_snapshot(athena: Athena, case_id: str, *, messages: int = 30) -> dict[s
     snapshot = {
         "case": {
             "id": case.id, "kind": case.kind, "title": case.title, "status": case.status, "severity": case.severity, "severity_set_by": case.severity_set_by,
+            "severity_plain": plain_severity(case) is not None,  # issue #180: shown to a person as a plain rating while quiet
             "product": case.product, "product_id": case.product_id, "category": case.category, "assignee": case.assignee,
             "source": case.source, "channel": case.connector, "mailbox_id": case.mailbox_id, "mailbox": case.mailbox,
             "incident_id": case.incident_id, "summary": case.summary,

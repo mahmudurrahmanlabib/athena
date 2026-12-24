@@ -36,6 +36,7 @@ from .db import Approval, AuditEvent, Case, Draft, Outbound, now
 from .db_ledger import ModelCall
 from .db_pager import Page
 from .db_queue import QueuedAction
+from .dispatch import held_card
 from .learning import LEARNED_KINDS
 from .offhours import handled
 from .owner_sla import minutes_words, target_minutes
@@ -556,7 +557,9 @@ def _queue_alerts(athena: Athena, at: datetime) -> list[Alert]:
     counted only while somebody is on shift: overnight it waits on purpose, and the shift-start card brings it up."""
     limit = athena.config.observability.queue_sla_minutes
     products = {x.id: x for x in athena.products.all()}
-    stmt = (select(QueuedAction, Case).outerjoin(Case, Case.id == QueuedAction.case_id)
+    # The draft comes in the same query, so whether its card is held is known without a lookup per row
+    stmt = (select(QueuedAction, Case, Draft).outerjoin(Case, Case.id == QueuedAction.case_id)
+            .outerjoin(Draft, Draft.id == QueuedAction.draft_id)
             .where(QueuedAction.org_id == athena.config.organization_id, QueuedAction.state.in_(QUEUE_OPEN)))
     if limit is not None:
         stmt = stmt.where(QueuedAction.created_at < at - timedelta(minutes=limit))
@@ -569,7 +572,7 @@ def _queue_alerts(athena: Athena, at: datetime) -> list[Alert]:
         with athena.db.session() as s:
             page = list(s.execute(stmt.order_by(QueuedAction.created_at, QueuedAction.id).offset(offset).limit(MAX_ROWS)))
         offset += len(page)
-        rows += [(row, case) for row, case in page if not athena.offhours._held(row)][:MAX_ROWS - len(rows)]
+        rows += [(row, case) for row, case, draft in page if not held_card(draft, case)][:MAX_ROWS - len(rows)]
         if len(page) < MAX_ROWS:
             break
     for row, case in rows:

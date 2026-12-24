@@ -54,7 +54,7 @@ from . import routines
 from .db import Case, Customer, Draft, Outbound, Product, now
 from .db_inbound import has_reply_channel
 from .events import CUSTOMER_FACING_KINDS, OPEN_STATUSES
-from .helpdesk import brought_in_quiet, brought_in_wait
+from .helpdesk import brought_in_quiet, brought_in_wait, plain_severity
 from .profile import Profile, get_profile
 from .timefmt import aware as _aware
 from .timefmt import naive_utc as _naive
@@ -900,7 +900,7 @@ def queue(athena: Athena, principal: Principal, at: datetime | None = None, *, l
                      "link": athena.connectors.case_link(case), "product": product.name if product else case.product,
                      "product_id": case.product_id, "customer": _who(customers.get(case.customer_id or "")),
                      "severity": case.severity if rated(case) else None,
-                     "severity_words": SEVERITY_WORDS.get(case.severity, case.severity) if rated(case) else "unrated",
+                     "severity_words": (plain_severity(case) or SEVERITY_WORDS.get(case.severity, case.severity)) if rated(case) else "unrated",
                      "percent": 0 if quiet else round(c.percent), "tone": "info" if quiet else c.tone,
                      "left_min": None if quiet else round(c.left), "quiet": quiet,
                      "words": f"waiting {minutes_words(c.elapsed)}" if quiet else c.words(),

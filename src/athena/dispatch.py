@@ -133,6 +133,13 @@ NO_CHANNEL = "this case came from a webhook and has no reply channel, so nothing
 FIRST = "first"  # an acknowledgment's meta.stage: the first reply in someone's name (first_reply.py)
 
 
+def held_card(draft: Draft | None, case: Case | None) -> bool:
+    """Dispatcher.card_held, from rows already read: a waiting draft held for a brought-in ticket (issue #180), on a case
+    whose customer still hasn't written since. For a reader that has the draft and its case at hand."""
+    return (draft is not None and draft.status == "pending" and (draft.meta or {}).get(NOTICE_HELD) == "brought_in"
+            and case is not None and draft.case_id == case.id and brought_in_quiet(case))
+
+
 def on_hold(draft: Draft) -> bool:
     """What goes to a customer by itself while nobody is on shift: the holding reply, or the acknowledgment in its place."""
     return draft.kind == "holding" or (draft.kind == "ack" and (draft.meta or {}).get("stage") == "held")

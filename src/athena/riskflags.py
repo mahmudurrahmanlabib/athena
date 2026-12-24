@@ -84,6 +84,16 @@ class RiskFlags:
             # model, until the customer writes again: a flag would alert the team, bring the case back to attention and
             # could raise its severity. A person's own flag still goes up.
             held = source != "person" and brought_in_quiet(case)
+            up = s.scalars(select(CaseFlag).where(CaseFlag.case_id == case_id, CaseFlag.type == type,
+                                                  CaseFlag.cleared_at.is_(None))).first() if held else None
+            if up is not None:
+                # A person's flag is already up: the new evidence joins it, with no notice and no severity change
+                up.evidence = (list(up.evidence or []) + [e for e in evidence if e not in (up.evidence or [])])[:20]
+                up_id = up.id
+        if held and up is not None:
+            self.db.audit(self.org_id, actor, "flag.evidence", case_id, flag=type, source=source, reason=reason[:300])
+            with self.db.session() as s:
+                return s.get(CaseFlag, up_id), False
         if held:
             self.db.audit(self.org_id, actor, "flag.held", case_id, flag=type, source=source, reason=reason[:300])
             return None, False
@@ -324,6 +334,14 @@ class RiskFlags:
         return out
 
     @staticmethod
+    def _quiet(s: Any, case_ids: Any) -> set[str]:
+        """Of these cases, the tickets brought in already waiting whose customer hasn't written since (issue #180). A rule
+        that reads the same history every round skips them, as `_long_waits` does: raise_flag would hold the flag back and
+        audit that again every round."""
+        ids = sorted({i for i in case_ids if i})
+        return {c.id for c in s.scalars(select(Case).where(Case.id.in_(ids))) if brought_in_quiet(c)} if ids else set()
+
+    @staticmethod
     def _fresh(flagged: dict[str, datetime | None], case_id: str, evidence_at: datetime | None) -> bool:
         """A rule raises the flag if there is none, or if a person cleared it and the rule saw something new since:
         a cleared flag isn't raised again by the same old reopens or score."""
@@ -342,9 +360,10 @@ class RiskFlags:
                 AuditEvent.org_id == self.org_id, AuditEvent.action == "case.reopened", AuditEvent.case_id.is_not(None))
                 .group_by(AuditEvent.case_id).having(func.count() >= n)).all()
             flagged = self._at_risk(s)
+            quiet = self._quiet(s, (c for c, _, _ in counts))
         raised = 0
         for case_id, count, last in counts:
-            if not self._fresh(flagged, case_id, last):
+            if case_id in quiet or not self._fresh(flagged, case_id, last):
                 continue
             _, created = await self.raise_flag(case_id, "at_risk", reason=f"The case has been reopened {count} times.",
                                                evidence=[f"{count} reopens"], source="rule", actor="riskflags")
@@ -361,9 +380,10 @@ class RiskFlags:
                 Case.org_id == self.org_id, CsatResponse.score.is_not(None), CsatResponse.score <= low,
                 CsatResponse.answered_at >= at - timedelta(days=30))).all()
             flagged = self._at_risk(s)
+            quiet = self._quiet(s, (c for c, _, _ in rows))
         raised = 0
         for case_id, score, answered in rows:
-            if not self._fresh(flagged, case_id, answered):
+            if case_id in quiet or not self._fresh(flagged, case_id, answered):
                 continue
             _, created = await self.raise_flag(case_id, "at_risk", reason=f"The customer rated their case {score}/5.",
                                                evidence=[f"satisfaction {score}/5"], source="rule", actor="riskflags")

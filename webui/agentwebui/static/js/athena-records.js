@@ -60,7 +60,7 @@ function CaseRowLink({ c, compact = false }) {
         <span class="ath-row-sub">${c.kind_label && html`<span>${c.kind_label} via ${c.via}${c.mailbox ? ` · ${c.mailbox}` : ''}</span>`}${who && html`<span class="ath-ellipsis">${who}</span>`}
           ${c.wait && html`<span class=${cx('ib-wait', c.wait_tone)}><${Icon} name="waiting" size=${13} />${c.wait}</span>`}</span>
       </div>
-      ${(c.severity === 'sev1' || c.severity === 'sev2') && html`<span class="ath-row-side"><${Severity} value=${c.severity} words=${c.severity_words} /></span>`}
+      ${(c.severity === 'sev1' || c.severity === 'sev2') && html`<span class="ath-row-side"><${Severity} value=${c.severity} words=${c.severity_words} plain=${c.severity_plain} /></span>`}
     </a>`;
   }
   return html`<a class="ath-row ib-case" href=${caseHref(c.id)}>
@@ -72,7 +72,7 @@ function CaseRowLink({ c, compact = false }) {
         ${!c.wait && activity && html`<span>Active <${When} at=${activity} /></span>`}${!c.link && html`<span class="tn">${c.id}</span>`}</span>
     </div>
     <span class="ath-row-side ib-side">
-      <${Severity} value=${c.severity} words=${c.severity_words} tone=${c.severity_tone ? TONES[c.severity_tone] || '' : undefined} />
+      <${Severity} value=${c.severity} words=${c.severity_words} tone=${c.severity_tone ? TONES[c.severity_tone] || '' : undefined} plain=${c.severity_plain} />
       <${Status} value=${c.status} words=${c.status_words} />
       ${c.wait && html`<span class=${cx('ib-wait', c.wait_tone)}><${Icon} name="waiting" size=${13} />${c.wait}</span>`}
     </span>
@@ -242,7 +242,7 @@ export function CaseDetail({ id }) {
       <div class="ath-grow">
         <h1>${c.title || 'Untitled case'}</h1>
         <div class="ath-line ath-wrap ath-pills">
-          <${Status} value=${c.status} /><${Severity} value=${c.severity} /><${Pill} value=${c.kind} tone="" />
+          <${Status} value=${c.status} /><${Severity} value=${c.severity} plain=${c.severity_plain} /><${Pill} value=${c.kind} tone="" />
           ${c.product && html`<span class="badge">${c.product}</span>`}${c.channel && html`<span class="badge">via ${c.channel}</span>`}${c.mailbox && html`<span class="badge" title="FreeScout mailbox">${c.mailbox} mailbox</span>`}
           ${c.incident_id && html`<a class="pill bad" href=${incidentHref(c.incident_id)}><${Icon} name="unverified" />Part of an incident</a>`}
           <${CaseLink} link=${c.link} /><span class="tn" title="Athena's case id">${c.id}</span>

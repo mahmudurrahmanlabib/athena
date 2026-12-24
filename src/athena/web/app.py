@@ -28,7 +28,7 @@ from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Kn
 from ..dispatch import DispatchError
 from ..events import InboundEvent
 from ..evidence import confidence_line, rows
-from ..helpdesk import wants_attention
+from ..helpdesk import plain_severity, wants_attention
 from ..identity import Principal, read_only, read_only_words
 from ..knowledge import NO_PRODUCT
 from ..reports import metrics
@@ -944,7 +944,7 @@ def _case_rows(s: Any, cases: list[Case]) -> list[dict[str, Any]]:
     for c in cases:
         cust = customers.get(c.customer_id or "")
         rows.append({"id": c.id, "title": c.title, "kind": c.kind, "status": c.status, "severity": c.severity,
-                     "assignee": c.assignee, "needs_attention": wants_attention(c), "product": c.product, "mailbox": c.mailbox,
+                     "severity_plain": plain_severity(c) is not None, "assignee": c.assignee, "needs_attention": wants_attention(c), "product": c.product, "mailbox": c.mailbox,
                      "customer_name": cust.name if cust else None, "customer_email": cust.email if cust else None,
                      "incident_id": c.incident_id, "created_at": _iso(c.created_at), "last_activity_at": _iso(c.last_activity_at),
                      "last_inbound_at": _iso(c.last_inbound_at), "first_response_at": _iso(c.first_response_at)})

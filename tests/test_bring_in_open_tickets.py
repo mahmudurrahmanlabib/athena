@@ -3963,3 +3963,179 @@ def test_brought_in_tickets_are_no_new_tickets_and_no_resolution_time_in_the_inb
     assert st["resolved"]["count"] == 2
     tiles = morning.glance(athena, alex, [], morning.profile_of(athena, alex)[1], now())
     assert {t["kind"]: t["count"] for t in tiles["new_today"]}["ticket"] == 1
+
+
+# ----- round thirteen ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("owner_sla", [False, True])
+def test_a_quiet_brought_in_ticket_rated_sev1_reads_as_a_plain_rating_until_it_wakes(tmp_path, monkeypatch, fake, owner_sla):
+    """Must-fix 1: a background run rated a ticket brought in already waiting sev1. While it is quiet, a person sees
+    "Sev 1" in a muted tone wherever a severity is worded or coloured (the inbox row and page, "Waiting on us", the
+    console's case page, the chat app's case and case list), never "Urgent" or the bad tone; the stored severity stays
+    sev1 for the model and integrations. Once the customer writes again it reads "Urgent" as usual."""
+    from athena import owner_sla as sla
+    from athena.inbox_stats import open_cases
+    from athena.tools import case_snapshot
+    from test_approvals_e2e_r9 import signed_in
+
+    conversation(fake, 11, minutes_ago=600)
+    set_status(fake, 11, "active", assignee=SAM)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    athena.config.features["owner_sla"] = owner_sla
+    bring(athena)
+    case_id = cases_by_ref(athena)["11"].id
+    ctx = ToolContext(origin="proactive", case_id=case_id)  # a background run on the case
+    assert not asyncio.run(athena.toolbox.call("update_case", {"case_id": case_id, "severity": "sev1"}, ctx)).is_error
+    case = cases_by_ref(athena)["11"]
+    assert case.severity == "sev1" and brought_in_quiet(case)
+    sam = athena.identity.get("sam")
+    web = signed_in(athena, "alex@example.com")
+
+    def shown() -> dict[str, Any]:
+        row = {r["id"]: r for r in open_cases(athena, sam)[0]}[case_id]
+        queue = {r["id"]: r for r in sla.queue(athena, sam)}.get(case_id) if owner_sla else None
+        listed = {r["id"]: r for r in web.get("/api/cases").json()}[case_id]
+        return {"row": (row["severity_words"], row["severity_tone"], row.get("severity_plain")),
+                "queue": queue and (queue["severity"], queue["severity_words"]),
+                "snap": (case_snapshot(athena, case_id)["case"]["severity"], case_snapshot(athena, case_id)["case"].get("severity_plain")),
+                "list": (listed["severity"], listed.get("severity_plain")),
+                "page": web.get(f"/cases/{case_id}").text, "inbox": web.get("/inbox").text}
+
+    got = shown()
+    assert got["row"] == ("Sev 1", "muted", True)
+    assert got["queue"] == ("sev1", "Sev 1") if owner_sla else got["queue"] is None
+    assert got["snap"] == ("sev1", True) and got["list"] == ("sev1", True)
+    assert 'class="chip sev1"' not in got["page"] and "Urgent" not in got["inbox"]
+
+    thread(fake, 11, "customer", minutes_ago=-1)  # the customer writes again
+    fake.convs[11]["updatedAt"] = fake.stamp()
+    poll(athena)
+    assert not brought_in_quiet(cases_by_ref(athena)["11"])
+    got = shown()
+    assert got["row"] == ("Urgent", "bad", False)
+    assert got["queue"] == ("sev1", "urgent") if owner_sla else got["queue"] is None
+    assert got["snap"] == ("sev1", False) and got["list"] == ("sev1", False)
+    assert 'class="chip sev1"' in got["page"] and "Urgent" in got["inbox"]
+
+
+@pytest.mark.parametrize("rule", ["reopens", "low score"])
+def test_the_tick_rules_leave_a_quiet_brought_in_ticket_alone_and_write_no_audit_row_each_round(
+        tmp_path, monkeypatch, fake, rule):
+    """Should-fix 1: the reopen and low-score rules, which look at the same history every tick, skip a quiet brought-in
+    ticket as the long-wait rule does: no flag and no `flag.held` row each round. Once the customer writes again they
+    flag it as any case."""
+    from athena.db_feedback import CsatResponse
+    from athena.db_flags import CaseFlag
+
+    conversation(fake, 11, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    athena.config.features["risk_flags"] = True
+    bring(athena)
+    case_id = cases_by_ref(athena)["11"].id
+    if rule == "reopens":
+        for _ in range(athena.config.risk_flags.reopen_threshold):
+            athena.db.audit(athena.config.organization_id, "athena", "case.reopened", case_id)
+    else:
+        with athena.db.session() as s:
+            s.add(CsatResponse(org_id=athena.config.organization_id, case_id=case_id, token="t11", score=1, answered_at=now()))
+    for _ in range(5):
+        asyncio.run(athena.riskflags.tick())
+    assert count(athena, CaseFlag) == 0 and audits(athena, "flag.held") == []
+
+    thread(fake, 11, "customer", minutes_ago=-1)  # the customer writes again
+    fake.convs[11]["updatedAt"] = fake.stamp()
+    poll(athena)
+    assert not brought_in_quiet(cases_by_ref(athena)["11"])
+    asyncio.run(athena.riskflags.tick())
+    with athena.db.session() as s:
+        assert [f.type for f in s.scalars(select(CaseFlag).where(CaseFlag.case_id == case_id))] == ["at_risk"]
+
+
+@pytest.mark.parametrize("then", ["active", "pending"])
+def test_a_held_case_whose_customer_message_has_no_time_isnt_stuck_waiting_on_the_customer(tmp_path, monkeypatch, fake, then):
+    """Should-fix 2: a held case whose customer's message has no time. With the flag off, a poll reads its ticket pending
+    with another owner the connection leaves out; the case stays as it was (pending doesn't send it to awaiting the
+    customer). When the ticket goes to someone on the list, the case is back on the queue with the wait from before."""
+    MAX = {"id": 8, "firstName": "Max", "lastName": "Teammate", "email": "max@example.com"}
+    athena = _held_for_an_owner_left_out(tmp_path, monkeypatch, fake, untimed=True)
+    athena.config.features["helpdesk_open_tickets"] = False
+    poll(athena)  # the poll has its place: later ones read pending tickets too
+    set_status(fake, 11, "pending", assignee=MAX)
+    fake.convs[11]["updatedAt"] = fake.stamp()
+    poll(athena)
+    case = cases_by_ref(athena)["11"]
+    assert case.status != "awaiting_customer" and case.meta[BROUGHT_IN].get("held_for_owner")
+    set_status(fake, 11, then, assignee=LEE)
+    fake.convs[11]["updatedAt"] = fake.stamp()
+    poll(athena)
+    case = cases_by_ref(athena)["11"]
+    assert not case.meta[BROUGHT_IN].get("held_for_owner")
+    assert case.status != "awaiting_customer" and case.waiting_since is not None and case.needs_attention
+    assert brought_in_quiet(case)
+
+
+def test_the_models_evidence_joins_a_persons_flag_already_up_on_a_quiet_ticket_with_nothing_else(tmp_path, monkeypatch, fake):
+    """Nit 1: a person flagged a quiet brought-in ticket legal by hand. The model's flag_case on it adds its evidence to
+    that flag and says so; no notice goes out, the severity stays and the case isn't brought back to attention."""
+    from athena.db_flags import CaseFlag
+
+    conversation(fake, 11, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    athena.config.features["risk_flags"] = True
+    athena.toolbox.register(athena.riskflags._tool())
+    bring(athena)
+    case_id = cases_by_ref(athena)["11"].id
+    asyncio.run(athena.riskflags.raise_flag(case_id, "legal", reason="Called us", evidence=["phone call"], source="person",
+                                            actor="alex"))
+    with athena.db.session() as s:
+        c = s.get(Case, case_id)
+        c.severity, c.needs_attention = "sev3", False
+    sent: list[str] = []
+
+    async def notify_team(text: str, **kw: Any) -> None:
+        sent.append(text)
+
+    athena.dispatcher.notify_team = notify_team  # type: ignore[method-assign]
+    ctx = ToolContext(origin="proactive", case_id=case_id, extra={"background": True})
+    ask = {"case_id": case_id, "type": "legal", "reason": "Mentions a lawyer", "evidence": ["my lawyer will call"]}
+    out = asyncio.run(athena.toolbox.call("flag_case", ask, ctx))
+    assert not out.is_error and "already up" in out.content
+    with athena.db.session() as s:
+        flag = s.scalars(select(CaseFlag).where(CaseFlag.case_id == case_id)).one()
+        assert flag.evidence == ["phone call", "my lawyer will call"]
+        c = s.get(Case, case_id)
+        assert (c.severity, c.needs_attention) == ("sev3", False)
+    assert sent == [] and brought_in_quiet(cases_by_ref(athena)["11"])
+
+
+@pytest.mark.parametrize("flag", [True, False])
+def test_the_late_queue_alert_reads_its_drafts_in_its_one_query(tmp_path, monkeypatch, fake, flag):
+    """Nit 4: the late-queue alert looks up no draft or case row by row (up to 2,000 a round), with the flag on or off;
+    it still leaves out a held draft and still finds an ordinary late one."""
+    from athena import observability, queue
+
+    conversation(fake, 11, minutes_ago=600)
+    athena = build(tmp_path, monkeypatch, ack=False)
+    bring(athena)
+    athena.config.features["helpdesk_open_tickets"] = flag
+    quiet = cases_by_ref(athena)["11"].id
+    with athena.db.session() as s:
+        held = Draft(case_id=quiet, thread_key="held", kind="reply", body="Thanks for waiting.", content_hash="h",
+                     required_level=3, meta={NOTICE_HELD: "brought_in"})
+        plain = Case(org_id=athena.config.organization_id, kind="customer", title="Plain", status="new", source="manual")
+        s.add_all([held, plain])
+        s.flush()
+        held_id, plain_id = held.id, plain.id
+    queue.add(athena, case_id=quiet, kind="reply", level=3, draft_id=held_id)
+    late = now() + timedelta(hours=5)
+    assert observability._queue_alerts(athena, late) == []
+
+    def no_lookup(*a: Any, **kw: Any) -> Any:
+        raise AssertionError("a lookup row by row")
+
+    monkeypatch.setattr(athena.dispatcher, "get", no_lookup)
+    monkeypatch.setattr(athena.dispatcher, "card_held", no_lookup)
+    assert observability._queue_alerts(athena, late) == []
+    queue.add(athena, case_id=plain_id, kind="reply", level=3)
+    assert [a.text for a in observability._queue_alerts(athena, late)] != []
