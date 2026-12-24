@@ -816,8 +816,8 @@ In a chat or on a case about one product, a login for another product can't be u
 
 **When a site refuses the login** three times in a row, Athena stops using it, so the site doesn't lock the account. Correct it
 and save, or test it: a sign-in that works starts it again. Athena takes it as a refusal when the site asks again, answers with an
-error, leads back to the form or says so in English. She takes it as signed in when the page has a way to sign out. When a page
-shows neither, she says she isn't sure, and the count stays as it is.
+error or says in English that the login was wrong. She takes it as signed in when the page has a way to sign out that the form
+didn't have. When a page shows neither, or may still want a code, she says she isn't sure, and the count stays as it is.
 
 **A form `browser_login` doesn't know.** In a chat, Athena can fill it in step by step with `browser_type` and the text
 `{{secret:NAME.password}}`, `{{secret:NAME.code}}` or `{{secret:NAME.username}}`. You confirm each step on a card, which names

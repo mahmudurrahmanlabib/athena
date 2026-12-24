@@ -151,6 +151,14 @@ class PolicyProxy:
             if method == "CONNECT":  # https and every WebSocket: the bytes pass through as they are
                 writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
                 await writer.drain()
+                if self.tls_only:  # a tunnel can carry plain text too: only one that starts as TLS goes on
+                    start = await asyncio.wait_for(reader.read(65536), IDLE)
+                    if start[:1] != b"\x16":
+                        return self._block(where, "nothing but https after a stored password was typed")
+                    if self._too_much(len(start)):
+                        return
+                    up_writer.write(start)
+                    await up_writer.drain()
                 await self._both(reader, writer, up_reader, up_writer)
             else:
                 await self._forward(method, path, parts.netloc, headers, reader, writer, up_reader, up_writer)

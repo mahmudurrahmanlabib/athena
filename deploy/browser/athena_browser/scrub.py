@@ -25,11 +25,13 @@ def _written(char: str) -> str:
     run of one character must not make it slow."""
     ways = [re.escape(char), "".join(f"%(?:25){{0,6}}{_any_case(f'{b:02x}')}" for b in char.encode()), f"&#0{{0,6}}{ord(char)};",
             f"&#[xX]0{{0,6}}{_any_case(f'{ord(char):x}')};"]
+    if char == "\\":
+        return rf"(?:{'|'.join([*ways, chr(92) * 2 + 'u005[cC]'])})"  # `_word` allows for doubled ones
     if ord(char) < 0x10000:
         ways.append(rf"\\{{1,4}}u{_any_case(f'{ord(char):04x}')}")
     if char in _NAMED:
         ways.append(f"&(?:amp;){{0,4}}{_NAMED[char]};")
-    if not char.isalnum() and char != "\\":
+    if not char.isalnum():
         ways.append(r"\\{1,4}" + re.escape(char))
     return f"(?:{'|'.join(ways)})"
 

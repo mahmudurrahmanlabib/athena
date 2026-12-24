@@ -205,6 +205,8 @@ async def test_a_confined_page_reaches_its_sites_only_and_never_over_plain_http(
         assert b"403" in await through(p.port, get("b.example.test")) and b"hello" in await through(p.port, get("a.example.test"))
         p.confine(("a.example.test",), tls_only=True)
         assert b"403" in await through(p.port, get("a.example.test")) and "no plain http" in p.blocked[-1]["reason"]
+        tunnel = f"CONNECT a.example.test:{site.port} HTTP/1.1\r\n\r\n".encode()
+        assert b"hello" not in await through(p.port, tunnel + b"GET / HTTP/1.1\r\nHost: a.example.test\r\n\r\n")  # plain text in a tunnel
         p.confine(("b.example.test",))  # it only narrows
         assert b"403" in await through(p.port, get("b.example.test"))
     finally:

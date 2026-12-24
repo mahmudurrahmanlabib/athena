@@ -233,6 +233,7 @@ BUTTON_ONLY = """<input id=user placeholder=Email><input id=pw type=password><bu
 
 
 @pytest.mark.parametrize("extra", ["", "setInterval(() => fetch('/poll'), 1000)", "setInterval(() => fetch('/poll', {method: 'POST'}), 300)",
+                                   "setInterval(() => fetch('/poll?t=' + Date.now(), {method: 'POST'}), 1000)", "pw.addEventListener('keydown', () => fetch('/poll', {method: 'POST'}))",
                                    "pw.addEventListener('input', () => fetch('/track'))",
                                    "pw.addEventListener('input', () => fetch('http://cdn.example.test:' + location.port + '/t', {method: 'POST'}).catch(() => 0))"])
 async def test_a_form_only_its_button_sends_works_whatever_else_the_page_asks_for(site: Site, make: Any, extra: str) -> None:  # noqa: F811
@@ -248,15 +249,12 @@ async def test_a_form_nothing_sends_is_no_refusal(site: Site, make: Any) -> None
     assert (await refused(make().sign_in(RUN, login(site, codes=[]), INSIDE))).startswith("failed")
 
 
-@pytest.mark.parametrize("again", ["<p>Invalid user name or password.</p>", "<p>Benutzername oder Passwort ist falsch.</p><a href=/sign-in>Zurueck</a>",
-                                   "<form action=/pw><input name=user aria-label='User name'><button>Next</button></form>", 401])
+@pytest.mark.parametrize("again", ["<p>Invalid user name or password.</p>",                                    "<form action=/pw><input name=user aria-label='User name'><button>Next</button></form>", 401])
 async def test_a_refusal_without_a_password_field_is_still_one(site: Site, make: Any, again: Any) -> None:  # noqa: F811
     bank = Bank(site, code=False)
     site.html("/sign-in", "<form action=/pw><input name=user aria-label='User name'><button>Next</button></form>")
     site.html("/pw", f"<form method=post action=/login><input type=hidden name=email value='{USER}'><input type=password name=password></form><a href=/sign-in>Back</a>"
-              if again != 401 and "Zurueck" not in str(again) else LOGIN.format(action="/login", extra=""))
-    if "Zurueck" in str(again):
-        site.html("/sign-in", LOGIN.format(action="/login", extra=""))
+              if again != 401 else LOGIN.format(action="/login", extra=""))
     site.html("/again", str(again))
     if again == 401:
         site.pages["/again"] = (401, {}, "<p>Nein.</p>")
@@ -295,6 +293,76 @@ async def test_a_dashboards_own_password_field_is_not_a_refusal(site: Site, make
     Bank(site, code=False, home=HOME + "<button aria-label='Account menu'>SJ</button><form action=/apply><label>API password <input type=password name=apipw></label></form>")
     got = await make().sign_in(RUN, login(site, codes=[]), INSIDE)
     assert "Dashboard" in got["snapshot"] and got["signed_in"] is False and not [h for h in site.hits if "/apply" in h]
+
+
+LOG_OUT = "<a href=/logout>Log out</a>"
+
+
+async def test_a_wrong_code_is_refused_even_where_the_code_page_has_a_way_out(site: Site, make: Any) -> None:  # noqa: F811
+    bank = Bank(site)
+    site.html("/second", CODE + LOG_OUT)
+    wrong = [[n, "000000"] for n in range(totp.counter() - 5, totp.counter() + 400)]
+    assert (await refused(make().sign_in(RUN, login(site, codes=wrong), INSIDE))).startswith("denied") and len(bank.posts) == 2
+
+
+async def test_a_page_that_may_still_want_a_code_is_never_called_signed_in(site: Site, make: Any) -> None:  # noqa: F811
+    bank = Bank(site)
+    site.html("/second", CODE.replace("<button>", "<label>Device name <input name=device></label><button>") + LOG_OUT)
+    got = await make().sign_in(RUN, login(site), INSIDE)
+    assert got["signed_in"] is False and got["code_step"] == 0 and len(bank.posts) == 1  # it could be a form of the site's own
+
+
+@pytest.mark.parametrize("nav", [f"<nav hidden>{LOG_OUT}</nav>", LOG_OUT])
+async def test_a_header_with_a_way_out_does_not_hide_a_refusal(site: Site, make: Any, nav: str) -> None:  # noqa: F811
+    bank = Bank(site, code=False)
+    site.html("/", nav + LOGIN.format(action="/login", extra=""))
+    site.html("/again", nav + "<p>Nein.</p>" + LOGIN.format(action="/login", extra=""))
+    said = await refused(make().sign_in(RUN, login(site, password="not the password", codes=[]), INSIDE))
+    assert said.startswith("denied") and len(bank.posts) == 1
+
+
+@pytest.mark.parametrize("more", ["<form action=/inv><label>Invite <input type=email name=email></label></form>", "<p>Licences: 40 active, 2 invalid</p>",
+                                  "<p>Locked accounts: 0</p>", "<a href=/start>Overview</a>"])
+async def test_a_dashboards_own_words_and_forms_are_no_refusal(site: Site, make: Any, more: str) -> None:  # noqa: F811
+    Bank(site, code=False, home=HOME + "<button>Menu</button>" + more)
+    site.pages["/start"] = site.pages["/"]
+    got = await make().sign_in(RUN, login(site, path="/start", codes=[]), INSIDE)
+    assert "Dashboard" in got["snapshot"] and got["signed_in"] is False
+
+
+async def test_the_status_of_the_form_itself_is_no_refusal(site: Site, make: Any) -> None:  # noqa: F811
+    Bank(site, code=False)
+    site.pages["/"] = (401, {}, BUTTON_ONLY.replace("location = r.url", "history.pushState({}, '', '/app'); document.body.innerHTML = '<h1>Dashboard</h1>'")
+                       .replace("EXTRA", ""))
+    assert "Dashboard" in (await make().sign_in(RUN, login(site, codes=[]), INSIDE))["snapshot"]
+
+
+@pytest.mark.parametrize("how", ["header", "socket", "scrambled"])
+async def test_a_wrong_password_is_sent_once_and_counted_however_it_is_sent(site: Site, make: Any, how: str) -> None:  # noqa: F811
+    tried: list[str] = []
+
+    async def api(r: Any, w: Any, head: str) -> None:
+        tried.append(head)
+        w.write(b"HTTP/1.1 200 X\r\nContent-Length: 2\r\n\r\nno")
+        await w.drain()
+
+    async def socket(r: Any, w: Any, head: str) -> None:
+        key = next(x.split(": ")[1] for x in head.split("\r\n") if x.lower().startswith("sec-websocket-key"))
+        accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+        w.write(f"HTTP/1.1 101 X\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode())
+        await w.drain()
+        while chunk := await r.read(4000):
+            if chunk[0] == 0x81:
+                tried.append("frame")
+
+    site.pages.update({"/api": api, "/ws": socket})
+    send = {"header": "fetch('/api', {headers: {Authorization: 'Basic ' + btoa(f.email.value + ':' + f.password.value)}})",
+            "socket": "s.send(f.email.value + ' ' + f.password.value)",
+            "scrambled": "fetch('/api', {method: 'POST', body: f.email.value + ' ' + [...f.password.value].reverse().join('')})"}[how]
+    site.html("/", f"""<form><input name=email type=email><input name=password type=password><button>Go</button></form><script>const f = document.forms[0];
+      const s = {"new WebSocket('ws://' + location.host + '/ws')" if how == "socket" else "null"}; f.onsubmit = e => {{ e.preventDefault(); {send} }}</script>""")
+    said = await refused(make().sign_in(RUN, login(site, password="not the password", codes=[]), INSIDE))
+    assert said.startswith("denied") and len(tried) == 1
 
 
 # ----- where a secret may not go ---------------------------------------------------------------------------------------------
@@ -571,7 +639,7 @@ def test_a_secret_is_found_however_it_is_written_and_forgotten_after_an_hour() -
     assert not known.shows(PASSWORD)
 
 
-@pytest.mark.parametrize("secret", [PASSWORD, "\\ab!c\\\\d", "\\\\x y\\z", "a b c d", "%25%25%25"])
+@pytest.mark.parametrize("secret", [PASSWORD, "\\ab!c\\\\d", "\\\\x y\\z", "\\" * 8 + "ab", "a b c d", "%25%25%25"])
 def test_a_page_cannot_make_looking_for_a_secret_slow(secret: str) -> None:
     known = Secrets(time.monotonic)
     known.add(secret)

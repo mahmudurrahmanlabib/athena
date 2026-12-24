@@ -91,7 +91,8 @@ class Limits:
 class Sent:
     url: str
     page: bool  # it opened a page
-    secret: bool  # it carried what was typed
+    secret: bool  # it carried the password or code
+    name: bool  # it carried the login's user name
 
 
 @dataclass
@@ -120,6 +121,7 @@ class Session:
     sends: list[Sent] = field(default_factory=list)  # what a page with a stored secret sent to the login's sites
     leaks: list[str] = field(default_factory=list)  # sites a secret was stopped from going to
     guarded: Sites | None = None
+    who: re.Pattern[str] | None = None  # finds the user name typed here
 
 
 def shown(headers: dict[str, str]) -> dict[str, str]:
@@ -279,12 +281,19 @@ class Sessions:
             if frame == s.page.main_frame:
                 s.document += 1
 
+        def sent(url: str, text: str, opens: bool = False) -> None:
+            if s.guarded is not None and len(s.sends) < 5000 and on_sites(url, s.guarded):
+                s.sends.append(Sent(url.split("?")[0], opens, self.secrets.shows(text), s.who is not None and bool(s.who.search(text))))
+
+        def on_socket(ws: Any) -> None:
+            ws.on("framesent", lambda data: sent(ws.url, (data if isinstance(data, str) else data.decode("utf-8", "replace"))[:100_000]))
+
         def on_request(r: Request) -> None:
             s.pending += 1
             opens = r.is_navigation_request()
-            if s.guarded is not None and len(s.sends) < 5000 and (opens or r.method != "GET") and on_sites(r.url, s.guarded):
+            if s.guarded is not None:
                 body = (r.post_data_buffer or b"")[:100_000].decode("utf-8", "replace")
-                s.sends.append(Sent(r.url, opens, self.secrets.shows(body)))
+                sent(r.url, "\n".join([r.url[:20_000], body, *r.headers.values()]), opens)
             if not r.url.startswith(("data:", "blob:")):
                 s.network.append({"id": id(r), "method": r.method, "url": self.secrets.clean(r.url, 1000), "type": r.resource_type,
                                   "request_headers": self._shown(r.headers)})
@@ -314,6 +323,7 @@ class Sessions:
         s.context.on("requestfinished", on_done)
         s.context.on("requestfailed", on_failed)
         s.page.on("framenavigated", on_navigated)
+        s.page.on("websocket", on_socket)
         s.page.on("console", lambda m: s.console.append({"type": m.type, "text": self.secrets.clean(m.text, 1000)}))
         s.page.on("pageerror", lambda e: s.console.append({"type": "exception", "text": self.secrets.clean(str(e), 1000)}))
         s.page.on("dialog", lambda d: self._later(self._dismiss(s, d)))
