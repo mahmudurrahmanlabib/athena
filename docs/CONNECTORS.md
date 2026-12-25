@@ -581,6 +581,8 @@ time, up the product's ladder (on-call, backup, lead), until someone acknowledge
 
 - **Slack or Mattermost:** an urgent DM with an **I've got it** button to the person (Slack by their `slack_user_id`;
   Mattermost through their "Hello Athena" DM), and on the first page `@channel` in the product's alert channel.
+- **Telegram:** the same page in the person's own chat with the bot, when their `telegram_id` is set on their reviewer or
+  account. They must have pressed Start in that chat once, or Telegram refuses the message.
 - **Phone:** `pager.phone: twilio` places a call that reads the page out; pressing any key acknowledges it (the call's
   acknowledgment URL carries a token only that call had). `pager.phone: elevenlabs` calls through an ElevenLabs agent
   (`elevenlabs_agent_id`, `elevenlabs_phone_number_id`); acknowledge it in chat or the console.
@@ -591,7 +593,12 @@ whole team gets a `page` notice. Every page and acknowledgment is in the audit l
 `page.acked`, `page.exhausted`) and on the case as a note. Acknowledge from the button, the phone, or
 `POST /api/pages/{id}/ack`.
 
-Pages start three ways: the `page_person(case_id, reason)` tool (for a risk of data loss, exposed credentials or a
+With `features: {urgent_wake: true}` (`src/athena/urgent.py`) a customer's ticket starts a page too: while nobody who covers
+the product is on shift, a message from the last hour that reports a site down, failing payments, a security problem or
+data at risk. Jev decides (`first_look.py`); without an answer from Jev, only a few plain phrases do. Each wait of a customer
+pages once. When no page can start, the team gets a `risk_flag` notice instead.
+
+Pages also start three other ways: the `page_person(case_id, reason)` tool (for a risk of data loss, exposed credentials or a
 security problem), code that needs a person urgently, and every L5 action that starts waiting for approval
 (`page_l5: alone` while nobody is on shift, `always`, or `never`). The paged person approves the L5 action; it never
 runs without them (`policy.restricted_reviewers`: unset, 1 with the pager on and 2 without it; set 2 to keep a second

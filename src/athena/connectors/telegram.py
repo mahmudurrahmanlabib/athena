@@ -171,6 +171,11 @@ class Telegram(CardSurface, Connector):
             rows.append([{"text": "✏️ Edit in console", "url": draft["console_url"]}])
         return self.card_keyboard(draft, rows)  # features.card_actions
 
+    async def send_page(self, chat_id: str, text: str, page_id: str) -> None:
+        """One page to a person's own chat, with the button that stops it (connectors/pager.py)."""
+        await self._call("sendMessage", chat_id=int(chat_id), text=cut(text, MAX_TEXT), link_preview_options={"is_disabled": True},
+                         reply_markup={"inline_keyboard": [[{"text": "I've got it", "callback_data": f"p:{page_id}"}]]})
+
     async def poll(self) -> list[InboundEvent]:
         offset = int(self.cursor("offset", 0))
         updates = await self._call("getUpdates", offset=offset, timeout=0, allowed_updates=["message", "callback_query"])
@@ -219,6 +224,9 @@ class Telegram(CardSurface, Connector):
             if str(cq.get("data") or "").startswith("c:"):
                 await self._say(cq, await self._close(str(cq["data"])[2:], reviewer))
                 return
+            if str(cq.get("data") or "").startswith("p:"):
+                await self._say(cq, await self._ack_page(str(cq["data"])[2:], reviewer, tg_user))
+                return
             verb, draft_id, rev, *rest = cq.get("data", "").split(":")
             shown = rest[0] if len(rest) == 1 else ""  # a button from before the hash was carried rejects, but can't approve
             if reviewer is None:
@@ -236,6 +244,14 @@ class Telegram(CardSurface, Connector):
             answer = "Not done: something went wrong. Open the draft in the console."
         await self._say(cq, answer)
         await self.card_decided(cq, reviewer)  # features.card_actions
+
+    async def _ack_page(self, page_id: str, who: Any, tg_user: Any) -> str:
+        """Someone pressed "I've got it" on a page: it stops for everyone, when Athena knows who they are."""
+        if who is None:
+            self.ctx.db.audit(self.ctx.config.organization_id, f"telegram:{tg_user}", "page.ack_denied", None, page_id=page_id[:60],
+                              reason="not mapped")
+            return "Not done: your Telegram account is not mapped to a reviewer, so the page goes on"
+        return await self.ctx.runtime.pager.ack(page_id, who.id, via="telegram")
 
     async def _close(self, case_id: str, who: Any) -> str:
         """A person pressed Close: the same checks as in Slack (chat_bot.close_case)."""

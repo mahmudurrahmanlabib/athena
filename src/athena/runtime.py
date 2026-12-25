@@ -480,6 +480,13 @@ class Athena:
                 stats["freescout_people"] = fs
         except Exception:
             log.exception("FreeScout access check failed")
+        try:  # features.urgent_wake: an urgent ticket pages someone while nobody is on shift
+            from .urgent import tick as urgent_tick
+
+            if (urgent := await urgent_tick(self)) is not None:
+                stats["urgent"] = urgent
+        except Exception:
+            log.exception("the urgent check failed")
         try:  # features.first_reply: one person takes new tickets and chats, and the customer hears from them at once
             from .first_reply import tick as first_reply_tick
 

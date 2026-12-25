@@ -9,6 +9,9 @@
 ### The first reply goes out at once, the next one waits for you
 
 - **First reply** (`features: {first_reply: true}`, off by default): a new ticket or chat nobody owns goes to `first_reply.person`, and the customer hears back in their name. An answer that auto-send clears is the first reply; otherwise a short fixed text goes out and the answer waits for approval. `auto_send: {first_reply_only: true}` keeps every later message for a person.
+- **At night the first reply asks for what is missing** (`features: {night_reply: true}`, off by default; needs `first_reply`, `auto_send` and `jev`): with nobody on shift, a ticket that can't be started without more from the customer gets 2 to 4 questions, checked by code and by Jev, instead of the fixed text.
+- **Urgent tickets wake someone at night** (`features: {urgent_wake: true}`, off by default; needs `pager` and a ladder): with nobody on shift, a site down, failing payments, a security problem or data at risk starts a page. Pages now reach Telegram, go out once per chat however many Slack connections there are, and say "(L5)" only for an L5 action.
+- **Fixed:** the first reply no longer goes to tickets marked spam or no reply needed, or through a connection that only saves drafts; its waits count from when the customer wrote; and a refused one is told to the team once.
 - **Alerts on new messages** (`proactive: {new_message_alerts: true}`, off by default): notice kind `new_message` when a customer writes, comes back or replies again. `threads: false` on a chat connector posts each notice as its own message.
 - **Crisp** shows the approver's operator name and photo, records replies teammates send in Crisp, and notices chats they resolve there.
 - **Fixed:** the risk flags step no longer fails when the history mentions a case that was deleted.

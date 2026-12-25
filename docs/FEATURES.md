@@ -113,7 +113,15 @@ Behind `features: {first_reply: true}` (`src/athena/first_reply.py`). A new tick
 - **An easy question** is answered: a draft auto-send clears goes out as the first reply. With `auto_send: {first_reply_only: true}`, every later message waits for approval, whatever it says.
 - **Anything else** gets a short fixed text (`ticket_text`, `chat_text`) after `ticket_wait_minutes` (10) or `chat_wait_minutes` (2), or as soon as the draft turns out to need a person. The customer's wait goes on, and the real answer waits for approval.
 - **Limits.** It needs the person's own auto-send to be on, stops while auto-send is paused, and leaves alone other people's tickets, automated senders, public threads, conversations a teammate answered, and cases from before it was turned on.
+- **Not sent** to a ticket marked spam or no reply needed (or proposed as such), or where the connection only saves drafts. The wait and `max_age_hours` count from when the customer wrote. A first reply that is refused is told to the team once.
 - **In Crisp** a reply shows the first name and photo of the operator the approver confirmed as theirs.
+
+**At night** (`features: {night_reply: true}`, `src/athena/night.py`; needs `first_reply`, `auto_send` and `jev`): while nobody who covers the product is on shift, a new ticket that needs more from the customer gets a short reply that asks for it instead of the fixed text.
+
+- It is night only when someone who covers the product saved working hours and nobody who covers it is on shift. Alone mode (`off_hours`) isn't needed.
+- Jev looks at the message once (`first_look.py`). The questions go out only when more is clearly needed and an outage, a payment problem, a security or data risk, a refund and a legal matter are each clearly ruled out, nothing is flagged and no full answer waits for approval.
+- Code and Jev check the text (no cause, fix, promise, time, link or secret). It gets two tries; then the fixed text goes, as it does whenever anything is unclear.
+- Once asked, the ticket is "Waiting on customer" until they write again. The daily briefing counts the night in one line.
 
 ### No reply needed
 

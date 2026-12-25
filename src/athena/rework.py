@@ -416,6 +416,11 @@ def reviewed_before(s: Any, draft: Draft, case: Case) -> bool:
     asked = s.scalar(select(KV.value).where(KV.namespace == NS, KV.key == case.id))
     if isinstance(asked, dict) and asked.get("draft_id") == draft.id:  # they asked for a deeper look at this very draft
         return True
+    return rejected_since(s, case)
+
+
+def rejected_since(s: Any, case: Case) -> bool:
+    """A person rejected a draft on this case since the customer last wrote (session `s`)."""
     rejected = select(Approval.id).join(Draft, Draft.id == Approval.draft_id).where(Draft.case_id == case.id,
                                                                                     Approval.decision == "reject")
     if case.last_inbound_at is not None:

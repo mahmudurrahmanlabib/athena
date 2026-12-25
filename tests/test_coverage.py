@@ -313,3 +313,30 @@ def test_readiness_says_alone_mode_is_set_when_someone_keeps_hours(tmp_path, mon
     update_profile(athena.db, ids["ana"], by="test", hours_enabled=False)
     checks = {c.name: c for c in check_product(athena, "flywp")}
     assert checks["alone mode set"].ok is False
+
+
+# ----- nobody_on ------------------------------------------------------------------------------------------------------
+
+
+def test_nobody_on_needs_saved_hours_and_not_alone_mode(tmp_path, monkeypatch):
+    athena, ids = build(tmp_path, monkeypatch, on=False)
+    night, day = MON + timedelta(hours=20), MON + timedelta(hours=10)
+    assert not coverage.alone(athena, "flywp", night)  # alone mode is off, and nobody_on doesn't ask it
+    assert coverage.nobody_on(athena, "flywp", night) and not coverage.nobody_on(athena, "flywp", day)
+    update_profile(athena.db, ids["ana"], by="test", hours_enabled=False)
+    assert coverage.nobody_on(athena, "flywp", night)  # Imon's are saved still
+    monkeypatch.setattr(coverage, "covering", lambda *a: [])
+    assert not coverage.nobody_on(athena, "flywp", night)
+
+
+def test_default_hours_are_not_known_hours(tmp_path, monkeypatch):
+    athena, _ = build(tmp_path, monkeypatch, on=False)
+    kim, _ = athena.accounts.create(email="kim@example.com", role="engineer", name="Kim", by=CLI)
+    monkeypatch.setattr(coverage, "covering", lambda *a: [athena.identity.get(kim.id)])
+    night = MON + timedelta(hours=23)
+    assert not coverage.nobody_on(athena, "flywp", night)
+    update_profile(athena.db, kim.id, by="test", timezone="UTC")  # saving another field stores the default hours too
+    assert not coverage.nobody_on(athena, "flywp", night)
+    update_profile(athena.db, kim.id, by="test", schedule=days("mon tue wed thu fri", "09:00", "17:00"))
+    assert coverage.nobody_on(athena, "flywp", night)
+    assert not coverage.nobody_on(athena, "flywp", MON + timedelta(hours=12))

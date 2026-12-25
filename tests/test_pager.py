@@ -275,3 +275,81 @@ def test_without_the_pager_l5_keeps_two_reviewers(tmp_path):
     assert on.policy.approvals_required(5) == 1  # the paged person
     explicit, _ = build(tmp_path / "explicit", on=False, restricted_reviewers=1)
     assert explicit.policy.approvals_required(5) == 1 and explicit.policy.approvals_required(4) == 1
+
+
+async def test_only_an_l5_actions_page_says_l5(tmp_path):
+    athena, rec = build(tmp_path, pager={"page_l5": "always"})
+    await athena.pager.page(await case(athena), "site down", actor="athena")
+    assert all("(L5)" not in b["text"] and "URGENT on case_" in b["text"] for b in rec.of("slack", "chat.postMessage"))
+    rec.calls.clear()
+    d = athena.dispatcher.create_draft(kind="action", body="Rotate it", required_level=5, action={"tool": "rotate", "input": {}}, created_by="athena")
+    await athena.dispatcher.submit(d)
+    assert any("URGENT (L5)" in b["text"] for b in rec.of("slack", "chat.postMessage") if b["channel"] == "UON")
+
+
+def telegram(athena: Athena, *, fail: bool = False) -> list[dict[str, Any]]:
+    """A Telegram connector beside the others, with its API calls recorded."""
+    from athena.connectors.telegram import Telegram
+
+    bot = Telegram("tg", {"bot_token": "1:fake", "team_chat_ids": []}, athena.ctx)
+    calls: list[dict[str, Any]] = []
+
+    async def call(method: str, **payload: Any) -> Any:
+        calls.append({"method": method, **payload})
+        if fail:
+            raise RuntimeError("Telegram sendMessage: chat not found")
+        return {"message_id": 1}
+
+    bot._call = call  # type: ignore[method-assign]
+    everyone = athena.connectors.all
+    athena.connectors.all = lambda: [*everyone(), bot]  # type: ignore[method-assign]
+    return calls
+
+
+async def test_two_slack_connections_send_one_dm_and_one_shout(tmp_path):
+    athena, rec = build(tmp_path)
+    slack = athena.connectors.get("slack")
+    everyone = athena.connectors.all
+    athena.connectors.all = lambda: [*everyone(), slack]  # type: ignore[method-assign]
+    page = await athena.pager.page(await case(athena), "x", actor="athena")
+    assert [b["channel"] for b in rec.of("slack", "chat.postMessage")] == ["UON", "#alerts"]
+    assert page.attempts[0]["channels"]["chat"] == "slack DM, slack @channel"
+
+
+async def test_a_person_with_telegram_is_paged_there_too_and_can_take_it(tmp_path):
+    people = [r.model_copy(update={"telegram_id": 77}) if r.id == "oncall" else r for r in REVIEWERS]
+    athena, rec = build(tmp_path)
+    athena.config.reviewers = people
+    calls = telegram(athena)
+    page = await athena.pager.page(await case(athena), "site down", actor="athena")
+    [msg] = calls
+    assert msg["chat_id"] == 77 and "site down" in msg["text"]
+    assert msg["reply_markup"] == {"inline_keyboard": [[{"text": "I've got it", "callback_data": f"p:{page.id}"}]]}
+    assert dms(rec) == ["UON"] and "telegram DM" in page.attempts[0]["channels"]["chat"]
+
+    bot = athena.connectors.all()[-1]
+
+    async def press(user: int) -> str:
+        await bot._on_decision({"id": "cb", "from": {"id": user}, "data": f"p:{page.id}", "message": {"chat": {"id": user}, "message_id": 5}})
+        return calls[-1]["text"]
+
+    assert "not mapped" in await press(999)
+    with athena.db.session() as s:
+        assert s.get(Page, page.id).status == "open"
+        assert s.scalar(select(AuditEvent).where(AuditEvent.action == "page.ack_denied")).actor == "telegram:999"
+    assert "you have page" in await press(77)
+    assert await athena.pager.tick(now() + timedelta(hours=1)) == 0  # stopped
+    assert "already acked by oncall" in await press(77)
+
+
+async def test_a_chat_that_fails_does_not_keep_the_page_from_the_others(tmp_path):
+    athena, _ = build(tmp_path, slack=False)
+    athena.config.reviewers = [r.model_copy(update={"telegram_id": 77}) if r.id == "oncall" else r for r in REVIEWERS]
+    telegram(athena, fail=True)
+    page = await athena.pager.page(await case(athena), "x", actor="athena")
+    assert page.attempts[0]["channels"]["chat"].startswith("error: ")
+    both, rec = build(tmp_path / "both")
+    both.config.reviewers = athena.config.reviewers
+    telegram(both, fail=True)
+    page = await both.pager.page(await case(both), "x", actor="athena")
+    assert dms(rec) == ["UON"] and page.attempts[0]["channels"]["chat"] == "slack DM, slack @channel"
