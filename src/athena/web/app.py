@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 
-from .. import attachments, model_health, observability, permissions, verification
+from .. import attachments, cards, model_health, observability, permissions, verification
 from ..connectors.base import WebhookReply
 from ..db import AgentRun, Case, Customer, Draft, Incident, IncidentResource, Knowledge, Message, Product, now
 from ..dispatch import DispatchError
@@ -55,6 +55,7 @@ from .flags_api import flags_router
 from .knowledge import can_assign, is_lead, may_propose, may_read
 from .metrics_api import metrics_router
 from .recheck_api import recheck_router, withdrawn_on_case
+from .rules_web import rules_router
 from .search_api import search_router
 from .techwatch_api import techwatch_router
 from .views_api import views_router
@@ -382,17 +383,9 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         if person is None:
             raise HTTPException(422, "say who: {\"user\": <their id>}")
         try:
-            said = await owner_sla.take(athena, case_id, person.id)
+            said = await owner_sla.assign_to(athena, case_id, person.id, r.id)
         except owner_sla.SlaError as e:
-            said = str(e) if person.id == r.id else str(e).replace("your inboxes", "their inboxes")
-            raise HTTPException(409, said) from e
-        with athena.db.session() as s:
-            assignee = s.get(Case, case_id).assignee
-        if assignee != person.id:  # someone else already took it: theirs stands
-            raise HTTPException(409, said)
-        athena.db.audit(athena.config.organization_id, r.id, "case.assigned", case_id, to=person.id)
-        if person.id != r.id:
-            said = f"{person.name or person.id} owns it now." + (" Assign it to them in FreeScout too." if "FreeScout" in said else "")
+            raise HTTPException(409, str(e)) from e
         return {"said": said, "assignee": person.id}
 
     @app.post("/api/cases/{case_id}/work", status_code=202)
@@ -460,6 +453,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             d = athena.dispatcher.edit(draft_id, body=payload["body"], subject=payload.get("subject"), editor=r.id)
         except (DispatchError, KeyError) as e:
             raise HTTPException(409, str(e)) from e
+        await cards.edited(athena, d)  # features.card_actions: the new revision gets a card in chat
         return athena.dispatcher.describe(d)
 
     @app.get("/api/metrics")
@@ -738,7 +732,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
             elif verb == "reject":
                 await athena.dispatcher.reject(draft_id, r.id, note=note, via="web")
             elif verb == "edit":
-                athena.dispatcher.edit(draft_id, body=body, editor=r.id)
+                await cards.edited(athena, athena.dispatcher.edit(draft_id, body=body, editor=r.id))  # features.card_actions
             else:
                 raise HTTPException(404)
         except DispatchError as e:
@@ -810,6 +804,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     # Products, sources, and onboarding (Phase 2; feature: product_onboarding).
     products_web.register(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)
+    app.include_router(rules_router(athena, reviewer, check_csrf))  # /products/{id}/rules: features.card_actions
     posting_web.register(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)  # feature: marketplace
     issues_web.register(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)  # feature: github_drafts
     releases_web.register(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)  # feature: release_followups

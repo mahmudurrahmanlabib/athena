@@ -51,6 +51,13 @@ async def test_poll_turns_new_customer_threads_into_events(helpdesk):
     assert events[2].payload["customer"]["name"] == ""
 
 
+async def test_a_ticket_of_the_signed_in_agent_is_marked_as_athenas_own(helpdesk):
+    status = {e.payload["thread_ref"]: e.payload for e in await helpdesk.poll() if e.event_type == "case.status.changed"}
+    assert status["9"]["assignee"] == {"external_user_id": "11", "name": "Mina Cole", "email": None, "own": True}
+    synced = helpdesk.sync_events(await helpdesk.read_conversation("9"))[-1]
+    assert synced.payload["assignee"]["own"] is True
+
+
 async def test_poll_only_opens_conversations_whose_thread_count_moved(helpdesk):
     await helpdesk.poll()
     opened = (await helpdesk.call("call_counts", {}))["get_conversation"]

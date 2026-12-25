@@ -138,6 +138,9 @@ class PolicyConfig(BaseModel):
     # A product's own settings.auto_assign wins over this.
     auto_assign: Literal["off", "suggest", "assign"] = "suggest"
     auto_assign_max_open: int = 15  # nobody is given another ticket while they hold this many waiting ones
+    # The helpdesk's owner counts even when Athena doesn't know them (hands_off.py): she writes no draft and sends no first
+    # reply on a ticket FreeScout has assigned to such a person, and withdraws the drafts that wait on it.
+    respect_helpdesk_owner: bool = False
     still_working_template: str = (
         "Hi {customer_name},\n\nA quick update: we're still working on your request (reference {case_id}) and haven't "
         "forgotten you. We'll reply as soon as we have a proper answer.\n\n— {sender_name}, {team_name}"
@@ -249,6 +252,9 @@ FEATURES: dict[str, str] = {
     "slack_knowledge_first": "Slack and Mattermost: a question a verified knowledge entry answers gets that entry, named as such; the AI runs only when none does",
     "slack_teach": "Slack and Mattermost: a Teach Athena button under Athena's answers proposes the answer as internal knowledge, for a person to verify",
     "slack_ask_budget": "Slack and Mattermost: each person's asks are also bounded by what they cost in a day (the connector's ask_cost_per_day_usd, 2.00 by default), read from the model-call ledger",
+    "card_actions": "Approval cards in chat keep up with their draft (they close when it is decided elsewhere, and say what the customer was told), and Slack cards get Redraft, Edit, Skip, Investigate, quick rewrites and a More menu; Telegram cards get most of them.",
+    "night_reply": "At night (nobody who covers the product is on shift), a new ticket that needs more from the customer gets a short first reply that asks for it, in the first-reply person's name, checked by rules and by Jev before it goes. Needs first_reply, auto_send and jev.",
+    "urgent_wake": "At night (nobody who covers the product is on shift), a ticket that reports a site down, payments failing, a security problem or lost data pages the people on the pager's ladder. Needs pager and a ladder; uses Jev when it is on.",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -316,6 +322,9 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "slack_knowledge_first": ("connector:slack|connector:mattermost", "knowledge"),
     "slack_teach": ("connector:slack|connector:mattermost",),
     "slack_ask_budget": ("connector:slack|connector:mattermost", "feature:model_ledger"),
+    "card_actions": ("connector:slack|connector:mattermost|connector:discord|connector:telegram",),
+    "night_reply": ("feature:first_reply", "feature:auto_send", "feature:jev", "jev_key"),
+    "urgent_wake": ("feature:pager", "pager_ladder"),
 }
 
 

@@ -66,8 +66,8 @@ class FakeCrisp:
         return httpx.Response(404, json={"error": True, "reason": "not_found"})
 
 
-def build(tmp_path, *, history: bool = True) -> tuple[Athena, Any, FakeCrisp]:
-    cfg = make_config(tmp_path, features={"crisp_history": history}, connectors=[ConnectorConfig(
+def build(tmp_path, *, history: bool = True, **features: bool) -> tuple[Athena, Any, FakeCrisp]:
+    cfg = make_config(tmp_path, features={"crisp_history": history, **features}, connectors=[ConnectorConfig(
         type="crisp", name="chat", website_id="web_1", identifier="id", key="k", webhook_secret=SECRET)])
     athena = Athena(cfg, client=FakeClient([]))
     fake = FakeCrisp()
@@ -282,3 +282,39 @@ async def test_the_visitor_sees_the_person_and_an_acknowledgment_keeps_them_wait
         s.add(Outbound(draft_id="drf_ack", idempotency_key="a", connector="chat", status="sent", provider_ref="999"))
     await athena.poll_connectors(force=True)
     assert only_case(athena).waiting_since is not None
+
+
+async def test_a_chat_closes_from_the_card_after_athenas_own_first_reply_but_not_after_a_teammates(tmp_path):
+    from datetime import timedelta
+
+    from athena import card_actions
+    from athena.db import Draft, Outbound, now
+
+    athena, crisp, fake = build(tmp_path, card_actions=True)
+    fake.messages["session_1"] = [visitor(1, "Buy followers", ago_s=600)]
+    await athena.poll_connectors(force=True)
+    c = only_case(athena)
+    d = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body="Hi.", case_id=c.id))
+    resolved: list[str] = []
+
+    async def resolve(session: str) -> None:
+        resolved.append(session)
+
+    crisp.api.resolve = resolve
+    with athena.db.session() as s:
+        # They wrote, the draft went on the card, and then the first reply went out.
+        s.get(Case, c.id).last_inbound_at = now() - timedelta(minutes=10)
+        s.get(Draft, d.id).created_at = now() - timedelta(minutes=5)
+        s.add(Draft(id="drf_ack", thread_key="x", kind="ack", revision=1, connector="chat", body="", content_hash="", created_by="x",
+                    case_id=c.id, status="sent"))
+        s.flush()
+        s.add(Outbound(draft_id="drf_ack", idempotency_key="a", connector="chat", status="sent", provider_ref="999"))
+    d, lead = athena.dispatcher.get(d.id), athena.identity.get("lead")
+    ack, teammate = operator(999, "I'm looking into it", ago_s=60), operator(61, "Hello!", ago_s=30)
+    fake.messages["session_1"] += [ack, teammate]
+    with pytest.raises(card_actions.Refused, match="someone replied in Crisp"):
+        await card_actions.close_without_reply(athena, d.id, d.revision, lead, "close_spam", via="slack")
+    assert resolved == [] and athena.dispatcher.get(d.id).status == "pending"
+    fake.messages["session_1"].remove(teammate)
+    await card_actions.close_without_reply(athena, d.id, d.revision, lead, "close_spam", via="slack")
+    assert resolved == ["session_1"] and only_case(athena).status == "closed"

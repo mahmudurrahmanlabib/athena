@@ -21,6 +21,7 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
     event,
+    select,
     text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
@@ -427,6 +428,11 @@ class Database:
             row = s.get(KV, (namespace, key))
             return row.value if row else default
 
+    def kv_items(self, namespace: str) -> dict[str, Any]:
+        """Every key of one namespace with its value. Read-only: for the few namespaces something has to walk."""
+        with self.session() as s:
+            return {row.key: row.value for row in s.scalars(select(KV).where(KV.namespace == namespace))}
+
     def kv_set(self, namespace: str, key: str, value: Any) -> None:
         with self.session() as s:
             row = s.get(KV, (namespace, key))
@@ -449,4 +455,4 @@ def _sqlite_pragmas(dbapi_conn: Any, _record: Any) -> None:
 
 # Tables kept in their own modules (one per area, so phases built in parallel don't collide).
 # Tables kept in their own modules (one per area, so phases built in parallel don't collide).
-from . import db_access, db_accounts, db_attachments, db_automation, db_backups, db_connectors, db_evals, db_feedback, db_flags, db_github, db_inbound, db_learning, db_ledger, db_mcp, db_pager, db_posting, db_queue, db_releases, db_sources, db_storage, db_techwatch, db_watch  # noqa: E402,F401,I001
+from . import db_access, db_accounts, db_attachments, db_automation, db_backups, db_connectors, db_evals, db_feedback, db_flags, db_github, db_inbound, db_learning, db_ledger, db_mcp, db_pager, db_posting, db_queue, db_releases, db_rules, db_sources, db_storage, db_techwatch, db_watch  # noqa: E402,F401,I001

@@ -4,6 +4,7 @@ A page goes to one person at a time, in the order of the product's ladder (`page
 `pager.ladder`): on-call, then backup, then lead. Each person is reached on every backend that is set:
 - Slack or Mattermost: an urgent DM with an "I've got it" button (always, when a chat bot knows them); the first person
   also gets @channel in the product's alert channel;
+- Telegram: the same in their own chat with the bot, when their Telegram id is known (reviewers.telegram_id);
 - a phone call: Twilio (press any key to acknowledge) or an ElevenLabs agent that reads the page out;
 - PagerDuty Events v2 (one incident per page, acknowledged with it).
 
@@ -143,7 +144,7 @@ class Pager:
                 page.step += 1
                 page.next_at = at + timedelta(minutes=self.cfg.repeat_minutes)
             snapshot = {"id": page.id, "case_id": page.case_id, "reason": page.reason, "product_id": page.product_id,
-                        "step": page.step, "ladder": ladder}
+                        "step": page.step, "ladder": ladder, "draft_id": page.draft_id}
         if exhausted:
             self.db.audit(self.config.organization_id, "pager", "page.exhausted", snapshot["case_id"], page_id=page_id)
             self._note(snapshot["case_id"], f"Nobody acknowledged page {page_id} after {self.cfg.rounds} round(s) of the ladder.")
@@ -204,29 +205,54 @@ class Pager:
 
     def _text(self, page: dict[str, Any]) -> str:
         where = f" on {page['case_id']}" if page.get("case_id") else ""
-        return f"URGENT (L5){where}: {page['reason']}"
+        level = " (L5)" if page.get("draft_id") else ""  # a page about a ticket isn't an L5 action waiting for approval
+        return f"URGENT{level}{where}: {page['reason']}"
 
     async def _chat(self, page: dict[str, Any], person: str, first: bool) -> str | None:
+        """One DM per chat surface, however many connectors of it there are (the next one is tried when one fails), and
+        on the first page one @channel per channel. What failed is only reported when nothing reached them."""
         from .chat_bot import Button, ChatBot, Row
+        from .telegram import Telegram
 
         who = self.athena.identity.get(person)
         if who is None:
             return "unknown person"
-        sent = []
+        sent: list[str] = []
+        failed: list[Exception] = []
+        reached: set[Any] = set()  # a surface whose DM went out, or (surface, channel) that was shouted in
+
+        async def once(key: Any, words: str, post: Any) -> None:
+            if key in reached:
+                return
+            try:
+                await post()
+            except Exception as e:  # noqa: BLE001 - one chat down must not keep the page from the others
+                log.warning("page %s: %s failed: %s", page["id"], words, forget_known(str(e))[:200])
+                failed.append(e)
+                return
+            reached.add(key)
+            sent.append(words)
+
         _, alert_channel = self.ladder_for(page.get("product_id"))
+        ask = self._text(page) + "\nPress \"I've got it\" to stop the page."
         for bot in self.athena.connectors.all():
+            if isinstance(bot, Telegram):
+                if chat := who.chat_id("telegram"):  # their own chat with the bot has their user id
+                    await once("telegram", "telegram DM", lambda bot=bot, chat=chat: bot.send_page(chat, ask, page["id"]))
+                continue
             if not isinstance(bot, ChatBot):
                 continue
-            target = self._dm_target(bot, who)
-            text = bot.markup(bot.escape(self._text(page) + "\nPress \"I've got it\" to stop the page."))
-            if target:
-                await bot.post(target, text, rows=[Row("", [Button("I've got it", ACK_ACTION, page["id"], style="primary")])])
-                sent.append(f"{bot.surface} DM")
+            rows = [Row("", [Button("I've got it", ACK_ACTION, page["id"], style="primary")])]
+            if target := self._dm_target(bot, who):
+                await once(bot.surface, f"{bot.surface} DM",
+                           lambda bot=bot, target=target, rows=rows: bot.post(target, bot.markup(bot.escape(ask)), rows=rows))
             if first and (channel := bot.page_channel(alert_channel)):
                 shout = "<!channel>" if bot.surface == "slack" else "@channel"
-                await bot.post(channel, f"{shout} " + bot.markup(bot.escape(f"{self._text(page)} Paging {who.display_name}.")),
-                               rows=[Row("", [Button("I've got it", ACK_ACTION, page["id"], style="primary")])])
-                sent.append(f"{bot.surface} @channel")
+                text = f"{shout} " + bot.markup(bot.escape(f"{self._text(page)} Paging {who.display_name}."))
+                await once((bot.surface, channel), f"{bot.surface} @channel",
+                           lambda bot=bot, channel=channel, text=text, rows=rows: bot.post(channel, text, rows=rows))
+        if failed and not sent:
+            raise failed[0]
         return ", ".join(sent) or None
 
     def _dm_target(self, bot: Any, who: Any) -> str | None:

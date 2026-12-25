@@ -65,7 +65,7 @@ from ..projects import (
 from ..scope import scope_for
 from ..sources import _GH_TREE, MAX_UPLOAD_BYTES, UPLOAD_TYPES, SourceError, hidden_upload, settings_refusal
 from ..tool_levels import may_lower
-from . import forms, ui
+from . import forms, rules_web, ui
 from .knowledge import is_lead as verifies_knowledge
 from .ui import SettingsLink, add_settings_link
 
@@ -1353,7 +1353,7 @@ def register(app: FastAPI, athena: Athena, *, reviewer: Callable[..., Reviewer],
                     source_kinds=[(k, KIND_LABELS.get(k, k)) for k in ("website", "docs", "status", "pricing", "changelog", "internal_kb",
                                                                        "marketplace", "github_repo")],
                     flags=athena.onboarding.status(p.id).get("flags") or [], notice=request.query_params.get("notice") or "",
-                    sections=brief_sections(p.brief or ""),
+                    sections=brief_sections(p.brief or ""), team_rules=rules_web.rows(athena, p.id, r.id),
                     people_href="/settings/people" if ui.route_exists(request.app, "/settings/people") else "/settings/users")
 
     @app.post("/ui/products/{product_id}/{verb}", dependencies=[Depends(enabled)])

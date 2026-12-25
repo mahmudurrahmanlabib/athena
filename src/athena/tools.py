@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 import httpx
 from sqlalchemy import or_, select
 
-from . import investigations, no_reply, permissions, product_voice, technical_level
+from . import investigations, no_reply, permissions, product_voice, rework, technical_level
 from .db import AuditEvent, Case, Customer, DevIssue, Draft, Incident, IncidentResource, Message, now
 from .helpdesk import is_team_reply
 from .identity import Principal, read_only, read_only_words
@@ -683,7 +683,8 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
             kind=kind, body=i["body"], case_id=i["case_id"], subject=i.get("subject"),
             internal_summary=i.get("internal_summary", ""), evidence=i.get("evidence") or [],
             confidence=i.get("confidence"), required_level=Level.CUSTOMER, created_by=ctx.actor,
-            meta={**asked, **investigations.carried(athena, ctx), **written_by(ctx)},  # an external agent's hand-over keeps its mark
+            # an external agent's hand-over keeps its mark, and a rework says which draft it reworks (rework.py)
+            meta={**asked, **investigations.carried(athena, ctx), **written_by(ctx), **rework.carried(ctx)},
         )
         await athena.dispatcher.submit(draft)
         return (f"Draft {draft.id} r{draft.revision} is waiting for human approval. It has NOT been sent. "
@@ -696,7 +697,7 @@ def _builtin_tools(athena: Athena) -> list[Tool]:
         draft = athena.dispatcher.create_draft(
             kind="resolution", body=i["body"], case_id=i["case_id"], internal_summary=i.get("internal_summary", ""),
             evidence=i["evidence"], confidence=i.get("confidence"), required_level=Level.CUSTOMER, created_by=ctx.actor,
-            meta={"root_cause": i["root_cause"], "evidence": i["evidence"], **written_by(ctx)},
+            meta={"root_cause": i["root_cause"], "evidence": i["evidence"], **written_by(ctx), **rework.carried(ctx)},
         )
         await athena.dispatcher.submit(draft)
         return (f"Resolution draft {draft.id} is waiting for approval. When it is sent, the case is marked resolved "

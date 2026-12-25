@@ -333,20 +333,29 @@ class Crisp(Connector):
                     events.append(ev)
         return events + await self._follow(since_ms, hugo=hugo)
 
+    def _holding(self) -> set[str]:
+        """The fingerprints of Athena's own acknowledgments. "I'm on it" holds the visitor without answering: it is no
+        reply, so the wait goes on and nobody has answered."""
+        from sqlalchemy import select
+
+        from ..db import Draft, Outbound
+        from ..dispatch import HOLDING_KINDS
+
+        with self.ctx.db.session() as s:
+            return {str(r) for r in s.scalars(select(Outbound.provider_ref).join(Draft, Draft.id == Outbound.draft_id).where(
+                Draft.kind.in_(HOLDING_KINDS), Outbound.connector == self.name, Outbound.provider_ref.is_not(None)))}
+
     async def _follow(self, since_ms: float, *, hugo: bool) -> list[InboundEvent]:
         """What happened in Crisp itself: a teammate's reply, a resolved chat, and a chat somebody opened (so it is no
         longer unread) without answering. Reads the chats that changed since the last look, then a few open cases it never
         looked at, so an old backlog is worked off over some polls."""
         from sqlalchemy import select
 
-        from ..db import Case, Draft, Outbound
-        from ..dispatch import HOLDING_KINDS
+        from ..db import Case
         from ..events import OPEN_STATUSES
 
+        holding = self._holding()
         with self.ctx.db.session() as s:
-            # Athena's own "I'm on it" holds the visitor without answering: it is no reply, so the wait goes on.
-            holding = {str(r) for r in s.scalars(select(Outbound.provider_ref).join(Draft, Draft.id == Outbound.draft_id).where(
-                Draft.kind.in_(HOLDING_KINDS), Outbound.connector == self.name, Outbound.provider_ref.is_not(None)))}
             known = {ref: status for ref, status in s.execute(select(Case.thread_ref, Case.status).where(
                 Case.source == self.name, Case.thread_ref.is_not(None)).order_by(Case.created_at))}
         waiting = [ref for ref, status in known.items() if status in OPEN_STATUSES]
@@ -439,14 +448,15 @@ class Crisp(Connector):
 
     async def activity_since(self, thread_ref: str, since: datetime) -> str | None:
         """Right before resolving without a reply: did the visitor or an operator write in the chat after `since`? Says
-        what happened, or None. A failed read raises."""
+        what happened, or None. Athena's own acknowledgment doesn't count. A failed read raises."""
+        holding = self._holding()
         after = since.replace(tzinfo=UTC).timestamp() * 1000
         for m in await self.api.messages(thread_ref):
             if float(m.get("timestamp") or 0) <= after or m.get("type") == "note":
                 continue
             if m.get("from") == "user":
                 return "the customer wrote again in Crisp"
-            if m.get("from") == "operator":
+            if m.get("from") == "operator" and str(m.get("fingerprint")) not in holding:
                 return "someone replied in Crisp"
         return None
 

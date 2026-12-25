@@ -17,8 +17,11 @@ from sqlalchemy import select
 from . import (
     adoption,
     ai_connections,
+    card_actions,
+    cards,
     freescout_mailboxes,
     freescout_people,
+    hands_off,
     helpdesk_sync,
     ledger,
     model_router,
@@ -27,6 +30,8 @@ from . import (
     permissions,
     person_tools,
     product_voice,
+    rework,
+    rules,
     scope,
     tool_levels,
 )
@@ -163,6 +168,9 @@ class Athena:
         self.ctx.dispatcher = self.dispatcher
         self.ctx.runtime = self
         self.supervisor = Supervisor(self.db, config, self.dispatcher, jev=self.jev)
+        # A ticket a person skipped or snoozed (hands_off.py): no nagging, no reply that sends itself, no follow-up after a skip
+        self.supervisor.left_alone = lambda case, at, **only: hands_off.reason(self, case, at, **only)
+        self.supervisor.autosend.left_alone = self.supervisor.left_alone
         # What runs proactive work (PRD R17), and the remote MCP OAuth provider once web/remote_mcp.py installs it.
         self.background: Background | None = Background(self) if config.feature("background_work") else None
         self.remote_mcp: Any = None
@@ -175,6 +183,7 @@ class Athena:
         self.dispatcher.level_for = self.offhours.draft_level  # the product's level (levels.for_draft), and alone mode's
         self.dispatcher.auto_actor = self.offhours.auto_actor
         self.intake.acknowledge_now = self.offhours.acknowledge_now
+        self.intake.acknowledges = lambda case_id: hands_off.acknowledges(self, case_id)
         self.dispatcher.action_executor = self.toolbox.execute_approved
         self.recheck = Rechecker(self)  # checking waiting approvals again (recheck.py)
         self.dispatcher.on_sent.append(self._after_sent)
@@ -209,6 +218,8 @@ class Athena:
         self.evals = EvalCapture(self)  # rejects and substantive edits kept as eval cases (features.eval_cases)
         self.dispatcher.on_sent.append(self.evals.on_sent)
         self.dispatcher.on_reject.append(self.evals.on_reject)
+        # A reviewer's reject, with their note and the draft they read, is kept for the next run on the case (rework.py)
+        self.dispatcher.on_reject.append(lambda draft, person, note: rework.on_reject(self, draft, person, note))
         self.candidates = KnowledgeCandidates(self)  # sent answers and solved tickets proposed as knowledge (features.knowledge_candidates)
         self.dispatcher.on_sent.append(self.candidates.on_sent)
         self.supervisor.on_resolved.append(self.candidates.on_resolved)
@@ -238,6 +249,8 @@ class Athena:
         self.dispatcher.send_guards.append(self.holding.guard)
         self.callback = Callback(self)  # a customer writes again while their case is held or queued
         self.dispatcher.on_review.append(self.offhours.on_review)
+        # Last, after auto-send's own hook (Supervisor): a card then says whether its draft sends itself (cards.py)
+        self.dispatcher.on_review.append(lambda draft: cards.on_review(self, draft))
         self.pager.alone = self.alone.for_pager  # pager.page_l5 "alone" pages only while nobody covers the product
         self.storage = StorageService(self.db, config, lambda: self.secret_box)  # original uploads: this server or a bucket
         self.backups = BackupService(self.db, config, lambda: self.secret_box, self.storage)  # Settings → Backups
@@ -430,6 +443,13 @@ class Athena:
         ok, notices = await self._step("notices", self.dispatcher.drain_notices)  # team notices a channel refused before
         if ok:
             stats["notices"] = notices
+        if self.config.feature(cards.FLAG):  # approval cards in chat close when their draft was decided elsewhere
+            ok, settled = await self._step("cards", lambda: cards.settle(self))
+            if ok:
+                stats["cards"] = settled
+            ok, back = await self._step("snoozes", lambda: card_actions.tick(self))  # a snoozed draft's card comes back when due
+            if ok:
+                stats["snoozes"] = back
         try:
             if (watch := await self.techwatch.tick()) is not None:
                 stats["techwatch"] = watch
@@ -462,6 +482,13 @@ class Athena:
                 stats["freescout_people"] = fs
         except Exception:
             log.exception("FreeScout access check failed")
+        try:  # features.urgent_wake: an urgent ticket pages someone while nobody is on shift
+            from .urgent import tick as urgent_tick
+
+            if (urgent := await urgent_tick(self)) is not None:
+                stats["urgent"] = urgent
+        except Exception:
+            log.exception("the urgent check failed")
         try:  # features.first_reply: one person takes new tickets and chats, and the customer hears from them at once
             from .first_reply import tick as first_reply_tick
 
@@ -577,17 +604,25 @@ class Athena:
         paused, over their daily cap) stays queued without a notice; kv("background", "waiting_on") counts them for
         Health and the weekly message. A ticket whose background run already ended without a draft in this wait isn't
         run again until the customer writes (no_draft_this_wait): the risk flag and the stall watchdog raise it again
-        and again, and the run would only repeat itself. One run per person at a time, so a backlog can't spend
-        someone's plan in a minute. Incidents and other work have no owner here: they wait for a person."""
-        waiting_on: dict[str, Any] = {"no_owner": 0, "owner_cant_see": {}, "no_draft_this_wait": 0, "owner_has_no_ai": {},
-                                      "owner_switched_off": {}, "owner_paused": {}, "over_cap": {}}
+        and again, and the run would only repeat itself. Only a reviewer's change that no run has been given yet gets
+        one more run there (rework.untried). A ticket whose draft already waits for a person isn't run again either
+        while nothing has happened on it since (draft_waits): it is drafted again when the customer writes, a reviewer
+        asks for a change or something is added to the ticket (rework.nothing_new), not because a long wait raised
+        it. One run per person at a time, so a backlog can't spend someone's plan in a minute. Incidents and other
+        work have no owner here: they wait for a person."""
+        waiting_on: dict[str, Any] = {"no_owner": 0, "owner_cant_see": {}, "no_draft_this_wait": 0, "draft_waits": 0,
+                                      "owner_has_no_ai": {}, "owner_switched_off": {}, "owner_paused": {}, "over_cap": {}}
         started = 0
         tried: list[str] = []
         for case in cases:
             if case.kind != "customer" or case.waiting_since is None:
                 continue  # only a waiting ticket gets a draft on someone's plan
-            if self.db.kv_get(NO_DRAFT_NS, case.id) == _this_wait(case):
+            if self.db.kv_get(NO_DRAFT_NS, case.id) == _this_wait(case) and not rework.untried(self, case.id):
                 waiting_on["no_draft_this_wait"] += 1
+                tried.append(case.id)
+                continue
+            if rework.nothing_new(self, case):
+                waiting_on["draft_waits"] += 1
                 tried.append(case.id)
                 continue
             unseen: list[str] = []
@@ -651,7 +686,7 @@ class Athena:
         and new activity from the customer puts it back. A closed case's last learning pass still runs."""
         keep: list[Case] = []
         idle: list[str] = []
-        for c in cases:
+        for c in hands_off.sift(self, cases):  # without the tickets a person skipped or snoozed (features.card_actions)
             if c.kind == "customer" and c.waiting_since is None and not (c.meta or {}).get("learning_pending"):
                 idle.append(c.id)
             else:
@@ -732,6 +767,7 @@ class Athena:
             _, _, with_ = self.draft_ai(person)
         except ai_connections.PersonalAIError as e:
             self._requeue(f"case:{case_id}")
+            hands_off.lift(self, case_id, person)  # they asked for it: no hold takes it off the queue again
             out: dict[str, Any] = {"queued": False, "reason": str(e)}
             if ai_connections.allowed(self.db):  # nothing to connect when an Admin turned personal AI off
                 out["connect"] = ai_connections.PAGE
@@ -740,6 +776,7 @@ class Athena:
             return {"queued": False, "reason": "Athena is already working this case. Its draft appears here when it's done."}
         if not self._spawn(f"case:{case_id}", self.draft_for(case_id, person)):
             self._requeue(f"case:{case_id}")
+            hands_off.lift(self, case_id, person)  # as above
             return {"queued": False, "reason": "This case used its hourly run budget. Try again later; it stays flagged."}
         return {"queued": True, "with": with_}
 
@@ -805,9 +842,13 @@ class Athena:
                 return None
             case.needs_attention = False  # claim it; new activity will raise the flag again
             learning = bool((case.meta or {}).get("learning_pending"))
+            before = set(s.scalars(select(Draft.id).where(Draft.case_id == case_id)))  # this run's drafts are the ones not here
         snapshot = case_snapshot(self, case_id)
+        asked = None if learning else rework.pending(self, case_id)
         if learning:
             reason = "This case is closed. Put on the knowledge hat: capture anything reusable it taught, then stop."
+        elif asked is not None:  # a reviewer asked for a change: their words and the draft they read are the assignment
+            reason = rework.blocks(self, asked)
         elif (snapshot["case"]["meta"] or {}).get("awaiting_approval"):
             reason = "A draft is already waiting for approval. Only act on information newer than that draft."
         else:
@@ -818,7 +859,8 @@ class Athena:
             if self.triage.follow(case_id, route):
                 return None  # marked spam or no reply needed: no Brain run, a person closes it
             if route.kind == "kb" and route.knowledge_id:
-                adapted = await self.kb_answers.draft(case_id, route.knowledge_id)
+                # an adapted answer reads no reviewer's note: with one pending, the full run takes the ticket (rework.py)
+                adapted = None if asked is not None else await self.kb_answers.draft(case_id, route.knowledge_id)
                 if adapted is not None:
                     with self.db.session() as s:
                         s.add(Message(case_id=case_id, direction="internal", author="athena", body=adapted.text))
@@ -826,9 +868,12 @@ class Athena:
                 reason += f" A verified knowledge entry ({route.knowledge_id}) may answer this: check it, and draft from it if it does."
         task = self._case_task(case_id, reason, snapshot=snapshot)
         run_ctx = ctx or ToolContext(origin="proactive", case_id=case_id)
+        if asked is not None:
+            rework.give(run_ctx, asked)
         routed = self._route(run_ctx, "draft", case_id, deep_triage=route is not None and route.model == "deep")
         result = await self._guarded_run(f"case:{case_id}", task, run_ctx, listener=listener, case_id=case_id, model_id=routed)
         self.triage.after_run(case_id, started)
+        await rework.after_run(self, case_id, asked, result, before)  # its own draft uses it up; none is a try, told once
         if result is not None:
             with self.db.session() as s:
                 case = s.get(Case, case_id)
@@ -852,6 +897,8 @@ class Athena:
         voice = product_voice.for_case(self, snapshot["case"])
         if voice:  # the team's own settings, in their own block: never mixed into the record, where customers' words are
             task += "\n\n" + product_voice.block(voice)
+        if taught := rules.writing_block(self, snapshot["case"].get("product_id")):  # features.card_actions
+            task += "\n\n" + taught
         style = self.learning.style_prompt(snapshot["case"].get("product_id"))
         if style:  # the customer-care hat, tuned to this product by its reviewers' edits (PRD R20)
             task += f"\n\n<product_style>\n{style}\n</product_style>\nWrite customer-facing drafts on this case in that style."
@@ -904,9 +951,13 @@ class Athena:
         else:
             reason = f"{name} asked for a draft reply on this case. " + self.draft_steps(ctx)
             work = f"Draft requested by {name}"
+        asked = rework.pending(self, case_id)
+        if asked is not None:  # a reviewer asked for a change: their words and the draft they read come first (rework.py)
+            reason = rework.blocks(self, asked, then=self.draft_steps(ctx))
+            rework.give(ctx, asked)
         task = self._case_task(case_id, reason, work=work)
         if run_env is None:  # the team's AI: Sonnet drafts, Opus takes heavy cases (features.model_routing)
-            model_id = self._route(ctx, "draft", case_id, current=model_id) or model_id
+            model_id = self._route(ctx, "draft", case_id, deep_triage=rework.wants_deep(asked), current=model_id) or model_id
         try:
             result = await self._guarded_run(f"case:{case_id}", task, ctx, listener=listener, case_id=case_id,
                                              model_id=model_id, run_env=run_env)
@@ -929,6 +980,8 @@ class Athena:
                 case = s.get(Case, case_id)
                 if drafted and case is not None:
                     case.needs_attention = False  # a draft waits for a person now; new activity raises the flag again
+            if drafted and case is not None and _this_wait(case) != wait:  # the customer wrote while it was being written
+                rework.set_aside(self, case_id, before, ctx.actor)
             # A background run that ended without a draft isn't repeated for this wait (_start_on_owners); a draft clears that.
             if background and not drafted:
                 self.db.kv_set(NO_DRAFT_NS, case_id, wait)
@@ -947,6 +1000,7 @@ class Athena:
         elif not background:  # a background run that failed is retried by _guarded_run's own counting, quietly
             await self._draft_failed(case_id, person, "the run stopped before it finished. The case stays flagged for the next try.",
                                      listener)
+        await rework.after_run(self, case_id, asked, result, before)  # its own draft uses it up; none is a try, told once
         return result
 
     def investigation_tools(self, ctx: ToolContext) -> list[str]:
@@ -1007,6 +1061,7 @@ class Athena:
             if s.get(Case, case_id) is not None:
                 s.add(Message(case_id=case_id, direction="internal", author="athena", body=f"No draft: {words}"))
         self.db.audit(self.config.organization_id, person, "case.draft_failed", case_id, reason=words[:300])
+        await rework.broke_off(self, case_id)  # a draft someone asked to look deeper into gets its card back
         if listener is not None:
             await listener.text(words)
 

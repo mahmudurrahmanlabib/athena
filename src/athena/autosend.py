@@ -14,6 +14,9 @@ What qualifies (evaluate(), checked when the draft goes to reviewers and again w
    L4+, never actions, resolutions (they close the case) or community replies (public posts).
 2. It is still pending, the case isn't closed, and Athena wrote it on her own (a person's own draft or edit waits for
    them, and so does a draft someone asked for in a chat, the CLI or an MCP client: `meta.requested_by`; and so does
+   a draft that reworks one a person rejected or asked to change (`meta.rework_of`), and any draft on a case where a
+   person rejected one since the customer's last message (`reviewed_before`, rework.py), and one a person took in
+   hand from its card (`in_hand`, rework.py); and so does
    any draft on a case whose product code a run read with code_search or read_file). Only drafts
    from background work (origin proactive, no operator) and the supervisor's follow-up templates qualify.
    Its confidence is at least auto_send.min_confidence (0.8); a model draft without one waits. A model's draft also needs
@@ -34,6 +37,8 @@ What qualifies (evaluate(), checked when the draft goes to reviewers and again w
    Without citation metadata a draft never qualifies as routine.
 6. The person's daily cap (`profile.daily_send_cap`, default 50; their local day) isn't reached, counting scheduled sends,
    and neither is the team's (auto_send.team_daily_cap, default 100; the day in config.timezone).
+7. No person has told Athena to leave the ticket alone (Skip or Snooze on an approval card: hands_off.py, behind
+   features.card_actions). AutoSender.evaluate asks, at both moments.
 
 What happens
 - A qualifying draft is scheduled DELAY (60 s) out and listed at GET /api/me/auto-sends; it can be cancelled until it
@@ -54,6 +59,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -61,6 +67,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import false, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
+from . import rework
 from .code_tools import READ_MARK as CODE_READ
 from .db import Case, Customer, Database, Draft, Knowledge, Message, Product, now
 from .db_autosend import AutoSend
@@ -108,6 +115,8 @@ REASONS = {
     "may_not_approve": "This person couldn't approve the reply themselves.",
     "written_by_person": "A person wrote this draft, so it waits for a person.",
     "requested_in_chat": "Someone asked for this draft, so it waits for a person.",
+    "reviewed_before": "A person already rejected or changed an earlier draft on this ticket, so this one waits for them.",
+    "in_hand": "A person is deciding on this draft, so it waits for them.",
     "read_code": "Athena read the product's source code for this case, so a person checks what the reply says.",
     "low_confidence": "Athena isn't sure enough of this reply.",
     "not_verified": "The claim check hasn't confirmed every claim in this reply against its evidence.",
@@ -125,6 +134,7 @@ REASONS = {
     "cap": "This person's daily auto-send limit is reached.",
     "team_cap": "The team's daily auto-send limit is reached.",
     "last_send_unsure": UNSURE[0].upper() + UNSURE[1:] + ".",
+    "left_alone": "A person told Athena to leave this ticket alone, so this reply waits for them.",
     "changed": "The draft changed after it was scheduled.",
     "reassigned": "The case was reassigned after it was scheduled.",
     "late": "Athena wasn't running when it was due, so it waits for a person.",
@@ -260,6 +270,11 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
     requested_by = (draft.meta or {}).get("requested_by")
     if requested_by:  # asked for in a chat, the CLI or an MCP client: a person sends it, never Athena in the owner's name
         return held("requested_in_chat", f"Asked for by {requested_by}.")
+    with db.session() as s:  # a person rejected or reworked a draft on this ticket: what goes out next is theirs to send
+        if rework.reviewed_before(s, draft, case):
+            return held("reviewed_before")
+        if rework.in_hand(s, draft):
+            return held("in_hand")
     if db.kv_get(CODE_READ, case.id) is not None:  # code_tools.READ_MARK: code is internal; a person reads the reply first
         return held("read_code")
     if not is_template(draft):
@@ -449,6 +464,7 @@ class AutoSender:
         self.config = config
         self.dispatcher = dispatcher
         self.org_id = config.organization_id
+        self.left_alone: Callable[[Case, datetime | None], Any] | None = None  # why a person has Athena leave a case alone (hands_off.py)
         dispatcher.on_review.append(self.on_review)
 
     @property
@@ -461,6 +477,10 @@ class AutoSender:
             with self.db.session() as s:
                 if self.dispatcher.last_send_unsure(s, draft):
                     return _no("last_send_unsure", mode=verdict.mode, user_id=verdict.user_id)
+            # A person skipped or snoozed the ticket (features.card_actions): asked when the draft goes to review, and
+            # again when a send comes due, so a hold set after it was scheduled counts too.
+            if self.left_alone is not None and (why := self.left_alone(case, at)):
+                return _no("left_alone", str(why), mode=verdict.mode, user_id=verdict.user_id)
         return verdict
 
     def plan_auto_send(self, draft: Draft | None, case: Case | None) -> AutoSendPlan | None:

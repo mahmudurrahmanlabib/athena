@@ -50,7 +50,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
-from . import routines
+from . import hands_off, routines
 from .db import Case, Customer, Draft, Outbound, Product, now
 from .db_inbound import has_reply_channel
 from .events import CUSTOMER_FACING_KINDS, OPEN_STATUSES
@@ -698,6 +698,8 @@ async def _acknowledge(athena: Athena, plan: Plan) -> None:
             product_id = case.product_id
         if not routines.runs(athena.db, "ack", product_id):
             continue
+        if not hands_off.acknowledges(athena, case_id):  # its draft may be gone just because someone else has the ticket
+            continue
         if await _answered_in_helpdesk(athena, case):
             continue
         if not live:
@@ -791,6 +793,7 @@ async def take(athena: Athena, case_id: str, user_id: str) -> str:
     with athena.db.session() as s:
         row = s.get(Case, case_id)
         row.assignee, row.last_activity_at = user_id, now()
+        hands_off.forget_owner(row)  # theirs now, not the person's it was given to in the helpdesk (hands_off.py)
     conn = athena.connectors.get(case.connector) or athena.connectors.get(case.source)
     assign = getattr(conn, "assign", None)
     fs_user = freescout_user_id(athena.db, conn.name, user_id) if conn is not None and assign is not None else None
@@ -806,6 +809,26 @@ async def take(athena: Athena, case_id: str, user_id: str) -> str:
         note = " Assign it to yourself in FreeScout too" + (f": {link['url']}" if link else ".")
     athena.db.audit(athena.config.organization_id, user_id, "sla.taken", case_id, in_helpdesk=done)
     return f"It's yours: {ref}." + note
+
+
+async def assign_to(athena: Athena, case_id: str, to: str, by: str) -> str:
+    """`by` makes `to` this ticket's owner: the console's Assign, and "Assign to" on an approval card. The same as `to`
+    pressing Take it themselves, and audited as `by`'s. Returns what to tell `by`. Raises SlaError, with nothing
+    assigned, when `to` can't have it (not on that inbox, nobody waits, someone else already took it)."""
+    try:
+        said = await take(athena, case_id, to)
+    except SlaError as e:
+        raise SlaError(str(e) if to == by else str(e).replace("your inboxes", "their inboxes")) from e
+    with athena.db.session() as s:
+        assignee = s.get(Case, case_id).assignee
+    if assignee != to:  # someone else already took it: theirs stands
+        raise SlaError(said)
+    athena.db.audit(athena.config.organization_id, by, "case.assigned", case_id, to=to)
+    if to != by:
+        person = athena.identity.get(to)
+        name = (person.name or person.id) if person is not None else to
+        said = f"{name} owns it now." + (" Assign it to them in FreeScout too." if "FreeScout" in said else "")
+    return said
 
 
 def claim(athena: Athena, case_id: str, user_id: str) -> str:

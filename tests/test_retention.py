@@ -10,9 +10,10 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
+from athena import rework
 from athena.accounts import AccountError
 from athena.closing import close as close_case
-from athena.db import AgentRun, Approval, AuditEvent, Case, Customer, Draft, Event, Knowledge, Message, now
+from athena.db import KV, AgentRun, Approval, AuditEvent, Case, Customer, Draft, Event, Knowledge, Message, now
 from athena.retention import Retention, email_ref
 from athena.runtime import Athena
 from athena.web.app import create_app
@@ -91,6 +92,22 @@ def test_closed_cases_past_their_period_go_with_everything_attached(athena):
         assert "555-0100" not in str(noted.detail)  # who and when stay; the details go
         assert s.scalars(select(Knowledge).where(Knowledge.title == "Fix")).one().case_ids == [recent]
     assert r.last_run()["cases"] == 2
+
+
+def test_a_draft_kept_for_a_rework_goes_with_its_case(athena):
+    r = Retention(athena)
+    old = case_for(athena, "old@example.com", "t1", "m1")
+    recent = case_for(athena, "new@example.com", "t2", "m2")
+    for case_id in (old, recent):
+        draft = athena.dispatcher.create_draft(kind="reply", body="Hi Priya, the charge on your card was refunded.", case_id=case_id)
+        asyncio.run(athena.dispatcher.reject(draft.id, "lead", note="Don't mention the card."))
+        rework.take_in_hand(athena, draft, "lead")
+    assert "your card" in rework.pending(athena, old)["body"]  # the rejected draft's text, kept for the next run (rework.py)
+    close(athena, old, 400)
+    r.set_periods({"closed_cases": 365}, by="cto")
+    assert r.apply(by="cto")["cases"] == 1
+    assert count(athena, KV, KV.namespace == "rework", KV.key == old) == 0  # a copy of the draft doesn't outlive the draft
+    assert rework.pending(athena, recent) is not None and count(athena, KV, KV.namespace == rework.IN_HAND_NS) == 1
 
 
 def test_deleting_a_customer_leaves_events_that_only_contain_their_email(athena):

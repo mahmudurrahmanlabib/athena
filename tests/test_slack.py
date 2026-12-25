@@ -62,7 +62,8 @@ class FakeSlack:
         return [b for m, b in self.calls if m == method]
 
 
-def build(tmp_path, script: list[Any] | None = None, **slack: Any) -> tuple[Athena, Any, FakeSlack]:
+def build(tmp_path, script: list[Any] | None = None, features: dict[str, bool] | None = None,
+          **slack: Any) -> tuple[Athena, Any, FakeSlack]:
     cfg = make_config(
         tmp_path,
         reviewers=[
@@ -73,7 +74,7 @@ def build(tmp_path, script: list[Any] | None = None, **slack: Any) -> tuple[Athe
         connectors=[ConnectorConfig(type="fake", name="desk"),
                     ConnectorConfig(type="slack", name="slack", bot_token="xoxb-test", signing_secret=SECRET,
                                     channel="#support", alert_channel="#alerts", **slack)],
-        features={"slack_bot": True},
+        features={"slack_bot": True, **(features or {})},
     )
     athena = Athena(cfg, client=FakeClient(script or []))
     fake = FakeSlack()
@@ -101,6 +102,45 @@ async def click(bot, user: str, action: str, value: str, channel: str = "CSUP", 
          "container": {"channel_id": channel, "message_ts": ts}, "message": {"ts": ts, "thread_ts": "100.0001"},
          "actions": [{"action_id": action, "value": value}]}
     await send(bot, form={"payload": json.dumps(p)})
+
+
+async def choose(bot, user: str, choice: str, value: str, channel: str = "CSUP", ts: str = "100.0002") -> None:
+    """Pick a line of a card's More menu. Slack sends what was chosen; a menu has no value of its own."""
+    picked = {"text": {"type": "plain_text", "text": "the words on the menu"}, "value": f"{choice}|{value}"}
+    p = {"type": "block_actions", "user": {"id": user}, "trigger_id": "trig-1",
+         "container": {"channel_id": channel, "message_ts": ts}, "message": {"ts": ts, "thread_ts": "100.0001"},
+         "actions": [{"type": "static_select", "action_id": "athena_card_more", "selected_option": picked}]}
+    await send(bot, form={"payload": json.dumps(p)})
+
+
+def rows_of(blocks: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """The rows of buttons and menus on a card, top to bottom."""
+    return [b["elements"] for b in blocks if b["type"] == "actions"]
+
+
+def said(element: dict[str, Any]) -> str:
+    """What a button or a menu says on the card."""
+    return (element.get("text") or element["placeholder"])["text"]
+
+
+def within_slacks_limits(blocks: list[dict[str, Any]]) -> None:
+    """What Slack refuses a whole message for: too many elements in a row, a text or a value that is too long."""
+    rows = [b for b in blocks if b["type"] == "actions"]
+    assert len(rows) <= 5 and len({b["block_id"] for b in rows}) == len(rows)
+    for row in rows:
+        assert 1 <= len(row["elements"]) <= 25
+        ids = [e["action_id"] for e in row["elements"]]
+        assert len(set(ids)) == len(ids) and all(0 < len(i) <= 255 for i in ids)
+        for e in row["elements"]:
+            if e["type"] == "button":
+                assert 0 < len(e["text"]["text"]) <= 75 and len(e.get("value", "")) <= 2000
+                continue
+            assert e["type"] == "static_select" and 0 < len(e["placeholder"]["text"]) <= 150
+            groups = e["option_groups"]
+            assert 1 <= len(groups) <= 100 and "options" not in e
+            for group in groups:
+                assert 0 < len(group["label"]["text"]) <= 75 and 1 <= len(group["options"]) <= 100
+                assert all(0 < len(o["text"]["text"]) <= 75 and 0 < len(o["value"]) <= 150 for o in group["options"])
 
 
 async def draft_on_case(athena) -> tuple[str, Draft]:
@@ -433,3 +473,152 @@ async def test_ready_to_close_has_a_close_button_and_only_a_person_closes_with_i
     with athena.db.session() as s:
         assert s.get(Case, case_id).status == "closed"
         assert s.scalars(select(AuditEvent).where(AuditEvent.action == "case.closed")).one().actor == "lead"
+
+
+# ----- the new card (features.card_actions): what Slack is sent, and what comes back ------------------------------------
+
+
+async def test_with_card_actions_off_a_reply_card_is_exactly_todays(tmp_path):
+    athena, bot, fake = build(tmp_path)
+    _, d = await draft_on_case(athena)
+    described = athena.dispatcher.describe(d)
+    off = bot.blocks(described)
+    key = f"{d.id}:{d.revision}:{d.content_hash[:16]}"
+    assert [b["type"] for b in off] == ["section", "section", "actions"]
+    assert off[-1] == {"type": "actions", "block_id": "athena_draft", "elements": [
+        {"type": "button", "action_id": "athena_approve", "style": "primary", "value": key, "text": {"type": "plain_text", "text": "Approve"}},
+        {"type": "button", "action_id": "athena_reject", "style": "danger", "value": key, "text": {"type": "plain_text", "text": "Reject"}},
+        {"type": "button", "action_id": "athena_console", "url": f"{athena.config.web.public_url}/drafts/{d.id}",
+         "text": {"type": "plain_text", "text": "Edit in console"}}]}
+    assert fake.of("chat.postMessage")[-1]["blocks"] == off  # what was posted is that card
+
+    athena.config.features["card_actions"] = True  # the same draft both ways: only the rows of buttons differ
+    on = bot.blocks(described)
+    assert on != off and [b for b in on if b["type"] != "actions"] == off[:-1]
+    athena.config.features["card_actions"] = False
+    assert bot.blocks(described) == off
+    closed = bot.blocks({**described, "closed_buttons": []}, "Approved by Lena Lead")
+    assert closed == [*off[:-1], {"type": "context", "elements": [{"type": "mrkdwn", "text": "Approved by Lena Lead"}]}]
+
+
+async def test_a_reply_card_has_the_new_rows_within_slacks_limits(tmp_path):
+    athena, bot, fake = build(tmp_path, features={"card_actions": True})
+    _, d = await draft_on_case(athena)
+    key = f"{d.id}:{d.revision}:{d.content_hash[:16]}"
+    card = fake.of("chat.postMessage")[-1]
+    one, two = rows_of(card["blocks"])
+    assert [said(e) for e in one] == ["Approve", "Redraft…", "Edit…", "Skip", "Investigate"]
+    assert [(e["action_id"], e["value"]) for e in one] == [("athena_approve", key), ("athena_card_redraft", key),
+                                                             ("athena_card_edit", key), ("athena_card_skip", key),
+                                                             ("athena_card_dig", key)]
+    assert [said(e) for e in two] == ["Quick rewrite", "More", "Edit in console"]
+    more = two[1]
+    assert (more["type"], more["action_id"]) == ("static_select", "athena_card_more")
+    assert [g["label"]["text"] for g in more["option_groups"]] == ["Snooze", "No reply needed", "Teach a rule"]
+    assert [(o["text"]["text"], o["value"]) for o in more["option_groups"][0]["options"]] == [
+        ("1 hour", f"snooze_1h|{key}"), ("3 hours", f"snooze_3h|{key}"), ("Tomorrow 11:00", f"snooze_tomorrow|{key}")]
+    assert [(o["text"]["text"], o["value"]) for o in more["option_groups"][-1]["options"]] == [
+        ("How replies are written…", f"teach_writing|{key}"), ("Leave tickets like this alone…", f"teach_leave|{key}")]
+    within_slacks_limits(card["blocks"])
+
+    # The ticket where it lives stays the last link, and the longest ids a draft can have still fit.
+    link = {"url": "https://desk.example.com/conversation/4821", "label": "#4821", "title": "FreeScout"}
+    long = {**athena.dispatcher.describe(d), "case_link": link, "revision": 9999, "content_hash": "f" * 64}
+    blocks = bot.blocks(long)
+    assert [said(e) for e in rows_of(blocks)[1]] == ["Quick rewrite", "More", "Edit in console", "FreeScout #4821"]
+    within_slacks_limits(blocks)
+
+
+@pytest.mark.parametrize("what", ["a tool action", "a level 5 reply", "an acknowledgment", "a draft on no ticket",
+                                  "a reply on Athena's own work"])
+async def test_every_other_card_keeps_todays_row(tmp_path, what):
+    athena, bot, fake = build(tmp_path, features={"card_actions": True})
+    case_id = (await athena.ingest(message_event())).case_id
+    with athena.db.session() as s:
+        own = Case(org_id="test", kind="internal", title="Docs gap", status="new", source="docs_gaps")
+        s.add(own)
+        s.flush()
+        own_id = own.id
+    made = {
+        "a tool action": {"kind": "action", "body": "Restart the shop", "case_id": case_id, "required_level": 4,
+                          "action": {"tool": "restart_site", "input": {"site": "shop"}}},
+        "a level 5 reply": {"kind": "reply", "body": "Your data is deleted.", "case_id": case_id, "required_level": 5},
+        "an acknowledgment": {"kind": "ack", "body": "We have your message.", "case_id": case_id, "required_level": 3},
+        "a draft on no ticket": {"kind": "reply", "body": "A reply that belongs to no ticket."},
+        "a reply on Athena's own work": {"kind": "reply", "body": "Noted.", "case_id": own_id},
+    }[what]
+    d = athena.dispatcher.create_draft(**made)
+    blocks = bot.blocks(athena.dispatcher.describe(d))
+    (row,) = [b for b in blocks if b["type"] == "actions"]
+    assert row["block_id"] == "athena_draft" and [said(e) for e in row["elements"]] == ["Approve", "Reject", "Edit in console"]
+    if what == "a level 5 reply":
+        assert d.required_level == 5
+
+
+async def test_a_menu_choice_arrives_with_its_value_and_a_button_as_before(tmp_path, monkeypatch):
+    athena, bot, fake = build(tmp_path)
+    got: list[dict[str, Any]] = []
+
+    async def on_action(**kw: Any) -> None:
+        got.append(kw)
+
+    monkeypatch.setattr(bot, "on_action", on_action)
+    await choose(bot, "ULEAD", "snooze_1h", "drf_0123456789ab:2:0123456789abcdef")
+    await click(bot, "ULEAD", "athena_quest_done", "quest-7")
+    where = {"user": "ULEAD", "channel": "CSUP", "message_id": "100.0002", "thread": "100.0001", "trigger": "trig-1"}
+    assert got == [{"action_id": "athena_card_more", "value": "snooze_1h|drf_0123456789ab:2:0123456789abcdef", **where},
+                   {"action_id": "athena_quest_done", "value": "quest-7", **where}]
+
+
+async def test_what_was_chosen_on_a_form_arrives_with_what_was_typed(tmp_path, monkeypatch):
+    athena, bot, fake = build(tmp_path)
+    got: list[dict[str, Any]] = []
+
+    async def on_dialog(**kw: Any) -> dict[str, str]:
+        got.append(kw)
+        return {}
+
+    monkeypatch.setattr(bot, "on_dialog", on_dialog)
+    fields = {"text": {"text": {"type": "plain_text_input", "value": "Hi Priya, fixed."}},
+              "how": {"how": {"type": "radio_buttons", "selected_option": {"text": {"type": "plain_text", "text": "Save and send"}, "value": "send"}}},
+              "who": {"who": {"type": "static_select", "selected_option": {"text": {"type": "plain_text", "text": "Sam"}, "value": "7"}}},
+              "nobody": {"nobody": {"type": "static_select", "selected_option": None}},
+              "blank": {"blank": {"type": "plain_text_input", "value": None}}}
+    submit = {"type": "view_submission", "user": {"id": "ULEAD"},
+              "view": {"callback_id": "athena_card_edit", "private_metadata": json.dumps({"channel": "CSUP"}), "state": {"values": fields}}}
+    reply = await send(bot, form={"payload": json.dumps(submit)})
+    assert reply.body is None
+    assert got == [{"user": "ULEAD", "callback": "athena_card_edit", "meta": {"channel": "CSUP"},
+                    "values": {"text": "Hi Priya, fixed.", "how": "send", "who": "7", "nobody": "", "blank": ""}}]
+
+
+async def test_the_new_cards_buttons_and_forms_go_to_card_actions_and_every_other_keeps_its_path(tmp_path, monkeypatch):
+    from athena import card_actions
+
+    athena, bot, fake = build(tmp_path, features={"card_actions": True})
+    _, d = await draft_on_case(athena)
+    pressed: list[dict[str, Any]] = []
+    sent: list[dict[str, Any]] = []
+
+    async def press(to: Any, **kw: Any) -> None:
+        pressed.append({"bot": to.name, **kw})
+
+    async def submit(to: Any, **kw: Any) -> dict[str, str]:
+        sent.append({"bot": to.name, **kw})
+        return {"note": "Say what should change."}
+
+    monkeypatch.setattr(card_actions, "press", press)
+    monkeypatch.setattr(card_actions, "submit", submit)
+    assert card_actions.PREFIX == "athena_card_"
+    await click(bot, "ULEAD", "athena_card_skip", "drf_1:1:abc")
+    assert pressed == [{"bot": "slack", "user": "ULEAD", "action": "athena_card_skip", "value": "drf_1:1:abc", "channel": "CSUP",
+                        "message_id": "100.0002", "thread": "100.0001", "trigger": "trig-1"}]
+    errors = await bot.on_dialog(user="ULEAD", callback="athena_card_redraft", values={"note": ""}, meta={"channel": "CSUP"})
+    assert errors == {"note": "Say what should change."}
+    assert sent == [{"bot": "slack", "user": "ULEAD", "callback": "athena_card_redraft", "values": {"note": ""}, "meta": {"channel": "CSUP"}}]
+
+    await click(bot, "ULEAD", "athena_teach", "ans_1")  # an id that only looks alike means something else, and keeps its path
+    assert "too old to propose" in fake.of("chat.postEphemeral")[-1]["text"]
+    assert await bot.on_dialog(user="ULEAD", callback="athena_setup_hours", values={}, meta={}) == {}
+    await click(bot, "ULEAD", "athena_approve", f"{d.id}:{d.revision}:{d.content_hash[:16]}")
+    assert athena.dispatcher.get(d.id).status == "sent" and len(pressed) == 1 and len(sent) == 1

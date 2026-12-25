@@ -250,6 +250,26 @@ async def test_a_waiting_draft_or_a_flag_off_means_the_full_run(tmp_path, monkey
     assert audits(athena, "jev.triage")[-1].detail["route"]["kind"] == "brain"
 
 
+async def test_a_reviewers_instruction_gets_the_full_run_not_an_adapted_answer(tmp_path, monkeypatch):
+    """A draft written before this message was triaged (on someone's own AI, say) was rejected with a note. The reject
+    took "Draft waiting" off the ticket, so the adapted answer would stand in, and it reads no reviewer's note."""
+    from athena import rework
+
+    athena = build(tmp_path, monkeypatch, script=[response(text_block("Rewritten as asked."))])
+    verified(athena)
+    case_id = await case_with(athena, ASKED)
+    first = athena.dispatcher.create_draft(kind="reply", body="An earlier draft, far too long.", case_id=case_id)
+    await athena.dispatcher.reject(first.id, "lead", note="Shorter, and promise no day.")
+    assert (await athena.work_case(case_id)).text == "Rewritten as asked."
+    (request,) = athena.fake_brain.requests  # one model call: the full run, with its tools and the reviewer's words
+    assert request["tools"] and "Shorter, and promise no day." in str(request["messages"])
+    assert "A verified knowledge entry (" in str(request["messages"])  # the entry is still pointed out to it
+    assert audits(athena, "jev.triage")[-1].detail["route"]["kind"] == "kb" and audits(athena, "knowledge.answered") == []
+    with athena.db.session() as s:
+        assert [d.status for d in s.scalars(select(Draft).where(Draft.case_id == case_id))] == ["rejected"]
+    assert rework.pending(athena, case_id)["draft_id"] == first.id  # that run wrote no draft: kept for the next try
+
+
 async def test_a_possible_security_risk_never_takes_the_kb_route(tmp_path, monkeypatch):
     risky = {**HOWTO, "security_risk": {"type": "noul", "noul": 0.6}}
     athena = build(tmp_path, monkeypatch, answers=risky, script=[response(text_block("Looked."))])
