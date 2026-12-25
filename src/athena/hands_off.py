@@ -57,7 +57,7 @@ from sqlalchemy import delete, select
 from . import rework, rules
 from .connectors.base import BRANDS
 from .db import KV, Case, Draft, now
-from .helpdesk import display_name, parse_time
+from .helpdesk import display_name, helpdesk_users, parse_time, person_for
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -65,7 +65,8 @@ if TYPE_CHECKING:
 FLAG = "card_actions"  # the flag of cards.py and card_actions.py: the holds come from the card's buttons
 NS = "hands_off"
 # case.meta: {"id", "name"} of the helpdesk's owner, when Athena does not know that person, and "by": who gave it to them
-# from a card. It says who the helpdesk says owns the ticket, so only the helpdesk, or someone taking it, changes it.
+# from a card, and "unsure" when nothing says who they are to Athena (`_known`). It says who
+# the helpdesk says owns the ticket, so only the helpdesk, or someone taking it, changes it.
 OWNER = "helpdesk_assignee"
 TOLD_NS = "left_alone"  # case id -> what the audit log last said the loop left it alone for (the owner, or a rule)
 SKIP_KEEP = timedelta(days=7)  # a skip nobody followed up on ends by itself
@@ -261,7 +262,7 @@ def _standing(athena: Athena, case: Case) -> tuple[str, str] | None:
     if case.status == "closed" or case.kind != "customer":
         return None
     owner = owner_of(case)
-    if owner is not None and athena.config.policy.respect_helpdesk_owner:
+    if owner is not None and athena.config.policy.respect_helpdesk_owner and not _maybe_ours(athena, case, owner):
         where = brand(athena, case)
         return "owner", f"{where[0].upper()}{where[1:]} says {owner.get('name') or 'someone else'} owns this ticket."
     rule = rules.leave_alone(athena, case)
@@ -273,6 +274,19 @@ def _standing(athena: Athena, case: Case) -> tuple[str, str] | None:
     return "rule", f"A rule leaves tickets like this alone: {private(rule.text)}"
 
 
+def _known(db: Any, source: str, by: dict[str, Any]) -> bool:
+    """Whether "Athena does not know this helpdesk user" can be told at all: their email is known, from the event or from
+    the user list the connector read. Without one, a teammate looks the same as a stranger."""
+    return bool(by.get("email") or helpdesk_users(db, source).get(str(by.get("external_user_id") or ""), {}).get("email"))
+
+
+def _maybe_ours(athena: Athena, case: Case, owner: dict[str, Any]) -> bool:
+    """The owner was kept without knowing who they are to Athena, and the user list read since doesn't call them a stranger."""
+    by = {"external_user_id": owner["id"]}
+    return bool(owner.get("unsure")) and (not _known(athena.db, case.source, by)
+                                          or person_for(athena.db, athena.identity, case.source, by) is not None)
+
+
 def follow_owner(intake: Any, s: Any, case: Case, ev: Any, person: str | None) -> dict[str, Any] | None:
     """Intake._on_status, in its session: keep who the helpdesk says owns this ticket when Athena does not know them
     (`person` is None then), and forget it when it is someone she knows, the connector's own user, or nobody.
@@ -280,7 +294,8 @@ def follow_owner(intake: Any, s: Any, case: Case, ev: Any, person: str | None) -
     With `policy.respect_helpdesk_owner` a change of owner counts at once. Theirs now: Athena's stale assignee goes and
     the drafts that wait for approval are withdrawn. Handed back: the ticket is on the queue again when its customer
     waits. Only a change does this, so a draft someone asks for later on such a ticket stays. Returns what to audit
-    after the commit (`audit_owner`), or None."""
+    after the commit (`audit_owner`), or None. An owner nobody can place (`_known`) may be a teammate: they are kept as
+    "unsure", and nothing else changes."""
     from .events import CUSTOMER_FACING_KINDS, OPEN_STATUSES
 
     p = ev.payload
@@ -300,11 +315,15 @@ def follow_owner(intake: Any, s: Any, case: Case, ev: Any, person: str | None) -
             case.needs_attention = True
         return None
     name = display_name(intake.db, ev.source, by)
-    same = before is not None and str(before["id"]) == found
-    owner = before if same and before.get("by") else {"id": found, "name": name}  # given from a card: who gave it is kept
+    same, known = before is not None and str(before["id"]) == found, _known(intake.db, ev.source, by)
+    if same and (before.get("by") or not known):
+        owner = before  # given from a card: who gave it is kept. And what was known of them stays known
+    else:
+        owner = {"id": found, "name": name, **({} if known else {"unsure": True})}
+        same = same and not before.get("unsure")  # who they are is only known now: it counts from here
     if before != owner:
         case.meta = {**(case.meta or {}), OWNER: owner}
-    if not intake.config.policy.respect_helpdesk_owner or same:
+    if not intake.config.policy.respect_helpdesk_owner or same or not known:
         return None
     was, case.assignee = case.assignee, None
     where = BRANDS.get(conn.type if conn is not None else "", "The helpdesk")

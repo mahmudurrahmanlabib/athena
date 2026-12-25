@@ -31,7 +31,8 @@ meant something else, and now have a button of their own:
   leaves the ticket to them.
 - Teach a rule (teach.py): how replies are written, or which tickets Athena leaves alone, said once in a form.
 While a ticket is skipped or snoozed, no reply on it is scheduled to send itself, and one that was is not sent
-(autosend.py asks hands_off): a press that comes before auto-send has looked at the draft counts all the same.
+(autosend.py asks hands_off): a press that comes before auto-send has looked at the draft counts all the same. So does
+opening Redraft or Edit, a rewrite and an assignment (rework.in_hand).
 
 Who may: the chat user must be someone Athena knows, and must be able to approve that draft (a reviewer, the case in
 their scope, the level within their cap: dispatcher.may_approve), whatever the button says about itself. Anyone else
@@ -360,8 +361,8 @@ async def _redraft(c: Click) -> None:
     draft, _ = _allowed(c.athena, c.draft_id, c.person, "redraft", c.via)
     _may_work(c.athena, draft, c.person, "redraft", c.via)
     _waiting(draft, c.revision)
-    await _open(c, REDRAFT_FORM, "Redraft", [Input("note", "What should change?", max_length=rework.MAX_NOTE,
-                                                   hint="Athena writes a new draft from this. Nothing is sent.")])
+    inputs = [Input("note", "What should change?", max_length=rework.MAX_NOTE, hint="Athena writes a new draft from this. Nothing is sent.")]
+    await ask(c, draft, "redraft", lambda: _open(c, REDRAFT_FORM, "Redraft", inputs))
 
 
 def _check_note(values: dict[str, str]) -> dict[str, str]:
@@ -386,9 +387,9 @@ async def _edit(c: Click) -> None:
     _waiting(draft, c.revision)
     if len(draft.body) > MAX_EDIT:
         raise Refused(f"This draft is too long to edit here. Edit it in the console: {c.athena.dispatcher.describe(draft)['console_url']}")
-    await _open(c, EDIT_FORM, "Edit the reply", [
-        Input("body", "Reply to the customer", value=draft.body, max_length=MAX_EDIT),
-        Input("then", "Then", "radio", value=SAVE, choices=(("Just save", SAVE), ("Save and send", SEND)))])
+    inputs = [Input("body", "Reply to the customer", value=draft.body, max_length=MAX_EDIT),
+              Input("then", "Then", "radio", value=SAVE, choices=(("Just save", SAVE), ("Save and send", SEND)))]
+    await ask(c, draft, "edit", lambda: _open(c, EDIT_FORM, "Edit the reply", inputs))
 
 
 def _check_edit(values: dict[str, str]) -> dict[str, str]:
@@ -763,6 +764,29 @@ def _stop_send(athena: Athena, draft: Draft, person: Principal, note: str) -> st
     return "cancelled"
 
 
+def _take_over(athena: Athena, draft: Draft, person: Principal, note: str, *, to: str) -> str:
+    """This person is deciding the draft now, so it no longer sends itself: the send planned for it is cancelled, and none
+    is planned later. A card is out before auto-send looks at its draft (Dispatcher.submit), so there may be no plan yet
+    to cancel. Refused when the reply is going out already. Returns what `_stop_send` does."""
+    ended = _stop_send(athena, draft, person, note)
+    if ended in ("sending", "sent"):
+        raise Refused(f"Too late to {to}: this reply is going out now.")
+    rework.take_in_hand(athena, draft, person.id)
+    return ended
+
+
+async def ask(c: Click, draft: Draft, to: str, opens: Callable[[], Awaitable[None]]) -> None:
+    """Open what this person types their note or edit in. The draft must not send itself while they type, and it goes on
+    waiting for a person when they send nothing in. The cards say so when a send was stopped."""
+    stopped = _take_over(c.athena, draft, c.person, f"{to} opened from {c.via}", to=to)
+    try:
+        await opens()
+    finally:
+        if stopped:
+            _its_card(c, False)
+            await cards.refresh(c.athena, c.draft_id, changed_only=True)
+
+
 # ----- Redraft, and Edit ------------------------------------------------------------------------------------------------------
 
 
@@ -886,8 +910,7 @@ async def rewrite(athena: Athena, draft_id: str, revision: int, person: Principa
         raise Refused("Already rewriting.")
     _waiting(draft, revision)
     _count_rewrite(athena, case.id)
-    if _stop_send(athena, draft, person, f"rewritten from {via}") in ("sending", "sent"):
-        raise Refused("Too late to rewrite: this reply is going out now.")
+    _take_over(athena, draft, person, f"rewritten from {via}", to="rewrite")
     label, name = PRESETS[preset].label, _name(athena, person.id)
     _rewriting.add(draft.id)
     try:
@@ -1074,9 +1097,7 @@ async def assign(athena: Athena, draft_id: str, revision: int, person: Principal
         if athena.identity.get(to) is None:
             raise Refused("Athena doesn't know that person any more.")
         # Before anything is awaited, and also when they own the ticket already: the card says the draft waits.
-        stopped = _stop_send(athena, draft, person, f"assigned from {via}")
-        if stopped in ("sending", "sent"):
-            raise Refused("Too late to assign: this reply is going out now.")
+        stopped = _take_over(athena, draft, person, f"assigned from {via}", to="assign")
         if _owned(athena, case.id, to):
             return line  # pressed twice, or they took it already: they are not told again
         try:
@@ -1117,8 +1138,7 @@ async def assign_in_helpdesk(athena: Athena, draft_id: str, revision: int, perso
         name = dict(helpdesk_people(athena, case)).get(to)
         if name is None:
             raise Refused("Not assigned: pick someone from the list.")
-        if _stop_send(athena, draft, person, f"assigned from {via}") in ("sending", "sent"):
-            raise Refused("Too late to assign: this reply is going out now.")
+        _take_over(athena, draft, person, f"assigned from {via}", to="assign")
         conn = athena.connectors.get(case.connector)
         try:
             await conn.assign(case.thread_ref, to)  # type: ignore[attr-defined]

@@ -14,7 +14,7 @@ import httpx
 import pytest
 from sqlalchemy import func, select
 
-from athena import autosend, card_actions, cards, hands_off, owner_sla, rework
+from athena import autosend, card_actions, cards, hands_off, owner_sla, rework, rewrites
 from athena.connectors import slack_cards
 from athena.connectors.chat_bot import approval_key
 from athena.db import Approval, AuditEvent, Case, Draft, Message, Product, now
@@ -790,3 +790,63 @@ async def test_a_second_snooze_of_a_snoozed_draft_keeps_the_first(tmp_path):
     until = athena.db.kv_get(hands_off.NS, case_id)["until"]
     assert card_actions.snooze(athena, d.id, d.revision, lena, "snooze_3h", via="slack") == first
     assert athena.db.kv_get(hands_off.NS, case_id)["until"] == until and len(audits(athena, "case.snoozed")) == 1
+
+
+async def pressed_early(athena: Athena, case_id: str, press_it: Any) -> Draft:
+    """A reply whose card is out while another channel is still being told: `press_it` is what happens in that moment,
+    before auto-send has looked at the draft."""
+    dm, _ = second_slack(athena)
+    tell, pressed = dm.notify, []
+
+    async def slow(text: str, **told: Any) -> None:
+        if told.get("draft") and not pressed:
+            pressed.append(told["draft"]["id"])
+            await press_it(approval_key(told["draft"]))
+        await tell(text, **told)
+
+    dm.notify = slow
+    d = await reply(athena, case_id, confidence=0.9, meta=CHECKED)
+    assert pressed == [d.id]
+    return d
+
+
+@pytest.mark.parametrize("what", ["rewrite", "assign", "redraft", "edit"])
+async def test_a_draft_taken_in_hand_before_auto_send_has_looked_at_it_does_not_send_itself(tmp_path, monkeypatch, what):
+    athena, bot, fake, case_id = await lets_athena_send(tmp_path)
+
+    async def fails(*_: Any, **kw: Any) -> str:
+        raise rewrites.CannotRewrite("The AI took too long.")
+
+    monkeypatch.setattr(rewrites, "compose", fails)  # the draft waits for a person also when nothing came of it
+
+    async def press_it(value: str) -> None:
+        if what == "assign":
+            await choose(bot, "ULEAD", "assign:me", value)
+        elif what == "rewrite":
+            await choose(bot, "ULEAD", "shorter", value)
+        else:
+            await click(bot, "ULEAD", card_actions.REDRAFT if what == "redraft" else card_actions.EDIT, value)
+
+    d = await pressed_early(athena, case_id, press_it)
+    assert planned(athena, d) is None
+    assert audits(athena, "autosend.held")[-1].detail["reason"] == "in_hand"
+    assert await athena.supervisor.autosend.tick(now() + autosend.DELAY + timedelta(seconds=1)) == 0
+    assert status(athena, d) == "pending" and athena.connectors.get("desk").sent == []
+
+
+@pytest.mark.parametrize("what", [card_actions.REDRAFT, card_actions.EDIT])
+async def test_opening_redraft_or_edit_stops_the_automatic_send_and_the_card_says_so(tmp_path, what):
+    athena, bot, fake, case_id, d = await sending_itself(tmp_path)
+    await click(bot, "ULEAD", what, key(d))
+    assert len(fake.of("views.open")) == 1 and planned(athena, d).status == "cancelled"
+    assert summary(fake.of("chat.update")[-1]).endswith(f"\n{STOPPED}")
+    assert await athena.supervisor.autosend.tick(now() + autosend.DELAY + timedelta(seconds=1)) == 0 and status(athena, d) == "pending"
+
+
+@pytest.mark.parametrize("what", [card_actions.REDRAFT, card_actions.EDIT])
+async def test_redraft_and_edit_are_too_late_once_the_reply_is_going_out(tmp_path, what):
+    athena, bot, fake, case_id, d = await sending_itself(tmp_path)
+    with athena.db.session() as s:
+        s.scalars(select(AutoSend).where(AutoSend.draft_id == d.id)).one().status = "sending"
+    await click(bot, "ULEAD", what, key(d))
+    assert whispers(fake)[0].startswith("Too late to ") and fake.of("views.open") == []

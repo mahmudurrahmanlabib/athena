@@ -152,7 +152,7 @@ def told(state: dict[str, str], owner: dict[str, Any] | None) -> InboundEvent | 
 async def test_a_ticket_that_returns_to_an_owner_it_had_before_is_followed_each_time(tmp_path):
     athena = build(tmp_path)
     c = await ticket(athena)
-    nils, lena = {"id": 31, "firstName": "Nils"}, {"id": 9, "firstName": "Lena", "email": "lead@example.com"}
+    nils, lena = {"id": 31, "firstName": "Nils", "email": "nils@example.com"}, {"id": 9, "firstName": "Lena", "email": "lead@example.com"}
     state: dict[str, str] = {}
     for owner, theirs in [(None, False), (nils, True), (None, False), (nils, True), (lena, False), (nils, True), (None, False)]:
         before = dict(state)
@@ -193,3 +193,24 @@ async def test_a_new_ticket_a_rule_leaves_alone_is_not_acknowledged(tmp_path):
     assert [a.case_id for a in audits(athena, "case.ack_skipped")] == [left]
     await athena.ingest(message_event(subject="Backups fail", thread="t2", key="m2", customer={"email": "sam@example.com"}))
     assert len(athena.connectors.get("desk").sent) == 1
+
+
+async def test_an_owner_whose_email_nobody_knows_may_be_a_teammate_so_nothing_changes(tmp_path):
+    athena = build(tmp_path)
+    c = await ticket(athena)
+    with athena.db.session() as s:
+        s.get(Case, c.id).assignee = "agent"
+    d = draft(athena, c.id)
+    nobody = {"external_user_id": "31", "name": "Nils"}  # freescout-mcp gives no email, and no user list was read
+    await assigned(athena, nobody)
+    assert hands_off.owner_of(case(athena, c.id))["id"] == "31"
+    assert case(athena, c.id).assignee == "agent" and athena.dispatcher.get(d.id).status == "pending"
+    assert held(athena, c.id) is None and [x.id for x in athena._worth_working(flag(athena, c.id))] == [c.id]
+
+    # The user list is read later and names a teammate: still nothing. It names a stranger: the ticket is theirs.
+    athena.db.kv_set("connections", "freescout:desk", {"users": {"31": {"name": "Lena", "email": "lead@example.com"}}})
+    assert held(athena, c.id) is None
+    athena.db.kv_set("connections", "freescout:desk", {"users": {"31": {"name": "Nils", "email": "nils@example.com"}}})
+    assert held(athena, c.id) == "The helpdesk says Nils owns this ticket."
+    await assigned(athena, nobody, key="s2", number=5)
+    assert case(athena, c.id).assignee is None and athena.dispatcher.get(d.id).status == "superseded"

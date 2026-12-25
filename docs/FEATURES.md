@@ -130,7 +130,7 @@ Behind `features: {card_actions: true}` (`src/athena/cards.py`, `src/athena/card
 A proposal to close without a reply has a row of its own: **Close, no reply**, **Write a reply instead**, **Closing reply** and **Skip**.
 
 - **Who may press.** Someone Athena knows, who could approve that draft: a reviewer, with the ticket in their products and the level within their own. Redraft, Investigate, the rewrites, closing, Leave open, Assign and Draft it after all also need the permission to work cases. Anyone else changes nothing, only they are told, and the try is in the audit log. Pressing twice does the work once.
-- **What never happens.** No reply goes out from these buttons without a person: only Approve and Save and send do that. A reworked or rewritten draft never sends itself. Athena never closes a ticket by herself. Snooze, Assign, Investigate and Quick rewrite also cancel a planned automatic send.
+- **What never happens.** No reply goes out from these buttons without a person: only Approve and Save and send do that. A reworked or rewritten draft never sends itself. Athena never closes a ticket by herself. Snooze, Assign, Investigate and Quick rewrite also cancel a planned automatic send, and so does opening Redraft or Edit, even if you then send nothing in.
 - **On a ticket that is skipped, snoozed, left open or given away**, Athena starts no draft by herself, sends no first reply and lets no draft send itself. **Draft a reply** in the console still works.
 - **Telegram** has Approve, Redraft (three of the quick rewrites by the same name, "Simpler", and a note), Skip, Stop, Investigate, Snooze, Leave open and Close. Edit and Assign stay in Slack and the console, and rules are taught in Slack only. See [Telegram](CONNECTORS.md#telegram).
 - **Mattermost and Discord** cards keep their buttons. They close with their draft and show the extra lines.
@@ -154,7 +154,7 @@ Behind `features: {card_actions: true}` (`src/athena/rules.py`). Say something o
 - **Who may:** an Admin, or a Lead who manages the product. Only an Admin can make a rule for every product. There can be 50 active rules for a product, and 50 for every product.
 - **Where they are:** the **Rules** section of the product's page lists each one, who added it and how often a leave-alone rule applied. Switch it off or delete it there.
 
-**The helpdesk's owner** (`policy: {respect_helpdesk_owner: true}`, off by default, no flag needed): when FreeScout says a ticket belongs to someone Athena doesn't know, she writes no draft and sends no first reply on it. When the ticket goes to such a person, the drafts that wait are withdrawn. When it is handed back and the customer still waits, Athena takes it up again. A ticket that already belonged to such a person when you turn this on is left alone too, but drafts that already wait on it stay.
+**The helpdesk's owner** (`policy: {respect_helpdesk_owner: true}`, off by default, no flag needed): when FreeScout says a ticket belongs to someone Athena doesn't know, she writes no draft and sends no first reply on it. When the ticket goes to such a person, the drafts that wait are withdrawn. When it is handed back and the customer still waits, Athena takes it up again. A teammate whose email FreeScout doesn't give, and who hasn't connected their own FreeScout, can't be told from a stranger: Athena then changes nothing on the ticket. A ticket that already belonged to such a person when you turn this on is left alone too, but drafts that already wait on it stay.
 
 ### Auto-send
 
@@ -191,6 +191,7 @@ A message that is clearly spam, or clearly needs no answer (a thank-you), gets n
 **Before the questions go out:**
 
 - Jev looks at the message once (`first_look.py`). It must be clear that more is needed, and an outage, a payment problem, a security or data risk, and a refund, cancellation or legal matter must each be clearly ruled out.
+- The customer's own words are read too, as auto-send does: a word for a security matter, a refund, a cancellation or legal action is enough for the fixed text, whatever Jev says.
 - The product allows auto-send, and it isn't paused. Nothing on the ticket is flagged, no person rejected a draft since the customer last wrote, and no other answer or person's draft waits.
 - Code checks the text: its length, 1 to 5 questions, no link or address, no time, no money, no promise, no security matter, no password, key, code or card number, nothing from internal knowledge.
 - Jev checks that it asks for something specific, fits the message, and doesn't guess a cause or a fix, promise, give a time, ask for a secret, or ask for what the customer already gave.

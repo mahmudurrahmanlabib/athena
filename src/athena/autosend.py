@@ -15,7 +15,8 @@ What qualifies (evaluate(), checked when the draft goes to reviewers and again w
 2. It is still pending, the case isn't closed, and Athena wrote it on her own (a person's own draft or edit waits for
    them, and so does a draft someone asked for in a chat, the CLI or an MCP client: `meta.requested_by`; and so does
    a draft that reworks one a person rejected or asked to change (`meta.rework_of`), and any draft on a case where a
-   person rejected one since the customer's last message (`reviewed_before`, rework.py); and so does
+   person rejected one since the customer's last message (`reviewed_before`, rework.py), and one a person took in
+   hand from its card (`in_hand`, rework.py); and so does
    any draft on a case whose product code a run read with code_search or read_file). Only drafts
    from background work (origin proactive, no operator) and the supervisor's follow-up templates qualify.
    Its confidence is at least auto_send.min_confidence (0.8); a model draft without one waits. A model's draft also needs
@@ -115,6 +116,7 @@ REASONS = {
     "written_by_person": "A person wrote this draft, so it waits for a person.",
     "requested_in_chat": "Someone asked for this draft, so it waits for a person.",
     "reviewed_before": "A person already rejected or changed an earlier draft on this ticket, so this one waits for them.",
+    "in_hand": "A person is deciding on this draft, so it waits for them.",
     "read_code": "Athena read the product's source code for this case, so a person checks what the reply says.",
     "low_confidence": "Athena isn't sure enough of this reply.",
     "not_verified": "The claim check hasn't confirmed every claim in this reply against its evidence.",
@@ -271,6 +273,8 @@ def evaluate(db: Database, draft: Draft | None, case: Case | None, *, config: Co
     with db.session() as s:  # a person rejected or reworked a draft on this ticket: what goes out next is theirs to send
         if rework.reviewed_before(s, draft, case):
             return held("reviewed_before")
+        if rework.in_hand(s, draft):
+            return held("in_hand")
     if db.kv_get(CODE_READ, case.id) is not None:  # code_tools.READ_MARK: code is internal; a person reads the reply first
         return held("read_code")
     if not is_template(draft):

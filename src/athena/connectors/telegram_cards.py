@@ -247,7 +247,7 @@ def _swap(name: str) -> Any:
 
 
 async def _ask_note(c: Click) -> None:
-    """With a note: ask this person for it. Nothing happens to the draft before they answer."""
+    """With a note: ask this person for it. Until they answer the draft only stops sending itself."""
     from .. import card_actions as do
 
     draft, _ = do._allowed(c.athena, c.draft_id, c.person, "redraft", c.via)
@@ -257,6 +257,10 @@ async def _ask_note(c: Click) -> None:
     mine = [k for k, v in kept.items() if k.startswith(f"{c.bot.name}:{c.channel}:") and (v.get("key"), v.get("user")) == (c.key, c.user)]
     if any(now() - parse_time(kept[k]["at"]) < SAME_PRESS for k in mine):
         return
+    await do.ask(c, draft, "redraft", lambda: _prompt(c, kept, mine))
+
+
+async def _prompt(c: Click, kept: dict[str, dict[str, Any]], mine: list[str]) -> None:
     # Telegram opens the reply only for people the message mentions (`selective`), so the first word is a mention of them.
     sent = await c.bot._call("sendMessage", chat_id=int(c.channel), text=ASK, reply_to_message_id=int(c.message_id),
                              reply_markup={"force_reply": True, "selective": True},

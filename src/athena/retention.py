@@ -31,7 +31,7 @@ from sqlalchemy import String, cast, delete, func, or_, select, update
 from . import rework
 from .accounts import AccountError
 from .attachments import delete_files, keys_of
-from .db import AgentRun, AuditEvent, Base, Case, Customer, Draft, Event, Knowledge, now
+from .db import KV, AgentRun, AuditEvent, Base, Case, Customer, Draft, Event, Knowledge, now
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -206,6 +206,7 @@ class Retention:
                         s.execute(update(table).where(cols.case_id.in_(ids)).values(case_id=None))
                     else:
                         s.execute(delete(table).where(cols.case_id.in_(ids)))
+            s.execute(delete(KV).where(KV.namespace == rework.IN_HAND_NS, KV.key.in_(draft_ids)))
             rework.forget(s, ids)  # a rejected draft's text kept for the next run (kv, not a table on the lists above)
             s.execute(update(AuditEvent).where(AuditEvent.case_id.in_(ids)).values(detail={"removed": "retention"}))
             # Only the id and links of entries that cite a case at all; the bodies stay in the database.

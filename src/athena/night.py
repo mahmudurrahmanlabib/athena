@@ -36,6 +36,7 @@ from .policy import Level
 from .products import auto_send_mode
 from .profile import get_profile
 from .redact import redact
+from .signals import detect
 
 if TYPE_CHECKING:
     from .runtime import Athena
@@ -171,7 +172,15 @@ def refusal(athena: Athena, case: Case, look: dict[str, Any] | None) -> str | No
             return "a person already rejected a draft on this ticket"
         if flags := autosend._flags(s, case, athena.config):
             return "flagged: " + ", ".join(flags)
+        inbound = s.scalars(select(Message.body).where(Message.case_id == case.id, Message.direction == "inbound")
+                            .order_by(Message.created_at.desc()).limit(50))
+        wrote = "\n".join([case.title or "", *(body or "" for body in inbound)])
         waiting = list(s.scalars(select(Draft).where(Draft.case_id == case.id, Draft.status == "pending")))
+    # The words count as well as Jev's answers, as in autosend.evaluate: one model's "no" is not enough to write by itself.
+    if autosend.matches(autosend._SECURITY, "\n".join([wrote, case.category or "", case.summary or ""])):
+        return "the words say it may be a security matter"
+    if any(signal in autosend.CUSTOMER_SIGNALS for signal in detect(wrote)):
+        return "the words say it may be about a refund, a cancellation or legal action"
     for d in waiting:
         if d.kind != "info_request":
             return f"Athena's {d.kind.replace('_', ' ')} waits for you"

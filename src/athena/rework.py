@@ -20,6 +20,10 @@ Kept in kv namespace "rework", one entry per case: {"draft_id", "revision", "kin
 a draft from it. It is gone after seven days, and as soon as the ticket has moved on: the customer was answered, a new
 wait began, or the case was resolved or closed (`pending`). It holds a copy of the draft's text, so it is deleted with
 its case (`forget`, retention.py).
+
+Kept in kv namespace "deciding", one entry per draft: {"by", "at"}. A person took that draft in hand from its card (a form
+to redraft or edit it, a rewrite, an assignment), so it never sends itself, also when auto-send had not looked at it yet
+(`take_in_hand`, `in_hand`).
 """
 
 from __future__ import annotations
@@ -47,6 +51,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("athena.rework")
 
 NS = "rework"
+IN_HAND_NS = "deciding"
 KEEP = timedelta(days=7)
 MAX_BODY = 8000
 MAX_NOTE = 1000
@@ -406,6 +411,16 @@ def set_aside(athena: Athena, case_id: str, before: Iterable[str], by: str) -> l
         athena.db.audit(athena.config.organization_id, "athena", "draft.set_aside", case_id, drafts=aside,
                         reason="the customer wrote while it was being written")
     return aside
+
+
+def take_in_hand(athena: Athena, draft: Draft, by: str) -> None:
+    """`by` is deciding this very draft: it waits for a person from now on, whatever becomes of what they started."""
+    athena.db.kv_set(IN_HAND_NS, draft.id, {"by": by, "at": now().isoformat() + "Z"})
+
+
+def in_hand(s: Any, draft: Draft) -> bool:
+    """A person took this very draft in hand (session `s`)."""
+    return s.scalar(select(KV.key).where(KV.namespace == IN_HAND_NS, KV.key == draft.id)) is not None
 
 
 def reviewed_before(s: Any, draft: Draft, case: Case) -> bool:

@@ -101,12 +101,13 @@ def test_a_draft_kept_for_a_rework_goes_with_its_case(athena):
     for case_id in (old, recent):
         draft = athena.dispatcher.create_draft(kind="reply", body="Hi Priya, the charge on your card was refunded.", case_id=case_id)
         asyncio.run(athena.dispatcher.reject(draft.id, "lead", note="Don't mention the card."))
+        rework.take_in_hand(athena, draft, "lead")
     assert "your card" in rework.pending(athena, old)["body"]  # the rejected draft's text, kept for the next run (rework.py)
     close(athena, old, 400)
     r.set_periods({"closed_cases": 365}, by="cto")
     assert r.apply(by="cto")["cases"] == 1
     assert count(athena, KV, KV.namespace == "rework", KV.key == old) == 0  # a copy of the draft doesn't outlive the draft
-    assert rework.pending(athena, recent) is not None
+    assert rework.pending(athena, recent) is not None and count(athena, KV, KV.namespace == rework.IN_HAND_NS) == 1
 
 
 def test_deleting_a_customer_leaves_events_that_only_contain_their_email(athena):

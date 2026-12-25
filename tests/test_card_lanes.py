@@ -104,7 +104,7 @@ async def test_a_ticket_that_moves_on_to_another_stranger_ends_the_cards_hold(tm
     athena, bot, fake, helpdesk, case_id, d = await ticket(tmp_path)
     athena.config.policy.respect_helpdesk_owner = respect
     await save(bot, "ULEAD", FORM, d, user="7")
-    await owned_by(athena, {"external_user_id": "31", "name": "Nils", "email": None}, 1)
+    await owned_by(athena, {"external_user_id": "31", "name": "Nils", "email": "nils@example.com"}, 1)
     assert hands_off.held(athena, case(athena, case_id)) is None
     assert hands_off.reason(athena, case(athena, case_id)) == ("FreeScout says Nils owns this ticket." if respect else None)
 
@@ -117,7 +117,7 @@ async def leave(athena: Any, case_id: str, how: str) -> None:
         teach(athena, kind="leave_alone", text="From partners", match={"sender": "priya@example.com"})
     elif how == "owner":
         athena.config.policy.respect_helpdesk_owner = True
-        await owned_by(athena, {"external_user_id": "31", "name": "Nils", "email": None}, 1, "desk", "t1")
+        await owned_by(athena, {"external_user_id": "31", "name": "Nils", "email": "nils@example.com"}, 1, "desk", "t1")
     else:
         with athena.db.session() as s:
             row = s.get(Case, case_id)

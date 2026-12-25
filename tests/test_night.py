@@ -309,3 +309,15 @@ async def test_a_product_with_auto_send_off_gets_the_fixed_text(tmp_path, monkey
     assert (await tick(athena, now() + LATER))["sent"] == 1
     assert kinds(athena) == ["ack"] and athena.brain._client.requests == []
     assert held(athena) == ["the product doesn't allow auto-send"]
+
+
+@pytest.mark.parametrize("body, why", [
+    ("The page stopped working after the update. I think my site was hacked, there is malware.", "security"),
+    ("The page stopped working after the update. I want a refund and will call my lawyer.", "refund")])
+async def test_the_customers_words_get_the_fixed_text_also_when_jev_sees_no_risk(tmp_path, monkeypatch, body, why):
+    athena = await dark(tmp_path, monkeypatch, ASKED)
+    await write(athena, body=body)
+    assert (await tick(athena, now() + LATER))["sent"] == 1
+    assert kinds(athena) == ["ack"] and athena.brain._client.requests == []
+    (reason,) = held(athena)
+    assert why in reason

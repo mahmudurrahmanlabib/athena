@@ -7,7 +7,7 @@
 - **Cards that keep up** (`features: {card_actions: true}`, off by default): a card closes when its draft is decided, replaced, sent or withdrawn anywhere, and says how. It also shows what the customer was told, when the draft sends itself or why it was held, and what it was reworked from. See [Approval cards in chat](docs/FEATURES.md#approval-cards-in-chat).
 - **New buttons in Slack** on replies to customers: Redraft, Edit, Skip, Investigate, Stop, Quick rewrite (shorter, simpler words, ask for details first, closing reply) and More (snooze, no reply needed, assign, teach a rule). Reject is gone from these cards: Redraft and Skip say what it meant. The Slack app needs no new settings.
 - **Telegram** cards get the same actions except Edit, Assign and Teach a rule. Mattermost and Discord cards keep their buttons, and close with their draft.
-- **Nothing goes out without a person.** A reworked or rewritten draft never sends itself, and only a person closes a ticket.
+- **Nothing goes out without a person.** A reworked or rewritten draft never sends itself, neither does one that someone opened to redraft or edit, and only a person closes a ticket.
 - **Contact details in your own direct message** (`show_contact_details: true` on a chat connector, off by default, only with `threads: false`): the reply on a card shows its email addresses and phone numbers.
 
 ### A reviewer's reject is an instruction

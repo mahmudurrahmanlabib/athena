@@ -463,3 +463,15 @@ async def test_the_outcome_and_the_card_lines_are_never_cut_off_a_long_card(tmp_
              "judgments": "j" * 900, "card_lines": ["Customer was told 10:00: " + "w" * 200, "Sends itself at 11:00"]}
     text = card_text("Approval needed", draft, "Skipped by Lena Lead.")
     assert units(text) <= MAX_TEXT and text.endswith("Skipped by Lena Lead.") and "Sends itself at 11:00" in text
+
+
+async def test_asking_for_a_note_stops_the_automatic_send(tmp_path):
+    athena, _, _, case_id = await lets_athena_send(tmp_path)
+    athena.accounts.update("lead", by=CLI, telegram_id=str(LENA))
+    bot, calls = bot_for(athena, [-100])
+    athena.connectors.add(bot)
+    d = await reply(athena, case_id, confidence=0.9, meta=CHECKED)
+    await tap(bot, "nt", d, card_of(athena, d))
+    assert [c for c in of(calls, "sendMessage") if c["text"] == telegram_cards.ASK]
+    assert "Automatic send stopped by Lena Lead." in of(calls, "editMessageText")[-1]["text"]
+    assert planned(athena, d).status == "cancelled" and status(athena, d) == "pending"
