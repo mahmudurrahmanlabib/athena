@@ -524,6 +524,8 @@ class Dispatcher:
                 case.needs_attention = True  # Athena should rethink with the reviewer's note
                 s.add(Message(case_id=case.id, direction="internal", author=approver,
                               body=f"Rejected draft {d.id} r{d.revision}: {note or '(no reason given)'}"))
+                s.flush()  # the rejected draft must not count as waiting below
+                self._still_awaiting(s, case.id)  # "Draft waiting" comes off unless another answer still waits
         self.db.audit(self.org_id, approver, "draft.rejected", d.case_id, draft_id=d.id, note=note, via=via)
         for hook in self.on_reject:
             try:

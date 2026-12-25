@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import func, select
 
 from .adoption import adoption, shows_adoption
-from .db import AgentRun, Case, DevIssue, Draft, Incident, ScheduledJob, now
+from .db import AgentRun, AuditEvent, Case, DevIssue, Draft, Incident, ScheduledJob, now
 from .events import OPEN_STATUSES
 from .scope import Scope
 
@@ -85,6 +85,27 @@ def _replies_by_person(athena: Athena, since: Any, scope: Scope) -> list[dict[st
     return by_person(athena, replies(athena, since, case_ids=visible))
 
 
+def _night_line(athena: Athena, scope: Scope) -> str:
+    """What went out by itself in the last 24 hours, and what didn't (features.night_reply), or "" when nothing happened."""
+    if not athena.config.feature("night_reply"):
+        return ""
+    org = athena.config.organization_id
+    actions = ("first_reply.asked", "autosend.sent", "first_reply.sent", "night.held", "first_reply.refused")
+    cases: dict[str, set[str]] = {a: set() for a in actions}
+    visible = scope.filter_cases(select(Case.id).where(Case.org_id == org))
+    with athena.db.session() as s:
+        for action, case_id in s.execute(select(AuditEvent.action, AuditEvent.case_id).where(
+                AuditEvent.org_id == org, AuditEvent.action.in_(actions), AuditEvent.created_at >= now() - timedelta(days=1),
+                AuditEvent.case_id.in_(visible))):
+            cases[action].add(case_id)
+    asked, answered, held = (len(cases[a]) for a in ("first_reply.asked", "autosend.sent", "night.held"))
+    short = len(cases["first_reply.sent"] - cases["first_reply.refused"])  # "sent" is written before the send is tried
+    if not (asked or answered or short or held):
+        return ""
+    return (f"Overnight: {asked} asked for details, {answered} answered automatically, {short} got the short first reply, "
+            f"{held} held for you.")
+
+
 def daily_briefing(athena: Athena, *, scope: Scope | None = None) -> str:
     """With `scope`, only the cases (and counts) that person may see; without, the whole team's (the team channel)."""
     m = metrics(athena, days=1, scope=scope)
@@ -101,6 +122,8 @@ def daily_briefing(athena: Athena, *, scope: Scope | None = None) -> str:
     lines.append(f"New cases (24h): {m['new_customer_cases']} · resolved: {m['resolved']} · "
                  f"pending approvals: {m['pending_approvals']} · follow-ups due: {m['followups_due_24h']}")
     if line := athena.offhours.overnight_line(athena.offhours.overnight(now() - timedelta(days=1), scope)):
+        lines.append(line)
+    if line := _night_line(athena, scope):
         lines.append(line)
     if m["open_incidents"]:
         lines.append("Open incidents: " + "; ".join(f"{i['id']} {i['title']} ({i['status']})" for i in m["open_incidents"]))

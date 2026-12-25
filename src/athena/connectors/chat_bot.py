@@ -345,6 +345,14 @@ class ChatBot(Connector):
         a thread the person never wrote in."""
         return self.setting("threads", True) is False
 
+    @property
+    def shows_contact_details(self) -> bool:
+        """`show_contact_details: true` on a bot that posts to one person's DM (`threads: false`): an approval card shows
+        the email addresses and phone numbers in the reply, the one thing worth checking before it is approved. Off by
+        default, and never in a channel with case threads. Only on a card in this bot's own `channel` (cards.placed):
+        one that goes to a product's channel, a route's or anywhere else stays hidden. So does everything else on it."""
+        return self.flat and self.setting("show_contact_details", False) is True
+
     def _threaded_here(self, case: dict[str, Any] | None) -> tuple[str, str] | None:
         """(channel, root id) of the case's thread when this bot already started one."""
         if not case or not case.get("id"):
@@ -358,11 +366,13 @@ class ChatBot(Connector):
 
     async def notify(self, text: str, *, draft: dict[str, Any] | None = None, case: dict[str, Any] | None = None,
                      kind: str | None = None) -> None:
+        from .. import cards  # a draft's card is remembered (features.card_actions); it imports the dispatcher
+
         if self.routes_only and not self.routes.pick(case, kind):
             threaded = self._threaded_here(case)
             if threaded is None:
                 return  # not this channel's business: nothing posted, the notice counts as handled
-            await self.post(threaded[0], self.markup(self.escape(private(text))), thread=threaded[1], draft=draft)
+            await cards.post(self, threaded[0], self.markup(self.escape(private(text))), thread=threaded[1], draft=draft)
             return
         channel, shared = self._route(case, kind)
         if case is not None and case.get("id", "") is None:
@@ -378,7 +388,7 @@ class ChatBot(Connector):
         rows = [Row("", [Button("Close", CLOSE_ACTION, case["id"], style="primary")])] if kind in CLOSE_KINDS and case else None
         if draft is None and case and case.get("judgments"):  # features.jev_supervisor; an approval card has its own line
             text += f"\n{case['judgments']}"
-        await self.post(channel, self.markup(self.escape(private(text))) + links, thread=thread, draft=draft, rows=rows)
+        await cards.post(self, channel, self.markup(self.escape(private(text))) + links, thread=thread, draft=draft, rows=rows)
 
     async def case_thread(self, case: dict[str, Any], channel: str) -> tuple[str, str]:
         """The (channel, root id) of a case's thread in `channel`, posting its parent message the first time."""
@@ -423,10 +433,14 @@ class ChatBot(Connector):
 
     def card_text(self, draft: dict[str, Any]) -> tuple[str, str]:
         """(summary, body) of an approval card, made safe for a team channel."""
+        # What cards.py adds (features.card_actions); without the key the card is as it always was. The reviewer note
+        # gives up the room these lines take, so they are never what gets cut off the end.
+        extra = [private(str(line)) for line in draft.get("card_lines") or []]
+        room = max(MAX_NOTE - sum(len(line) + 1 for line in extra), 200)
         summary = (f"**{self.escape(self.headline(draft))}**\n"
                    f"Case: {self.escape(evidence.clip(private(draft.get('case_title') or draft.get('case_id') or '-'), 300))}\n"
                    f"{self.escape(sure) + chr(10) if (sure := evidence.confidence_line(draft)) else ''}"
-                   f"Reviewer note: {self.escape(evidence.clip(private(draft.get('internal_summary') or '-'), MAX_NOTE))}")
+                   f"Reviewer note: {self.escape(evidence.clip(private(draft.get('internal_summary') or '-'), room))}")
         from .. import verification  # it imports the dispatcher, which imports the connectors
 
         if checked := verification.card_line(draft.get("verification")):  # the claim check (features.draft_verification)
@@ -435,9 +449,14 @@ class ChatBot(Connector):
             summary += f"\nWritten by: {self.escape(str(draft['model']))}"
         if draft.get("judgments"):  # what Jev judged about the case (features.jev_supervisor)
             summary += f"\n{self.escape(str(draft['judgments']))}"
+        summary += "".join(f"\n{self.escape(line)}" for line in extra)
         summary += self._ext(draft.get("case_link"))
         body = draft.get("body") or ""
-        shown = private(body[:MAX_BODY])
+        # In one person's own DM the reply may show its addresses and numbers (shows_contact_details); secrets never.
+        # Only on a card cards.placed marked as being in this bot's own channel: a card anywhere else, or one nobody
+        # placed, hides them like every other card.
+        whole = self.shows_contact_details and draft.get("show_contact_details") is True
+        shown = (redact if whole else private)(body[:MAX_BODY])
         note = []
         if len(body) > MAX_BODY:
             note.append("truncated")
@@ -477,6 +496,8 @@ class ChatBot(Connector):
     async def decide(self, *, user: str, verb: str, value: str, channel: str, message_id: str,
                      thread: str | None = None, note: str = "") -> None:
         """A reviewer clicked Approve on a card, or confirmed Reject. The dispatcher decides whether it counts."""
+        from .. import cards  # the card as it may be shown where it is (show_contact_details); it imports the dispatcher
+
         dispatcher = self.ctx.dispatcher
         draft_id, rev, shown = button_value(value)
         if not draft_id or not rev.isdigit():
@@ -487,8 +508,9 @@ class ChatBot(Connector):
             await self.ephemeral(channel, user, outcome, thread=thread)
             return
         current = dispatcher.get(draft_id)
-        described = dispatcher.describe(current)
+        described = cards.placed(self, channel, dispatcher.describe(current))
         await self.update(channel, message_id, self.escape(self.headline(described)), draft=described, outcome=self.escape(outcome))
+        cards.forget(self, draft_id, channel, message_id)  # closed here: the tick does not write it again
 
     async def reject_clicked(self, *, user: str, value: str, channel: str, message_id: str, thread: str | None,
                              trigger: str | None) -> None:
@@ -529,6 +551,12 @@ class ChatBot(Connector):
                         trigger: str | None = None) -> None:
         """Buttons other than Approve and Reject: Close on a "Ready to close" notice, "I've got it" on a page
         (connectors/pager.py), then quests and setup (the team desk). Link buttons need nothing."""
+        from .. import card_actions  # the new card's buttons (features.card_actions); it imports the dispatcher
+
+        if action_id.startswith(card_actions.PREFIX):
+            await card_actions.press(self, user=user, action=action_id, value=value, channel=channel, message_id=message_id,
+                                     thread=thread, trigger=trigger)
+            return
         if action_id == CLOSE_ACTION:
             await self.close_case(user=user, case_id=value, channel=channel, thread=thread)
             return
@@ -579,6 +607,10 @@ class ChatBot(Connector):
 
     async def on_dialog(self, *, user: str, callback: str, values: dict[str, str], meta: dict[str, Any]) -> dict[str, str]:
         """A submitted form. Returns field errors to show, or {} to close it."""
+        from .. import card_actions  # the new card's forms (features.card_actions); it imports the dispatcher
+
+        if callback.startswith(card_actions.PREFIX):
+            return await card_actions.submit(self, user=user, callback=callback, values=values, meta=meta)
         if self.team is not None:
             return await self.team.on_dialog(self, user=user, callback=callback, values=values, meta=meta)
         return {}
@@ -661,6 +693,7 @@ class ChatBot(Connector):
         """Someone wrote "approve it": show them the card again, where a click is checked for who, which revision and which
         text. Only drafts they may see, named by id or on this thread's case; in a channel only that case's own."""
         from .. import permissions
+        from ..cards import show  # a card shown again is remembered like any other (features.card_actions)
         from ..scope import scope_for
 
         if who is None:
@@ -674,7 +707,7 @@ class ChatBot(Connector):
         await self.post(msg.channel, self.markup(ON_THE_CARD + ("" if cards else " `/athena approvals` lists what is waiting.")), thread=reply_in)
         for d in cards[:3]:
             described = dispatcher.describe(d)
-            await self.post(msg.channel, self.escape(self.headline(described)), thread=reply_in, draft=described)
+            await show(self, msg.channel, self.escape(self.headline(described)), thread=reply_in, draft=described)
 
     async def answer_from_knowledge(self, msg: ChatMessage, who: Any, asker: str, case_id: str | None, reply_in: str | None) -> bool:
         """features.slack_knowledge_first: a verified entry answers the question, word for word and named as such. Only of

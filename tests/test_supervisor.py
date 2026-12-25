@@ -120,6 +120,22 @@ async def test_a_rejected_draft_does_not_hold_the_stall_check(athena):
         assert s.get(Case, case_id).needs_attention
 
 
+async def test_a_waiting_proposal_to_close_without_a_reply_holds_the_stall_check_like_a_waiting_draft(athena, channel):
+    case_id = (await athena.ingest(message_event())).case_id
+    proposal = athena.dispatcher.create_draft(kind="no_reply", body="No reply needed: Spam", case_id=case_id,
+                                              action={"tool": "close_without_reply", "input": {"case_id": case_id}})
+    with athena.db.session() as s:
+        s.get(Case, case_id).needs_attention = False  # as the run that proposed it leaves it
+        s.get(Case, case_id).last_activity_at = s.get(Draft, proposal.id).created_at
+    await athena.supervisor.tick(now() + timedelta(hours=30))
+    with athena.db.session() as s:
+        assert not s.get(Case, case_id).needs_attention  # it needs the person who decides, not another run
+        assert s.get(Draft, proposal.id).status == "pending"
+    said = [t for t, _ in channel.notices if case_id in t]
+    assert sum("A draft is waiting" in t for t in said) == 1 and not any("Stalled" in t for t in said)
+    assert not any("a reply" in t for t in said)  # what waits here is a proposal to send none
+
+
 async def test_first_response_sla_alert(tmp_path):
     from athena.runtime import Athena
 

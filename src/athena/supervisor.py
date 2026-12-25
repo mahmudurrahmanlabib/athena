@@ -10,14 +10,13 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from . import closing, followups, routines
+from . import closing, followups, rework, routines
 from . import jev_supervisor as judged
 from .autosend import AutoSender
 from .db import Case, Customer, Database, DevIssue, Draft, Message, Outbound, ScheduledJob, now
-from .dispatch import AWAITING_KINDS
 from .events import OPEN_STATUSES
 from .evidence import as_list
 from .investigations import evidence_text
@@ -46,6 +45,7 @@ class Supervisor:
         self.dispatcher = dispatcher
         self.org_id = config.organization_id
         self.on_resolved: list[Callable[[str, str], Any]] = []  # (case id, actor), once resolved with evidence
+        self.left_alone: Callable[..., Any] | None = None  # (case, at): why a person has Athena leave a case alone (hands_off.py)
         dispatcher.on_sent.append(self._on_sent)
         self.autosend = AutoSender(db, config, dispatcher)  # replies people let Athena send for them (features.auto_send)
         self.judge = judged.SupervisorJudge(db, config, jev)  # judgments only; answers nothing while its flag is off
@@ -142,7 +142,7 @@ class Supervisor:
                 if s.get(ScheduledJob, job.id).status != "pending":
                     continue  # an earlier job in this batch, or a new message, cancelled it
             try:
-                await self._run_job(job)
+                await self._run_job(job, at)
                 status = "done"
             except Exception:
                 log.exception("job %s failed", job.id)
@@ -153,7 +153,7 @@ class Supervisor:
                     j.status, j.done_at = status, now()
         return len(jobs)
 
-    async def _run_job(self, job: ScheduledJob) -> None:
+    async def _run_job(self, job: ScheduledJob, at: datetime) -> None:
         with self.db.session() as s:
             case = s.get(Case, job.case_id) if job.case_id else None
             customer = s.get(Customer, case.customer_id) if case and case.customer_id else None
@@ -170,6 +170,10 @@ class Supervisor:
                 skip = followups.skip_reason(s, s.get(Case, case.id))
             if skip is not None:  # spam, a newsletter or autoresponder, or nobody on the team ever replied (#86)
                 self.db.audit(self.org_id, "supervisor", "followup.skipped", case.id, stage=stage, reason=skip)
+                return
+            if self.left_alone is not None and (why := self.left_alone(case, at, handled=True)):
+                # A person skipped this ticket (hands_off.py): they handle it themselves, so Athena's follow-up is dropped.
+                self.db.audit(self.org_id, "supervisor", "followup.skipped", case.id, stage=stage, reason=str(why))
                 return
             if await self._followup_held(job, stage):
                 return
@@ -293,8 +297,10 @@ class Supervisor:
                 continue  # still flagged for attention; only the alert is switched off for this project
             if self._once("stall_alert", c.id, at.date().isoformat()):
                 if c.id in drafted:
+                    if self.left_alone is not None and self.left_alone(c, at):
+                        continue  # a person snoozed it: its card comes back by itself, and nobody is nagged before then
                     n += 1
-                    await self.dispatcher.notify_team(f"A draft is waiting: {c.id} \"{c.title}\" has a reply that nobody has approved "
+                    await self.dispatcher.notify_team(f"A draft is waiting: {c.id} \"{c.title}\" has a draft that nobody has approved "
                                                       f"or rejected for {self.config.policy.stall_hours:.0f}h.", case=c.id, kind="stalled")
                     continue
                 hold, chasing = await self._stall_judged(c, cutoff)
@@ -307,10 +313,9 @@ class Supervisor:
 
     @staticmethod
     def _draft_waits(s: Any, case: Case) -> bool:
-        """An answer waits for approval, and the customer hasn't written since it was made."""
-        made = s.scalar(select(func.max(Draft.created_at)).where(Draft.case_id == case.id, Draft.status == "pending",
-                                                                Draft.kind.in_(AWAITING_KINDS)))
-        return made is not None and (case.last_inbound_at is None or made >= case.last_inbound_at)
+        """An answer, or a proposal to close without one, waits for approval, and the customer hasn't written since it
+        was made (rework.waiting_draft: the same test keeps a waiting draft from being written again)."""
+        return rework.waiting_draft(s, case)
 
     async def _stall_judged(self, case: Case, cutoff: datetime) -> tuple[bool, str]:
         """(hold today's stall alert, words to add to it). (False, "") is the plain alert."""

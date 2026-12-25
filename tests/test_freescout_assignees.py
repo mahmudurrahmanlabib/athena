@@ -161,7 +161,7 @@ async def test_mcp_reports_a_reassigned_ticket_once_and_leaves_it(mcp):
     await conn.call("change", {"conversation_id": 7, "fields": '{"assignee_id": 11, "folder": "assigned"}'})
     [event] = await conn.poll()
     assert event.event_type == "case.status.changed"
-    assert event.payload["assignee"] == {"external_user_id": "11", "name": "Mina Cole", "email": None}
+    assert event.payload["assignee"] == {"external_user_id": "11", "name": "Mina Cole", "email": None, "own": True}
     await conn.call("customer_writes", {"conversation_id": 7, "body": "Hello?"})
     before = await opened(conn)
     assert await conn.poll() == [] and await opened(conn) == before

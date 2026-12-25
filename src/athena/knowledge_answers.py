@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
-from . import ledger, model_health, product_voice
+from . import ledger, model_health, product_voice, rules
 from .db import AgentRun, Case, Database, Draft, Knowledge, Message, Outbound, now
 from .knowledge import qa_parts
 from .policy import Level
@@ -160,6 +160,8 @@ class KnowledgeAnswers:
         voice = product_voice.for_case(self.athena, snapshot["case"])
         if voice:
             task += "\n\n" + product_voice.block({k: v for k, v in voice.items() if k != "brief"})  # facts come from the entry only
+        if taught := rules.writing_block(self.athena, snapshot["case"].get("product_id")):  # features.card_actions
+            task += "\n\n" + taught
         style = self.athena.learning.style_prompt(snapshot["case"].get("product_id"))
         return task + (f"\n\n<product_style>\n{style}\n</product_style>" if style else "")
 

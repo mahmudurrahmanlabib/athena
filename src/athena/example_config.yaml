@@ -66,6 +66,8 @@ policy:
   # A product may choose its own with `auto_assign` in its settings.
   auto_assign: suggest
   auto_assign_max_open: 15      # nobody gets another ticket while they hold this many waiting ones
+  # true: Athena leaves a ticket alone while FreeScout says it belongs to someone she doesn't know (no draft, no first reply)
+  respect_helpdesk_owner: false
 
 proactive:
   interval_seconds: 60

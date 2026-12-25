@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
-from . import closing, ledger, product_voice
+from . import closing, hands_off, ledger, product_voice
 from . import jev as J
 from .db import AgentRun, Case, Customer, Draft, Message, Outbound, now
 from .dispatch import DispatchError, on_hold
@@ -153,8 +153,17 @@ class HoldingReplies:
             return "a teammate answered"
         return None
 
+    def _left_alone(self, case_id: str | None) -> str | None:
+        """Why Athena leaves this ticket to someone else (hands_off.reason), or None. It may write, so it is asked outside
+        any open session."""
+        with self.db.session() as s:
+            case = s.get(Case, case_id) if case_id else None
+        return hands_off.reason(self.athena, case, handled=True) if case is not None else None
+
     def claim(self, case_id: str) -> str | None:
         """Take this case's one holding reply before anything is written. Returns why it can't have one, or None."""
+        if (why := self._left_alone(case_id)) is not None:
+            return why
         with self.db.session() as s:
             case = s.get(Case, case_id)
             if (why := self._refusal(s, case)) is not None:
@@ -215,13 +224,21 @@ class HoldingReplies:
         return self.athena.policy.needs_human(draft.required_level)
 
     async def _acknowledge(self, case_id: str) -> tuple[str, str | None]:
+        """The fixed acknowledgment in place of a holding reply: ("ack", its draft) when the customer has it, now or
+        from before, else ("none", None). Writing and checking the holding reply took a while, so the case is looked
+        at again first: once it gets no holding reply any more, or someone is on shift, no acknowledgment is written
+        and the audit log says why (holding.ack_skipped)."""
         with self.db.session() as s:
             had = s.scalars(select(Draft.id).where(Draft.case_id == case_id, Draft.kind == "ack", Draft.status == "sent")).first()
+            why = None if had else self._refusal(s, s.get(Case, case_id))
         if had:
             return "ack", had  # the customer has the fixed text already: the same words twice help nobody
-            if (why := self._refusal(s, s.get(Case, case_id))) is not None or not self.athena.offhours.alone_on(case_id):
-                log.info("no acknowledgment for %s: %s", case_id, why or "someone is on shift now")
-                return "none", None
+        why = why or self._left_alone(case_id)
+        if why is not None or not self.athena.offhours.alone_on(case_id):
+            why = why or "someone is on shift now"
+            log.info("no acknowledgment for %s: %s", case_id, why)
+            self.db.audit(self.config.organization_id, "athena:auto", "holding.ack_skipped", case_id, reason=why)
+            return "none", None
         draft = await self.athena.dispatcher.acknowledge(case_id, stage="held")  # guard() and the helpdesk are asked again
         if draft is None or draft.status == "sent":
             return ("ack", draft.id) if draft is not None else ("none", None)
@@ -329,6 +346,8 @@ class HoldingReplies:
             raise DispatchError("a holding reply goes out only after its check passed")
         if not self.athena.offhours.alone_on(draft.case_id):
             raise DispatchError("someone is on shift for this product: answer the customer instead of holding them")
+        if (why := self._left_alone(draft.case_id)) is not None:
+            raise DispatchError(f"no holding reply: {why}")
         with self.db.session() as s:
             if (why := self._refusal(s, s.get(Case, draft.case_id))) is not None:
                 raise DispatchError(f"no holding reply: {why}")

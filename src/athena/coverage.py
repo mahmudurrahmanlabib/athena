@@ -15,6 +15,7 @@ Everything here is computed in code from those records; no model is asked. With 
     alone(athena, product=None, at=None) -> bool                  # the gate other parts ask
     status(athena, product=None, at=None, zone=None) -> dict       # for /api/overview, the console header, /status
     configured(athena, product) -> bool                           # someone covers it and keeps working hours
+    nobody_on(athena, product, at=None) -> bool                   # nobody on shift, whether or not alone mode is on
     covering(athena, product) -> list[Principal]                  # who covers it
     await tick(athena, at=None)                                   # the runtime tick: records coverage.changed
 
@@ -31,9 +32,12 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .db import Product, now
+from sqlalchemy import select
+
+from .db import AuditEvent, Product, now
+from .db_accounts import User
 from .morning import spans_on
-from .profile import get_profile
+from .profile import SCHEDULE_FIELDS, Profile, get_profile
 from .timefmt import aware as _aware
 
 if TYPE_CHECKING:
@@ -133,6 +137,35 @@ def alone(athena: Athena, product: Product | str | None = None, at: datetime | N
         return False
     at = _naive(_aware(at or now()))
     return _nobody_on(athena, covering(athena, product), at)
+
+
+def _saved_hours(athena: Athena, person: Principal) -> bool:
+    """Whether this person set their working hours themselves. Every profile reads with Monday to Friday hours, and saving
+    any other field stores those defaults along with it, so hours that are the default count only when they were saved."""
+    with athena.db.session() as s:
+        user = s.get(User, person.id)
+        data = dict(user.profile or {}) if user is not None else {}
+        if not data:
+            return False
+        profile = Profile.from_dict(data)
+        if not profile.hours_enabled or not profile.schedule:
+            return False
+        if profile.schedule != Profile().schedule:
+            return True
+        if (step := profile.onboarding.get("hours")) and not str(step).startswith("skipped"):
+            return True
+        saved = s.scalars(select(AuditEvent.detail).where(AuditEvent.action == "profile.updated",
+                                                          AuditEvent.detail["user_id"].as_string() == person.id))
+        return any(set((d or {}).get("changes") or []) & set(SCHEDULE_FIELDS) for d in saved)
+
+
+def nobody_on(athena: Athena, product: Product | str | None, at: datetime | None = None) -> bool:
+    """True only when it is known to be night for this product: someone who covers it saved working hours, and nobody who
+    covers it is on shift at `at`. A person on the default hours can only make this False. Doesn't need alone mode."""
+    people = covering(athena, product)
+    if not any(_saved_hours(athena, p) for p in people):
+        return False
+    return _nobody_on(athena, people, _naive(_aware(at or now())))
 
 
 def configured(athena: Athena, product: Product | str | None) -> bool:

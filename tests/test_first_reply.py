@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import select
 
 from athena.autosend import DELAY, pause, resume
+from athena.closing import mark
 from athena.db import Approval, Case, Draft, now
 from athena.first_reply import tick
 from athena.identity import CLI
@@ -133,3 +134,57 @@ async def test_a_failed_send_is_not_tried_again_and_leaves_no_card(tmp_path):
     assert (await tick(athena, now() + LATER))["sent"] == 0
     with athena.db.session() as s:
         assert [d.status for d in s.scalars(select(Draft))] == ["failed"]
+
+
+async def test_a_ticket_that_needs_no_reply_gets_none(tmp_path):
+    athena = await desk(tmp_path)
+    for n, kind in enumerate(("spam", "no_reply")):
+        cid = await write(athena, n)
+        with athena.db.session() as s:
+            mark(s.get(Case, cid), kind, reason="x", by="jev")
+    proposed = await write(athena, 5)
+    athena.dispatcher.create_draft(kind="no_reply", body="No reply needed", case_id=proposed)
+    plain = await write(athena, 6)
+    assert await tick(athena, now() + LATER) == {"taken": 1, "sent": 1}
+    assert case(athena, plain).assignee == ME and case(athena, proposed).assignee is None
+    assert len(audits(athena, "first_reply.no_reply_needed")) == 3
+
+
+async def test_age_and_wait_count_from_when_the_customer_wrote(tmp_path):
+    athena = await desk(tmp_path)
+    athena.db.kv_set("first_reply", "since", (now() - timedelta(days=3)).isoformat())
+    late = await write(athena, 1, at=(now() - timedelta(hours=7)).isoformat() + "Z")
+    recent = await write(athena, 2, at=(now() - timedelta(minutes=11)).isoformat() + "Z")
+    assert await tick(athena) == {"taken": 1, "sent": 1}  # waited 11 minutes already, though Athena stored it just now
+    assert case(athena, late).assignee is None and case(athena, recent).assignee == ME
+
+
+async def test_a_connection_that_only_saves_drafts_gets_no_first_reply(tmp_path):
+    athena = await desk(tmp_path)
+    athena.connectors.get("desk").reaches_customer = False
+    cid = await write(athena)
+    assert await tick(athena, now() + LATER) == {"taken": 0, "sent": 0}
+    assert sent(athena) == [] and athena.db.kv_get("first_reply", cid)["what"] == "no_channel"
+
+
+async def test_a_refused_first_reply_or_an_error_tells_the_team_once(tmp_path, monkeypatch):
+    athena = await desk(tmp_path)
+    channel = athena.connectors.get("desk")
+
+    async def silent(*a: Any) -> None:
+        raise RuntimeError("helpdesk is down")
+
+    channel.answered_since = silent  # nobody can say whether a teammate answered: refused
+    await write(athena)
+    for _ in range(2):
+        assert (await tick(athena, now() + LATER))["sent"] == 0
+    assert sum(t.startswith("First reply not sent on") for t, _ in channel.notices) == 1
+
+    def boom(*a: Any, **kw: Any) -> None:
+        raise KeyError("x")
+
+    monkeypatch.setattr("athena.first_reply.automated_reason", boom)
+    await write(athena, 2)
+    for _ in range(2):
+        await tick(athena, now() + LATER)
+    assert sum("something went wrong (KeyError)" in t for t, _ in channel.notices) == 1

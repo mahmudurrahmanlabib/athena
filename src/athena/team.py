@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
-from . import permissions
+from . import cards, permissions
 from .connectors.chat_bot import Button, ChatBot, ChatMessage, Field, Row, private
 from .db import Approval, Case, Draft, Knowledge, QuestLog, ScheduledJob, TeamMember, now
 from .events import OPEN_STATUSES
@@ -774,7 +774,8 @@ class TeamDesk:
             if self.db.kv_get("team_nudged", f"{member.id}:{key}"):
                 continue
             self.db.kv_set("team_nudged", f"{member.id}:{key}", at.isoformat())
-            await bot.post(member.dm_channel, bot.markup(bot.escape(text)), draft=draft)
+            # A draft's card is remembered like any other, and closed with it (features.card_actions).
+            await cards.show(bot, member.dm_channel, bot.markup(bot.escape(text)), draft=draft)
             recent.append(at.isoformat())
             sent += 1
         self.db.kv_set("team_nudge_times", member.id, recent)
