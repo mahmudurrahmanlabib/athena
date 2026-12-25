@@ -148,16 +148,17 @@
 
       {% if is_admin %}
       <section class="fx-block" aria-labelledby="h-inboxes">
-        <div class="fx-block-head fx-block-head-row"><h2 id="h-inboxes" class="pj-h">Inboxes</h2><span class="pj-meta">Connected and not in a product yet</span></div>
+        <div class="fx-block-head fx-block-head-row"><h2 id="h-inboxes" class="pj-h">Inboxes</h2><span class="pj-meta">Connected and not in {{ 'another' if limited else 'a' }} product yet</span></div>
         <ul class="list fx-checklist">
           {% for i in free_inboxes %}
-          <li><label class="row"><input type="checkbox" name="inboxes" value="{{ i.name }}"{% if i.name in (v.get('inboxes') or []) %} checked{% endif %}>{% if i.brand %}{{ ui.brand_tile(i.brand, 32) }}{% else %}{{ ui.tile('inbox') }}{% endif %}<span class="row-main"><span class="row-title">{{ i.label }} · {{ i.name }}</span><span class="row-meta">{{ i.where or ('turned off' if not i.enabled else 'connected') }}</span></span></label></li>
+          <li><label class="row"><input type="checkbox" name="inboxes" value="{{ i.ref }}"{% if i.blocked %} disabled{% elif i.name in (v.get('inboxes') or []) %} checked{% endif %}>{% if i.brand %}{{ ui.brand_tile(i.brand, 32) }}{% else %}{{ ui.tile('inbox') }}{% endif %}<span class="row-main"><span class="row-title">{{ i.label }}{% if i.title %} · {{ i.title }}{% endif %}</span><span class="row-meta">{{ i.blocked or i.where or ('turned off' if not i.enabled else 'connected') }}</span></span></label></li>
           {% endfor %}
-          <li><a class="row" href="{{ connect_href }}">{{ ui.tile('plus') }}<span class="row-main"><span class="row-title">Connect a new inbox</span></span><span class="row-end">{{ ui.icon('chevron-right', 16) }}</span></a></li>
+          {% if not limited %}<li><a class="row" href="{{ connect_href }}">{{ ui.tile('plus') }}<span class="row-main"><span class="row-title">Connect a new inbox</span></span><span class="row-end">{{ ui.icon('chevron-right', 16) }}</span></a></li>{% endif %}
         </ul>
-        {% if not free_inboxes %}<p class="fx-note-warn">No free inbox right now. Athena still learns the product; add one before you go live so customers can reach her.</p>{% endif %}
+        {% if not free_inboxes|rejectattr('blocked')|list %}<p class="fx-note-warn">No free inbox right now. Athena still learns the product; add one before you go live so customers can reach her.</p>{% endif %}
       </section>
 
+      {% if may_people %}
       <section class="fx-block" aria-labelledby="h-people">
         <div class="fx-block-head fx-block-head-row"><h2 id="h-people" class="pj-h">Who gets this product</h2><span class="pj-meta">Admins, including you, see every product</span></div>
         {% if people %}
@@ -174,6 +175,7 @@
         </div>
         {% else %}<p class="pj-muted">Nobody but Admins yet. <a href="{{ people_href }}">Invite people</a>, then give them this product.</p>{% endif %}
       </section>
+      {% else %}<p class="pj-meta">You'll work this product yourself. Someone who manages People adds others.</p>{% endif %}
       {% endif %}
 
       <section class="card tight fx-channel" aria-labelledby="h-channel">

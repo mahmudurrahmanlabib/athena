@@ -17,10 +17,10 @@ import { can } from './athena-can.js';
 
 const SAVED = 'athenaProject'; // the selected product's id
 
-// "New product": with Athena on, a product is one of Athena's (her Add a product page), and only an Admin or a Lead
-// adds one, so nobody else sees the button. Without Athena it is the chat app's own folder dialog, as upstream.
-// "Adds and edits products" (Settings → Roles & permissions; Admins and Leads by default, and for an older Athena that
-// sends no permissions: athena-can.js).
+// "New product": with Athena on, a product is one of Athena's (her Add a product page), and only people who may add one
+// see the button. Without Athena it is the chat app's own folder dialog, as upstream.
+// "Adds and edits products" (Settings → Roles & permissions; everyone but Viewers by default, Admins and Leads for an
+// older Athena that sends no permissions: athena-can.js).
 export const canAddProduct = (s = store.get()) => !s.config?.athena?.enabled || can(s.athenaUser, 'products');
 export function addProduct(overlay = {}) {
   if (!store.get().config?.athena?.enabled) return store.set({ overlay: { type: 'project', ...overlay } });

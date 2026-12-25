@@ -1,9 +1,11 @@
 """Roles & permissions (round 9): what a Lead, an Engineer and a Viewer may do, set by an Admin in Settings → Roles &
-permissions. The defaults are round 8's four roles exactly:
+permissions. The defaults:
 
 - Admin:    everything; approves up to L5. Fixed: no setting changes what an Admin may do.
 - Lead:     everything but an Admin's account; approves up to L4.
-- Engineer: only the products an Admin or Lead assigned; works their cases; approves up to L3 there.
+- Engineer: only the products an Admin or Lead assigned; works their cases, looks after those products (knowledge,
+  goals, sources, settings, inboxes); approves up to L3 there. Where nobody is limited to some products (team_scope
+  off), looking after products starts off instead: it would reach every product (UNSCOPED).
 - Viewer:   sees everything, changes nothing.
 
 Every check asks here, never a role name: `allows(person, "people")`, `cap(role)`, `opens(person, path)`.
@@ -22,6 +24,10 @@ Guardrails no setting changes (GUARDRAILS, also shown on the page):
 - The athena.yaml reviewers block stays Admin-only (web/config_page.py).
 - Only Admins and Leads lower the approval level of a destructive tool, or have fewer people approve an L5 action
   (tool_levels.py).
+- Only Admins and Leads raise what a product lets Athena send on her own, or lower one of its approval levels, whoever
+  holds "products" (web/products.py, automation/levels.py).
+- Someone who sees only some products never takes an inbox that works for another one (web/products.py), and never
+  changes what counts for every product (web/companions.py, web/routines.py).
 - Nobody approves above L5: a cap is L0–L5.
 - There is always at least one enabled Admin (accounts.Accounts._keep_an_admin).
 
@@ -66,7 +72,8 @@ class Permission:
         return bool(getattr(self, role))
 
 
-# The permission list, from the checks the code makes (one row each on the page). Defaults: round 8's roles.
+# The permission list, from the checks the code makes (one row each on the page). Everything an Engineer holds counts on
+# their own products only.
 PERMISSIONS: tuple[Permission, ...] = (
     Permission("see_all", "Seeing", "Sees every product",
                "Every product, inbox and case, and the Admin pages (People, Settings, Health) to read. Off: only the "
@@ -82,12 +89,13 @@ PERMISSIONS: tuple[Permission, ...] = (
                "only reads.", True, True, False),
     Permission("knowledge", "Looking after Athena", "Adds and verifies knowledge",
                "What they add is verified at once; they verify, edit, place and retire others’ entries. Off: what they "
-               "add waits as a proposal.", True, False, False),
+               "add waits as a proposal.", True, True, False),
     Permission("goals", "Looking after Athena", "Sets goals, routines and watched pages",
-               "A product’s goals, routines and tech watch, and the pages Athena watches.", True, False, False),
+               "A product’s goals, routines and tech watch, and the pages Athena watches. That includes switching on routines "
+               "that message customers without a person approving, like the instant acknowledgment and the survey.", True, True, False),
     Permission("products", "Looking after Athena", "Adds and edits products",
-               "Adds products and changes their sources, settings, mailboxes, who works them and their auto-send "
-               "allowance.", True, False, False),
+               "Adds products and changes their sources, settings and inboxes. Who works them needs Manages People. "
+               "Only Admins and Leads let Athena send more on her own; anyone with this can turn it down.", True, True, False),
     Permission("people", "Running the team", "Manages People",
                "Invites people, changes their roles, products and approval levels, resets and disables accounts. Never "
                "an Admin’s account, and never above their own role.", True, False, False),
@@ -126,6 +134,8 @@ GUARDRAILS = (
     "The reviewers in athena.yaml (Settings → Configuration) stay Admin-only.",
     "Only Admins and Leads lower the approval level of a destructive tool, or reduce how many people approve an L5 action, "
     "whoever may change settings.",
+    "Only Admins and Leads raise what a product lets Athena send on her own, or lower one of its approval levels.",
+    "Someone who sees only some products never takes an inbox that works for another product.",
     "Nobody approves above L5.",
     "There is always at least one enabled Admin.",
 )
@@ -153,11 +163,16 @@ def defaults() -> dict[str, RoleConfig]:
 
 
 DEFAULTS = defaults()
+# Without per-product access (features: accounts and team_scope) an Engineer isn't limited to some products: these three
+# would let them change every product. So they are off there until an Admin turns them on.
+_OWN_PRODUCTS = ("knowledge", "goals", "products")
+UNSCOPED = {**DEFAULTS, "engineer": RoleConfig({**DEFAULTS["engineer"].perms, **dict.fromkeys(_OWN_PRODUCTS, False)},
+                                                       DEFAULT_CAPS["engineer"])}
 
 
-def parse(raw: Any) -> dict[str, RoleConfig]:
+def parse(raw: Any, base: Mapping[str, RoleConfig] | None = None) -> dict[str, RoleConfig]:
     """A stored configuration, with defaults for whatever is missing (or not a role, a permission or a level)."""
-    out = defaults()
+    out = dict(base or DEFAULTS)
     if not isinstance(raw, dict):
         return out
     for role in CONFIGURABLE:
@@ -180,9 +195,10 @@ def parse(raw: Any) -> dict[str, RoleConfig]:
 class PermissionStore:
     """The configuration in the database (kv permissions/roles). Saving is an Admin's only, and audited."""
 
-    def __init__(self, db: Any, org_id: str = "default"):
+    def __init__(self, db: Any, org_id: str = "default", *, per_product: bool = True):
         self.db = db
         self.org_id = org_id
+        self.base = DEFAULTS if per_product else UNSCOPED  # per_product: Engineers see only their products (team_scope)
         # The role someone has right now; the runtime sets it to ask the accounts (identity.actor_role). A page's
         # Principal says what they were when its request started.
         self.role_of: Callable[[Any], str | None] = _role_of
@@ -192,7 +208,7 @@ class PermissionStore:
             raise PermissionsError("Only Admins change permissions", 403)
 
     def read(self) -> dict[str, RoleConfig]:
-        return parse(self.db.kv_get(NS, KEY))
+        return parse(self.db.kv_get(NS, KEY), self.base)
 
     def save(self, wanted: Mapping[str, Mapping[str, Any]], *, actor: Any) -> list[dict[str, Any]]:
         """Apply {role: {"perms": {key: bool}, "cap": int}} (only what's given changes). Returns what changed, one
@@ -226,13 +242,13 @@ class PermissionStore:
         return self._write({**current, **new}, current, actor=actor, action="permissions.updated")
 
     def reset(self, *, actor: Any) -> list[dict[str, Any]]:
-        """Back to the defaults (round 8's four roles). Audited, with what changed."""
+        """Back to the defaults. Audited, with what changed."""
         self._only_admins(actor)
-        return self._write(defaults(), self.read(), actor=actor, action="permissions.reset")
+        return self._write(dict(self.base), self.read(), actor=actor, action="permissions.reset")
 
     def _write(self, after: dict[str, RoleConfig], before: dict[str, RoleConfig], *, actor: Any, action: str) -> list[dict[str, Any]]:
         changed = diff(before, after)
-        stored = {r: after[r].as_dict() for r in CONFIGURABLE if after[r] != DEFAULTS[r]}
+        stored = {r: self._choices(r, after[r]) for r in CONFIGURABLE if after[r] != self.base[r]}
         self.db.kv_set(NS, KEY, stored)
         moved = {}
         for role in CONFIGURABLE:
@@ -244,6 +260,12 @@ class PermissionStore:
             extra = {"moved": {r: n for r, n in moved.items() if n}} if any(moved.values()) else {}
             self.db.audit(self.org_id, who, action, changes=changed, **extra)
         return changed
+
+    def _choices(self, role: str, config: RoleConfig) -> dict[str, Any]:
+        """What to store for a role: its cap, and the switches that aren't at their default. One at its default isn't
+        written down as an Admin's choice, or it would stay on for every product when team_scope is turned off."""
+        return {"perms": {k: on for k, on in config.as_dict()["perms"].items()
+                          if on != self.base[role].perms[k] or on != DEFAULTS[role].perms[k]}, "cap": config.cap}
 
     def _raise_levels(self, role: str, old: int, new: int) -> int:
         """People at the role's old cap move up with it (an Admin's narrower level for one person stays)."""
@@ -290,7 +312,7 @@ _lock = threading.Lock()
 
 
 def use(store: PermissionStore | None) -> None:
-    """Install the store (one Athena per process sets it at startup, as scope.use), or None for the defaults."""
+    """Install the store (one Athena per process sets it at startup, as scope.use), or None without accounts (UNSCOPED)."""
     global _store, _cache
     with _lock:
         _store, _cache = store, None
@@ -306,14 +328,14 @@ def current() -> dict[str, RoleConfig]:
     global _cache
     store, cached = _store, _cache
     if store is None:
-        return DEFAULTS
+        return UNSCOPED
     if cached is not None and time.monotonic() - cached[0] < TTL:
         return cached[1]
     try:
         config = store.read()
-    except Exception:  # never fail a request over it: the last configuration read, else the defaults
+    except Exception:  # never fail a request over it: the last configuration read, else no more than was sure before
         log.exception("reading the permissions failed")
-        config = cached[1] if cached is not None else DEFAULTS
+        config = cached[1] if cached is not None else UNSCOPED
     _cache = (time.monotonic(), config)
     return config
 
@@ -374,8 +396,13 @@ def cap(who: Any) -> int:
     return current()[role].cap if allows(role, "approve") else 0
 
 
+def base() -> Mapping[str, RoleConfig]:
+    """The defaults on this install: DEFAULTS, or UNSCOPED where nobody is limited to some products."""
+    return _store.base if _store is not None else UNSCOPED
+
+
 def is_default(role: str) -> bool:
-    """Whether this role's permissions and cap are still the defaults (an Admin's always are)."""
+    """Whether this role is as DEFAULTS has it, which is what the written words about roles describe (an Admin's always is)."""
     role = _role_of(role)
     return role not in CONFIGURABLE or current()[role] == DEFAULTS[role]
 
@@ -413,13 +440,14 @@ def area_of(path: str) -> str | None:
 
 def opens(who: Any, path: str) -> bool:
     """Whether an Admin page opens for them: they see every product (and with it the Admin pages, read-only unless they
-    may change them), or they hold the permission of the page's area (any of them for a page outside the areas)."""
+    may change them), or they hold the permission of the page's area. A page outside the areas is about the whole
+    install, so looking after some products (goals, products) doesn't open it."""
     if allows(who, "see_all"):
         return True
     area = area_of(path)
     if area is not None:
         return allows(who, area)
-    return any(allows(who, a) for a in AREAS)
+    return any(allows(who, a) for a in ("people", "settings", "connections"))
 
 
 ADMIN_PAGE_ROLES = ("admin", "lead", "viewer")  # web/ui.SettingsLink's default `roles`: the Admin pages

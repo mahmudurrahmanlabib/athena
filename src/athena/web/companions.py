@@ -7,8 +7,8 @@ Installed from web/app.py. Each part exists only when its flag is on (companion_
   masked. n8n's webhook workflows become Athena tools (features.n8n_tools) with a level each; Leads and Admins change
   those, as in /api/n8n-tools.
 - Watched pages (Admins, Leads; Viewers look): pages the built-in webwatch checks, check all now, pages proposed from a
-  project's addresses. With per-team access a Lead manages only their products' pages (and pages with no product). The
-  watcher's mode (built-in, your own detector, off) is the Admins'. /watched-pages is a console page (base.html) that
+  project's addresses. Someone who works only some products manages those products' pages; a page in no product, and the
+  watcher's mode (built-in, your own detector, off), belong to whoever sees every product. /watched-pages is a console page (base.html) that
   follows the top bar's project; inside the setup flow (?flow=setup, linked from Uptime Kuma's "Save and continue") the
   same template wears the wizard (Back to connections / Skip / Save and continue to tools). Form errors show in place.
 - Monitors (Admins, Leads; Viewers look): propose Uptime Kuma monitors for a product, and ask for the chosen ones, which
@@ -28,7 +28,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy import select
 
-from .. import permissions
+from .. import permissions, product_reach
 from ..accounts import AccountError
 from ..browser import PRODUCT_DOMAINS, TOKEN_ENV, parse_domains
 from ..companions import SPECS, WATCH_MODES, check_service, last_test, proposed_monitors, service_name, set_watch_mode, watch_mode
@@ -93,6 +93,10 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         ids = product_ids(p)
         if product_id and ids is not None and product_id not in ids:
             raise HTTPException(404, "no such product")
+
+    def runs_watcher(p: Principal) -> bool:
+        """How pages are watched is one setting for every product, so it isn't for someone who works only some."""
+        return permissions.allows(p, WATCH_PERM) and product_ids(p) is None
 
     form_of = partial(forms.strings_without_token, check_csrf=check_csrf)
 
@@ -339,14 +343,15 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             return product
 
         @app.get("/api/products/{product_id}/monitors", tags=["services"])
-        async def api_proposed_monitors(product_id: str, p: Principal = Depends(watcher)) -> dict[str, Any]:
+        async def api_proposed_monitors(product_id: str, p: Principal = Depends(service_admin)) -> dict[str, Any]:
             """Monitors Athena proposes for the product's website, docs, app and status URLs."""
             product = product_or_404(p, product_id)
             return {"connected": kuma.connected(), "monitors": proposed_monitors(athena.db, product)}
 
         @app.post("/api/products/{product_id}/monitors", tags=["services"], status_code=202)
-        async def api_request_monitors(product_id: str, payload: dict[str, Any], p: Principal = Depends(watcher)) -> dict[str, Any]:
-            """{urls: [...]} from the proposal. Queued as an L2 action draft: policy or a reviewer decides, then Kuma."""
+        async def api_request_monitors(product_id: str, payload: dict[str, Any],
+                                       p: Principal = Depends(service_admin)) -> dict[str, Any]:
+            """Whoever manages services, as in Settings → Services: Uptime Kuma asks from inside the network. {urls: [...]} from the proposal. Queued as an L2 action draft: policy or a reviewer decides, then Kuma."""
             product_or_404(p, product_id)
             try:
                 draft = await kuma.request(product_id, [str(u) for u in payload.get("urls") or []], by=p.id)
@@ -362,7 +367,15 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             ids = product_ids(p)
             if row is None or (ids is not None and row.product_id and row.product_id not in ids):
                 raise HTTPException(404, "no such watched page")
+            if ids is not None and not row.product_id:
+                raise HTTPException(403, product_reach.PAGE_FOR_ALL)
             return row
+
+        def page_product(p: Principal, product_id: str | None) -> None:
+            """The product a page is filed under: one of theirs. Only someone who sees every product leaves it empty."""
+            own_product(p, product_id)
+            if not product_id and product_ids(p) is not None:
+                raise AccountError(product_reach.PAGE_NEEDS_PRODUCT)
 
         def latest_change(p: Principal) -> dict[str, Any] | None:
             """The most recent web change case this person may see, with its diff, for the preview."""
@@ -385,7 +398,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             """The Watched pages page. In the console it follows the top bar's project; in the setup flow it shows all."""
             rows = [page_row(x) for x in watches.all(product_ids=product_ids(p))]
             products = products_for(p)
-            names = {x.id: x.name or x.slug for x in athena.products.all()}
+            names = {x.id: x.name or x.slug for x in products}
             current = current_project_id(request)
             focus = next((x for x in products if x.id == current), None) if not flow_on else None
             shown = [r for r in rows if r["product_id"] == focus.id] if focus else rows
@@ -408,7 +421,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                                "failing": [r for r in shown if r["enabled"] and r["last_error"]],
                                "changed": sum(1 for r in shown if r["last_changed_at"] and r["last_changed_at"] >= week_ago),
                                "js": [r for r in shown if r["enabled"] and r["render_js"]]},
-                        can_mode=permissions.allows(p, WATCH_PERM), in_flow=flow_on, layout="wizard.html" if flow_on else "base.html",
+                        can_mode=runs_watcher(p), limited=product_ids(p) is not None, in_flow=flow_on,
+                        layout="wizard.html" if flow_on else "base.html",
                         **{"add_error": None, "add_values": {}, "edit_errors": {}, "mode_error": None, **shared(request), **extra})
             resp.status_code = status
             return resp
@@ -459,8 +473,8 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
             fields = {k: v for k, v in form.items() if k in ("url", "label", "product_id", "every_minutes", "css", "region_regex",
                                                            "ignore_regex", "min_changed_chars") and v != ""}
             fields["render_js"] = form.get("render_js") == "on"
-            own_product(p, fields.get("product_id"))
             try:
+                page_product(p, fields.get("product_id"))
                 watches.add(by=p.id, **fields)
             except AccountError as e:
                 return render(request, p, flow_on=flow_on, status=400, add_error=placed(str(e)), add_values=form)
@@ -468,10 +482,12 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
 
         @app.post("/watched-pages/mode", include_in_schema=False, response_model=None)
         async def watched_mode(request: Request, p: Principal = Depends(watcher)) -> Response:
-            """Built-in watcher, your own detector, or off. Admins and Leads: it changes what Athena fetches."""
+            """Built-in watcher, your own detector, or off: it changes what Athena fetches, for every product."""
             form = await form_of(request, p)
-            if not permissions.allows(p, WATCH_PERM):
-                raise HTTPException(403, f"only {permissions.holders_words(WATCH_PERM)} change how pages are watched")
+            if not runs_watcher(p):
+                raise HTTPException(403, "only someone who sees every product changes how pages are watched"
+                                    if permissions.allows(p, WATCH_PERM) else
+                                    f"only {permissions.holders_words(WATCH_PERM)} change how pages are watched")
             flow_on = form.get("flow") == "setup" or form.get("next") == "tools"
             try:
                 set_watch_mode(athena.db, athena.config.organization_id, form.get("mode", ""), by=p.id)
@@ -500,7 +516,7 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
                         conn.save_cursor(f"checked:{pg['url']}", 0)
                 for ev in await conn.poll():
                     result = await athena.ingest(ev)
-                    changed += 0 if result.deduped else 1
+                    changed += 0 if result.deduped or ev.payload.get("url") not in mine else 1
             athena.db.audit(athena.config.organization_id, p.id, "watch.checked_now", pages=len(mine), changed=changed)
             return go(home, done=f"checked {len(mine)} page{'s' if len(mine) != 1 else ''}, {changed} changed",
                       anchor="#pages")
@@ -541,10 +557,10 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         @app.post("/api/watched-pages", tags=["watch"], status_code=201)
         async def api_add_watch(payload: dict[str, Any], p: Principal = Depends(watcher)) -> dict[str, Any]:
             """{url, label?, product_id?, every_minutes?, css? | region_regex?, ignore_regex?, min_changed_chars?, render_js?}"""
-            own_product(p, payload.get("product_id"))
             if set(payload) - set(EDITABLE):
                 raise HTTPException(422, f"unknown field: {', '.join(sorted(set(payload) - set(EDITABLE)))}")
             try:
+                page_product(p, payload.get("product_id"))
                 return page_row(watches.add(by=p.id, **payload))
             except (AccountError, TypeError) as e:
                 raise HTTPException(422, str(e)) from None
@@ -561,8 +577,9 @@ def install(app: FastAPI, athena: Athena, *, page: Callable[..., HTMLResponse], 
         @app.patch("/api/watched-pages/{page_id}", tags=["watch"])
         async def api_update_watch(page_id: str, payload: dict[str, Any], p: Principal = Depends(watcher)) -> dict[str, Any]:
             page_or_404(p, page_id)
-            own_product(p, payload.get("product_id"))
             try:
+                if "product_id" in payload:
+                    page_product(p, payload["product_id"])
                 return page_row(watches.update(page_id, by=p.id, **payload))
             except (AccountError, TypeError) as e:
                 raise HTTPException(422, str(e)) from None

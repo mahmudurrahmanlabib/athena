@@ -125,7 +125,7 @@ def test_promote_shows_exactly_what_changes_then_saves(athena, ada):
             "knowledge.") in text
     assert "Engineer" in text and "Approves up to L3 on Klasio" in text and "Approves up to L4 on every product" in text
     assert ("<b>Now also</b> sees every product and inbox; manages People and Settings (never an Admin’s account); looks "
-            "after connections and Health; sets goals, routines and knowledge.") in text
+            "after connections and Health.") in text
     assert "Sam will see every product and inbox and can change anyone’s access except an Admin’s." in text
     assert "Sam gets a notification." in text and "Recorded in the audit log under Ada Lovelace" in text
     assert ">Promote Sam</button>" in text and 'name="confirm" value="yes"' in text
@@ -146,7 +146,7 @@ def test_demote_and_change_each_way(athena, ada):
     text = ada.get("/settings/users/kim/role?role=engineer").text
     assert "Demote Kim Park to Engineer?" in text and ">Demote Kim</button>" in text and "pp-confirm danger" in text
     assert ("<b>No longer</b> sees every product and inbox; manages People and Settings (never an Admin’s account); "
-            "looks after connections and Health; sets goals, routines and knowledge.") in text
+            "looks after connections and Health.") in text
     assert "Drafts already waiting above L3 stay waiting for someone cleared for them." in text
     ada.post("/settings/users/kim/role", data={"token": token, "role": "engineer", "confirm": "yes"})
     assert _role(athena, "kim") == ("engineer", 3)
@@ -154,8 +154,8 @@ def test_demote_and_change_each_way(athena, ada):
     text = ada.get("/settings/users/kim/role?role=viewer").text
     assert ("Kim becomes a Viewer: never approves, sees every product and inbox, sees the Admin pages (People, Settings, "
             "connections, Health) and changes nothing.") in text
-    assert ("<b>No longer</b> approves anything; sees only the products an Admin or Lead gives them; works their "
-            "products’ cases.") in text
+    assert ("<b>No longer</b> approves anything; sees only the products an Admin or Lead gives them; sets "
+            "goals, routines and knowledge; adds and edits products; works their products’ cases.") in text
     ada.post("/settings/users/kim/role", data={"token": token, "role": "viewer", "confirm": "yes"})
     assert _role(athena, "kim") == ("viewer", 0)
     # and back up the ladder

@@ -331,7 +331,7 @@ def _withdrawn_actions(athena: Athena, p: Principal, at: datetime) -> list[dict[
 
 
 def _knowledge(athena: Athena, p: Principal, at: datetime) -> list[dict[str, Any]]:
-    if not permissions.allows(p, "knowledge"):  # who verifies knowledge (Admins and Leads by default)
+    if not permissions.allows(p, "knowledge"):  # who verifies knowledge
         return []
     with athena.db.session() as s:
         n, newest = s.execute(scope_for(p).filter_knowledge(select(func.count(), func.max(Knowledge.created_at)).where(

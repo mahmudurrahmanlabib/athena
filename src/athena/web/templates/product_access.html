@@ -1,7 +1,8 @@
 {#- Access for one project (included by product.html and product_review.html): who works it (the people contract:
     access.set_user_projects), its inboxes (connectors' product), its channel and the auto-send allowance (C5).
-    Admins change them; everyone else reads them. Needs: p, members, people, inboxes, attached, auto_send,
-    auto_send_labels, channels, is_admin, people_href, access_back. -#}
+    Whoever may edit the product changes its inboxes and channel; who works it needs may_people, and more auto-send
+    may_raise. Everyone else reads them. Needs: p, members, people, inboxes, attached, auto_send, auto_send_labels,
+    channels, is_admin, may_people, may_raise, people_href, access_back. -#}
 {% import "_ui.html" as ui %}
 {% import "projects_macros.html" as pj %}
 {%- set mode = auto_send if auto_send is defined and auto_send else 'off' %}
@@ -10,24 +11,34 @@
 <section class="card pj-form-card fx-access" id="access" aria-labelledby="access-h">
   <div class="card-head" style="margin:0">
     <div><h2 id="access-h" class="pj-h">Access</h2><p class="pj-sub">Who gets {{ p.name }}, which inboxes it brings, and what Athena may send on her own.</p></div>
-    <a href="{{ people_href }}">Change roles in People</a>
+    {% if not is_admin or may_people %}<a href="{{ people_href }}">Change roles in People</a>{% endif %}
   </div>
   {% if is_admin %}
   <form method="post" action="/products/{{ p.id }}/access?next={{ access_back|urlencode }}" class="pj-stack" style="gap:18px">
-    <input type="hidden" name="token" value="{{ csrf }}"><input type="hidden" name="people" value="1"><input type="hidden" name="inbox_list" value="1">
+    <input type="hidden" name="token" value="{{ csrf }}">{% if may_people %}<input type="hidden" name="people" value="1">{% endif %}<input type="hidden" name="inbox_list" value="1">
     <div class="pj-stack" style="gap:8px">
       <h3 class="eyebrow">People</h3>
+      {% if not may_people %}
+      {% if members %}<ul class="list">{% for m in members %}<li class="row">{{ ui.avatar(m.user, 32) }}<span class="row-main"><span class="row-title">{{ m.name }}</span><span class="row-meta">{{ m.reach }}</span></span></li>{% endfor %}</ul>
+      {% else %}<p class="pj-muted">Only Admins so far.</p>{% endif %}
+      <p class="pj-meta">Someone who manages People changes who works {{ p.name }}.</p>
+      {% else %}
       {% if candidates %}<div class="fx-people" role="group" aria-label="People">{% for x in candidates %}{{ pj.person_pick(x, 'members', x.id in member_ids) }}{% endfor %}</div>
       {% else %}<p class="pj-muted">Nobody but Admins yet. Admins see every product.</p>{% endif %}
       {%- set owners = [] %}{% for t in teams if p.id in t.products %}{% set _ = owners.append(t.name) %}{% endfor %}
       {% if owners %}<p class="pj-meta">Teams that own this product add their people too: {{ owners|join(', ') }} (Settings → Teams).</p>{% endif %}
       <p class="pj-meta">Admins see every product. Not listed? They won't see {{ p.name }}{% if teams_on is defined and teams_on %}, even in search{% endif %}.</p>
+      {% endif %}
     </div>
     <div class="pj-stack" style="gap:8px">
       <h3 class="eyebrow">Inboxes</h3>
-      {%- set offer = inboxes|selectattr('product_id', 'none')|list + attached %}
+      {%- set taken = inboxes|selectattr('product_id')|rejectattr('product_id', 'equalto', p.id)|selectattr('blocked')|list %}
+      {%- set mine = inboxes|selectattr('product_id')|rejectattr('product_id', 'equalto', p.id)|rejectattr('blocked')|list if limited is defined and limited else [] %}
+      {%- set offer = inboxes|selectattr('product_id', 'none')|list + attached + mine + taken %}
       {% if offer %}<ul class="list fx-checklist">{% for i in offer|sort(attribute='name') %}{{ pj.inbox_pick(i, i.product_id == p.id) }}{% endfor %}</ul>
+      {% if mine %}<p class="pj-meta">Ticking an inbox that works for another of your products moves it here. New tickets follow it.</p>{% endif %}
       {% else %}<p class="pj-muted">No free inbox. Inboxes in other products stay there.</p>{% endif %}
+      {% if mode != 'off' %}<p class="pj-meta">Tickets from an inbox you add follow this product's auto-send setting (currently {{ auto_send_labels[mode][0] }}).</p>{% endif %}
       <p class="pj-meta">Each person connects their own Crisp operator account during their setup.</p>
     </div>
     <div class="fx-channel fx-channel-flat">
@@ -41,8 +52,9 @@
     <fieldset class="pj-stack" style="gap:8px;border:0;padding:0;margin:0">
       <legend class="eyebrow" style="margin-bottom:8px">Athena may send replies on her own</legend>
       <div class="choices cols">
-        {% for key in ('off', 'routine', 'all') %}{{ ui.choice('auto_send', key, auto_send_labels[key][0], auto_send_labels[key][1], checked=mode == key) }}{% endfor %}
+        {% for key in ('off', 'routine', 'all') %}{{ ui.choice('auto_send', key, auto_send_labels[key][0], auto_send_labels[key][1], checked=mode == key, disabled=not may_raise and loop.index0 > ('off', 'routine', 'all').index(mode)) }}{% endfor %}
       </div>
+      {% if not may_raise %}<p class="pj-meta">You can turn this down. Only Admins and Leads let Athena send more on her own.</p>{% endif %}
       <p class="pj-meta">The most this product allows. Each person still opts in for themselves and can't go past it. A send waits 60 seconds and can be cancelled; refunds, security, flagged customers and L4+ always wait for a person.{% if not features.get('auto_send') %} Auto-send is off for this whole install right now (<code>features: {auto_send: true}</code>).{% endif %}</p>
     </fieldset>
     <div class="actions"><button class="primary">Save access</button><span class="pj-meta">Changes save right away and are recorded in the audit log.</span></div>
@@ -53,13 +65,13 @@
     {% if members %}<ul class="list">{% for m in members %}<li class="row">{{ ui.avatar(m.user, 32) }}<span class="row-main"><span class="row-title">{{ m.name }}</span><span class="row-meta">{{ m.reach }}</span></span></li>{% endfor %}</ul>
     {% else %}<p class="pj-muted">Only Admins so far.</p>{% endif %}
     <h3 class="eyebrow">Inboxes</h3>
-    {% if attached %}<ul class="list">{% for i in attached %}<li class="row">{% if i.brand %}{{ ui.brand_tile(i.brand, 28) }}{% else %}{{ ui.tile('inbox', 'sm') }}{% endif %}<span class="row-main"><span class="row-title">{{ i.label }}</span><span class="row-meta">{{ i.name }}</span></span></li>{% endfor %}</ul>
+    {% if attached %}<ul class="list">{% for i in attached %}<li class="row">{% if i.brand %}{{ ui.brand_tile(i.brand, 28) }}{% else %}{{ ui.tile('inbox', 'sm') }}{% endif %}<span class="row-main"><span class="row-title">{{ i.label }}</span><span class="row-meta">{{ i.title or i.blocked }}</span></span></li>{% endfor %}</ul>
     {% else %}<p class="pj-muted">No inbox attached yet.</p>{% endif %}
     <ul class="pj-kv">
       <li><span class="k">Team chat channel</span><span class="v">{{ (p.settings or {}).get('slack_channel') or 'Not set' }}</span></li>
       <li><span class="k">Athena may send on her own</span><span class="v">{{ auto_send_labels[mode][0] }}</span></li>
     </ul>
-    <p class="pj-meta">An Admin changes who works {{ p.name }}, its inboxes and what Athena may send.</p>
+    <p class="pj-meta">Whoever may edit products changes {{ p.name }}'s inboxes and channel. Someone who manages People changes who works it.</p>
   </div>
   {% endif %}
 </section>

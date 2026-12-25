@@ -144,7 +144,7 @@ class Athena:
         # An Engineer's or a Viewer's with `settings` never lower a destructive tool either (tool_levels.py).
         self.config_layer.level_refusal = lambda before, after: tool_levels.config_refusal(self, before, after)
         # Roles & permissions (round 9): what Leads, Engineers and Viewers may do, as an Admin set it (permissions.py).
-        self.permissions = permissions.PermissionStore(self.db, config.organization_id)
+        self.permissions = permissions.PermissionStore(self.db, config.organization_id, per_product=self.access is not None)
         self.permissions.role_of = lambda who: actor_role(self.identity, who if isinstance(who, Operator) else getattr(who, "id", None))
         permissions.use(self.permissions if self.accounts is not None else None)
         self.products = ProductStore(self.db)

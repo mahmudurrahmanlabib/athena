@@ -104,7 +104,7 @@ Four roles. Access is divided by product. These are the defaults; an Admin can c
 |---|---|---|
 | **Admin** | up to L5 | Everything: every product and inbox, People, Settings, connections and Health |
 | **Lead** | up to L4 | Everything an Admin can, except Admin accounts: can't change an Admin or make anyone an Admin |
-| **Engineer** | up to L3 | Only the products (and inboxes) an Admin or Lead gave them, and their cases. Proposes knowledge |
+| **Engineer** | up to L3 | Only the products (and inboxes) an Admin or Lead gave them, and their cases. Looks after those products: knowledge, goals, routines, watched pages and settings |
 | **Viewer** | nothing | Sees everything an Admin sees and changes nothing. In chat, Athena only reads for them |
 
 Everyone except Viewers sets their own working hours, auto-send choice and first-day steps. Nobody's role or level changes from a chat: that's a deliberate click in [People](#/athena/people).

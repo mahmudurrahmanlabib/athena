@@ -36,6 +36,20 @@
 
 - **Fixed:** a Lead could add a source with `store_public` through `POST /api/products/{id}/sources` or the product page's *Settings (JSON)*, although Knowledge → Sources keeps that choice for Admins. Both now refuse it, and nobody can send the settings Athena writes herself (`pending_approval`, `requested_schedule`, `proposed_by`, `uploads`). Sources that already have `store_public` keep it: an Admin can check them in Knowledge → Sources.
 
+### Engineers look after their own products
+
+- **On by default for Engineers:** *Adds and verifies knowledge*, *Sets goals, routines and watched pages*, and *Adds and edits products*, on the products they work. Settings, connections and People stay off, and they still approve up to L3.
+- **Never another inbox.** Someone who sees only some products can attach an inbox that no product uses, or one already on a product they work. Any other shows as unavailable, and a refused form saves nothing. The same holds for a new product, knowledge, watched pages, tech watch, chat and the JSON API.
+- **Admins and Leads only:** raising what a product lets Athena send on her own, and lowering any of a product's approval levels. Switching on routines is not on that list: Engineers can also switch on those that message customers without a person approving (the instant acknowledgment, the satisfaction survey, and follow-ups when `policy.followups_require_approval` is off). Anyone who edits the product can turn sending down or raise a level.
+- **For every product at once** (watched pages without a product, the watch mode, the tech watch hour, MCP server sources): only people who see every product.
+- **GitHub repositories:** Athena reads one at once when a product of theirs already uses it. One no product uses yet waits in Knowledge → Sources until someone who sees every product approves it, and one only other products use is refused.
+- **Settings → Connections → GitHub** follows the same rule for a product's repository. When someone who sees every product saves the repository a product is waiting for, that approves it.
+- **Without per-product access** (`features: {team_scope: true}`) nobody is limited to some products, so these three permissions start off for Engineers there. An Admin can still turn them on; every Engineer then has them on every product.
+- **Fixed for everyone:** proposing Uptime Kuma monitors needs *Manages connections, services and Health*; verifying what Athena learned on a product's review page needs *Adds and verifies knowledge*; and the `get_product` tool and `POST /api/knowledge` no longer tell someone about a product they can't see.
+- **Fixed for everyone:** a tech watch manifest path can no longer lead out of its repository (into any other the GitHub token can read), and a source with a malformed schedule, `exclude` or `include` is refused when it is added.
+
+**Upgrading:** Engineers can now verify knowledge, set goals, routines and watched pages, edit the products they work, and add products. To turn it off: Settings → Roles & permissions, the Engineer column. If an Admin changed anything in that column before, those saved choices stay as they are (a saved change to the approval cap alone also keeps the three off: turn them on there), and one turned on and off again stays off (migration `1801_engineer_permission_choices`). Engineers who already had *Adds and edits products* or *goals* can no longer raise a product's auto-send allowance, lower its approval levels, or change what counts for every product.
+
 ### The first reply goes out at once, the next one waits for you
 
 - **First reply** (`features: {first_reply: true}`, off by default): a new ticket or chat nobody owns goes to `first_reply.person`, and the customer hears back in their name. An answer that auto-send clears is the first reply; otherwise a short fixed text goes out and the answer waits for approval. `auto_send: {first_reply_only: true}` keeps every later message for a person.

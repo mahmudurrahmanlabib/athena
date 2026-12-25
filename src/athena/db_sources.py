@@ -35,6 +35,11 @@ class ProductSource(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
+def approved(src: ProductSource) -> bool:
+    """Whether Athena may use this source: not one somebody proposed that still waits (Knowledge → Sources)."""
+    return not (src.settings or {}).get("pending_approval")
+
+
 class SourcePage(Base):
     """A page or document a source produced, and the knowledge entry holding it. The hash tells a re-sync what changed."""
 

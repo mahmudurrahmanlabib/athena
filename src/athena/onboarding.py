@@ -483,10 +483,13 @@ class Onboarding:
             return await self.apply(i)
 
         async def get_product(i: dict[str, Any], ctx: ToolContext) -> Any:
-            products = self.athena.products
+            from .tools import tool_scope
+
+            products, scope = self.athena.products, tool_scope(self.athena, ctx)
             p = products.get(i["product"]) or products.resolve(i["product"])
-            if p is None:
-                return f"No product called '{i['product']}'. Known: {', '.join(x.name for x in products.all()) or 'none'}."
+            if p is None or not (scope.everything or p.id in scope.products):  # the same words, so a hidden product stays hidden
+                known = [x.name for x in products.all() if scope.everything or x.id in scope.products]
+                return f"No product called '{i['product']}'. Known: {', '.join(known) or 'none'}."
             return {"id": p.id, "slug": p.slug, "name": p.name, "description": p.description, "tone": p.tone,
                     "signature": p.signature, "categories": p.categories or [], "brief": p.brief or "(no brief yet)",
                     "sla": (p.settings or {}).get("sla"), "onboarded_at": p.onboarded_at.isoformat() if p.onboarded_at else None,

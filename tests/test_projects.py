@@ -24,7 +24,7 @@ from athena.runtime import Athena
 from athena.scope import scope_for
 from athena.web.app import create_app
 
-from conftest import FakeClient, make_config, response, text_block
+from conftest import FakeClient, engineers_work_cases_only, make_config, response, text_block
 
 DOCS = "https://docs.klasio.com"
 SITE = "https://klasio.com"
@@ -515,8 +515,13 @@ def test_admins_choose_who_works_a_project_its_inboxes_and_what_athena_may_send(
         assert home.status_code == 200 and "Save access" in home.text and "Sam Rivera" in home.text
         assert c.put(f"/api/products/{p.id}/project", json={"auto_send": "off"}).status_code == 200
     with TestClient(create_app(athena, run_loop=False)) as c:
-        login(c, "sam")  # Sam works Klasio now, so he sees it; the add flow isn't his
-        assert c.get(f"/products/{p.id}").status_code == 200
+        login(c, "sam")  # Sam works Klasio now, so they see it and look after it
+        home = c.get(f"/products/{p.id}")
+        assert home.status_code == 200 and "Save access" in home.text and "Someone who manages People" in home.text
+        assert c.get("/projects/new").status_code == 200
+        engineers_work_cases_only(athena)
+        home = c.get(f"/products/{p.id}")
+        assert home.status_code == 200 and "Save access" not in home.text
         assert c.get("/projects/new").status_code == 403
 
 

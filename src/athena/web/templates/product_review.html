@@ -62,7 +62,8 @@
             {{ ui.tag(kind[0], kind[1]) }}
             <span class="row-main"><span class="row-title">{{ e.title }}</span><details><summary>Read it</summary><p class="body" style="margin-top:6px">{{ e.body }}</p>{% if e.visibility == 'internal' %}<p>{{ ui.tag('Internal: never quoted to customers', 'muted') }}</p>{% endif %}</details></span>
             <span class="row-end">
-              {% if e.status == 'proposed' %}
+              {% if not may_verify %}{{ ui.pill('Verified', 'ok') if e.status == 'verified' else ui.pill('Rejected' if e.status == 'rejected' else 'To verify', 'muted') }}
+              {% elif e.status == 'proposed' %}
               <form method="post" action="/products/{{ p.id }}/knowledge/{{ e.id }}/verified?next={{ here|urlencode }}"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm ok" aria-label="Verify {{ kind[0] }}: {{ e.title }}">Verify</button></form>
               <form method="post" action="/products/{{ p.id }}/knowledge/{{ e.id }}/rejected?next={{ here|urlencode }}"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm" aria-label="Reject {{ kind[0] }}: {{ e.title }}">Reject</button></form>
               {% else %}
@@ -118,7 +119,7 @@
           </div>
         </div>
 
-        {% if is_lead %}
+        {% if may_revise %}
         <details class="fold"{% if request.query_params.get('edit') %} open{% endif %}>
           <summary>{{ ui.icon('edit', 16) }}<span>Edit these settings</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
           <form method="post" action="/products/{{ p.id }}/review/settings{{ q }}" class="pj-edit">
@@ -171,7 +172,7 @@
           </form>
           {% else %}<p class="pj-meta">A Lead or Admin approves this. It's waiting in their Approvals.</p>{% endif %}
         </div>
-        {% if is_lead %}
+        {% if may_revise %}
         <details class="fold">
           <summary>{{ ui.icon('message-square', 16) }}<span>Request changes</span>{{ ui.icon('chevron-down', 16, cls='chev') }}</summary>
           <form method="post" action="/products/{{ p.id }}/review/changes{{ q }}" class="pj-edit">

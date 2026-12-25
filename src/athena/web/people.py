@@ -66,7 +66,7 @@ if TYPE_CHECKING:
 
 ROLE_ORDER = ROLES  # People: most power first (admin, lead, engineer, viewer)
 INVITE_ROLE_ORDER = ("engineer", "lead", "viewer", "admin")  # Invite: the usual first
-# The words below are round 8's, while a role keeps its default permissions; a role an Admin changed in Settings →
+# The words below stand while a role keeps its default permissions; a role an Admin changed in Settings →
 # Roles & permissions is described from its permissions instead (permissions.RoleWords).
 ROLE_HINTS = permissions.RoleWords(
     {"admin": "all access, up to L5", "lead": "all access but Admins, up to L4", "engineer": "their products, up to L3",
@@ -75,7 +75,8 @@ ROLE_HINTS = permissions.RoleWords(
     + (", changes nothing" if read_only(r) else f", up to L{permissions.cap(r)}" if permissions.cap(r) else ", never approves"))
 INVITE_NOTES = permissions.RoleWords({
     "engineer": "Works only the products and inboxes you tick, and approves up to L3 there: one customer reply at a "
-                "time. You can lower it per product later in People.",
+                "time. Looks after those products too: knowledge, goals, routines and settings. You can "
+                "lower it per product later in People.",
     "lead": "Has all access: every product and inbox, People and Settings, and approves up to L4. Can’t change an "
             "Admin’s account or make anyone an Admin.",
     "viewer": "Sees everything an Admin sees, every product, People and Settings, but can’t change anything. Never "

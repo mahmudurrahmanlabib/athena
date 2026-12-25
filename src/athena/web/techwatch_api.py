@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 
-from .. import permissions
+from .. import permissions, product_reach, routines
 from ..config import Reviewer
 from ..db import Product
 from ..db_techwatch import VulnItem
@@ -68,6 +68,9 @@ def techwatch_router(athena: Athena, reviewer: Callable[..., Reviewer]) -> APIRo
         unknown = set(payload) - {"stack", "repos", "manifests", "security_owner"}
         if unknown:
             raise HTTPException(400, f"unknown field(s) {sorted(unknown)}")
+        repos = [str(repo) for repo in payload.get("repos") or []]
+        if refusal := product_reach.repos_refusal(athena, athena.identity.get(r.id), repos):
+            raise HTTPException(403, refusal)
         try:
             athena.techwatch.configure(product.id, stack=payload.get("stack"), repos=payload.get("repos"),
                                        manifests=payload.get("manifests"), security_owner=payload.get("security_owner"),
@@ -96,12 +99,19 @@ def techwatch_router(athena: Athena, reviewer: Callable[..., Reviewer]) -> APIRo
 
     @router.post("/run", dependencies=[Depends(watch_on)])
     async def run_now(payload: dict[str, Any] | None = None, r: Reviewer = Depends(reviewer)) -> dict[str, Any]:
-        """Run the watch now, for one product ({product: slug}) or all of them. Posts the digest like the daily run."""
+        """Run the watch now, for one product ({product: slug}) or all of them: all the ones you work on, when that isn't every
+        product. Posts the digest like the daily run."""
         require_lead(r)
         slug = (payload or {}).get("product")
         target = product_for(slug, r) if slug else None
-        runs = await athena.techwatch.run(target.id if target else None)
-        for p in [target] if target else athena.products.all():
+        scope = scope_for(athena.identity.get(r.id))
+        if target is None and scope.everything:
+            runs, seen = await athena.techwatch.run(None), athena.products.all()
+        else:
+            seen = [target] if target else [p for p in athena.products.all()
+                                               if scope.allows(p.id) and routines.runs(athena.db, "tech_watch", p.id)]
+            runs = [run for p in seen for run in await athena.techwatch.run(p.id)]
+        for p in seen:
             await athena.techwatch.post_digest(p)
         athena.db.audit(athena.config.organization_id, r.id, "techwatch.run", product=slug)
         return {"products": [x.as_dict() for x in runs]}

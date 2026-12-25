@@ -16,7 +16,7 @@ from athena.profile import get_profile
 from athena.runtime import Athena
 from athena.web.app import create_app
 
-from conftest import FakeClient, make_config
+from conftest import FakeClient, engineers_work_cases_only, make_config
 
 FAST = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
 PW = "correct horse battery staple"
@@ -99,7 +99,7 @@ def test_a_lead_saves_the_line_about_a_project_and_the_name_stays(athena):
     lead.__exit__(None, None, None)
 
 
-def test_only_leads_save_the_line_and_the_token_is_checked(athena):
+def test_only_those_who_edit_products_save_the_line_and_the_token_is_checked(athena):
     from athena.access import set_user_projects
 
     k = athena.products.resolve("Klasio")
@@ -109,6 +109,8 @@ def test_only_leads_save_the_line_and_the_token_is_checked(athena):
     lead.__exit__(None, None, None)
     set_user_projects(athena.db, user_id(athena, "sam@example.com"), [k.id], by="test")
     sam = signed_in(athena, "sam")
+    assert 'action="/products/' + k.id + '/about"' in sam.get(f"/products/{k.id}").text
+    engineers_work_cases_only(athena)
     page = sam.get(f"/products/{k.id}").text
     assert 'action="/products/' + k.id + '/about"' not in page
     r = sam.post(f"/products/{k.id}/about", data={"token": token(sam.get("/account/profile").text), "description": "x"},

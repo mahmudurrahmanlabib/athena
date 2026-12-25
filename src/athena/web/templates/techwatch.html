@@ -132,9 +132,9 @@
       <div class="field"><label class="field-label" for="tw-owner">Security owner</label>
         <select id="tw-owner" name="security_owner"><option value="">Nobody yet</option>{% for x in people %}<option value="{{ x.id }}"{% if owner and owner.id == x.id %} selected{% endif %}>{{ x.display_name }}</option>{% endfor %}</select>
       </div>
-      <div class="field"><span class="field-label">Daily run <small class="muted">(every product, {{ tz }})</small></span>
+      {% if limited %}<p class="muted">Runs daily at {{ '%02d:00'|format(run_hour) }} ({{ tz }}), for every product. Only someone who sees every product changes that.</p>{% else %}<div class="field"><span class="field-label">Daily run <small class="muted">(every product, {{ tz }})</small></span>
         <div class="seg" role="radiogroup" aria-label="Daily run">{% for h in hours %}<label><input type="radio" name="run_hour" value="{{ h }}"{% if h == run_hour %} checked{% endif %}><span>{{ '%02d:00'|format(h) }}</span></label>{% endfor %}</div>
-      </div>
+      </div>{% endif %}
       <div class="actions"><button class="sm">Save</button></div>
     </form>
     <dl class="facts tw-facts">

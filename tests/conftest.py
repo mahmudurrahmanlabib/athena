@@ -152,6 +152,14 @@ def channel(athena: Athena) -> FakeChannel:
     return athena.connectors.get("desk")  # type: ignore[return-value]
 
 
+def engineers_work_cases_only(athena: Athena) -> None:
+    """Knowledge, goals and products turned off for Engineers, as an Admin does in Roles & permissions: they propose, and
+    others decide."""
+    from athena.identity import CLI
+
+    athena.permissions.save({"engineer": {"perms": dict.fromkeys(("knowledge", "goals", "products"), False)}}, actor=CLI)
+
+
 def hold_case(athena: Athena, connector: str, thread_ref: str, **fields: Any) -> str:
     """A case Athena holds on a connector's conversation, so the connector's conversation tools may read it."""
     from athena.db import Case

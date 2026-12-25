@@ -51,7 +51,7 @@ def matrix(athena: Athena) -> dict[str, Any]:
             groups.append({"name": perm.group, "rows": []})
         groups[-1]["rows"].append({
             "key": perm.key, "label": perm.label, "line": perm.line, "changes": perm.changes,
-            "cells": {r: {"on": bool(config[r].perms.get(perm.key)), "default": perm.default(r),
+            "cells": {r: {"on": bool(config[r].perms.get(perm.key)), "default": permissions.base()[r].perms[perm.key],
                           "effective": permissions.allows(r, perm.key)} for r in permissions.CONFIGURABLE},
         })
     caps = {r: {"cap": config[r].cap, "default": permissions.DEFAULT_CAPS[r], "effective": permissions.cap(r)}
@@ -59,7 +59,8 @@ def matrix(athena: Athena) -> dict[str, Any]:
     return {"groups": groups, "caps": caps, "roles": list(permissions.CONFIGURABLE),
             "change_on": {r: bool(config[r].perms.get("change")) for r in permissions.CONFIGURABLE},
             "labels": {r: ROLE_LABELS[r] for r in permissions.ALL_ROLES}, "guardrails": list(permissions.GUARDRAILS),
-            "customized": [r for r in permissions.CONFIGURABLE if not permissions.is_default(r)],
+            "customized": [r for r in permissions.CONFIGURABLE if config[r] != permissions.base()[r]],
+            "per_product": athena.access is not None,
             "summaries": {r: permissions.summary(r) for r in permissions.ALL_ROLES}}
 
 
@@ -142,11 +143,11 @@ def install(app: FastAPI, athena: Athena, *, auth: WebAuth, page: Callable[..., 
         """Every permission with each role's setting, the caps, the defaults and the guardrails."""
         config = permissions.current()
         return {"permissions": [{"key": x.key, "group": x.group, "label": x.label, "line": x.line,
-                                 "defaults": {r: x.default(r) for r in permissions.CONFIGURABLE}} for x in permissions.PERMISSIONS],
+                                 "defaults": {r: permissions.base()[r].perms[x.key] for r in permissions.CONFIGURABLE}} for x in permissions.PERMISSIONS],
                 "roles": {"admin": {"fixed": True, "cap": permissions.TOP_LEVEL},
                           **{r: config[r].as_dict() for r in permissions.CONFIGURABLE}},
                 "effective": {r: permissions.effective(r) for r in permissions.ALL_ROLES},
-                "defaults": {r: permissions.DEFAULTS[r].as_dict() for r in permissions.CONFIGURABLE},
+                "defaults": {r: permissions.base()[r].as_dict() for r in permissions.CONFIGURABLE},
                 "guardrails": list(permissions.GUARDRAILS), "can_change": p.role == "admin"}
 
     @app.put("/api/permissions", tags=["users"])

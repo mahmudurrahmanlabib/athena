@@ -135,7 +135,7 @@
   </section>
 </div>
 {% call ui.dev_details() %}
-<p><code>GET /api/routines/{{ product.slug }}</code> lists every routine with its state; <code>PUT</code> the same path with <code>{"stalled": false}</code> switches one (admins and leads). Switches live in the database (kv <code>routines/{{ product.id }}</code>); satisfaction surveys and review invites use the product's <code>feedback.csat</code> and <code>feedback.reviews</code> settings. "Last ran" comes from the records each routine leaves; routines that keep none show no time.</p>
+<p><code>GET /api/routines/{{ product.slug }}</code> lists every routine with its state; <code>PUT</code> the same path with <code>{"stalled": false}</code> switches one ("Sets goals, routines and watched pages"). Switches live in the database (kv <code>routines/{{ product.id }}</code>); satisfaction surveys and review invites use the product's <code>feedback.csat</code> and <code>feedback.reviews</code> settings. "Last ran" comes from the records each routine leaves; routines that keep none show no time.</p>
 {% endcall %}
 </div>
 {% endblock %}

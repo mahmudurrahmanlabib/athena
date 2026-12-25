@@ -23,7 +23,7 @@ from athena.identity import CLI
 from athena.runtime import Athena
 from athena.web.app import create_app
 
-from conftest import FakeClient, make_config
+from conftest import FakeClient, engineers_work_cases_only, make_config
 
 FAST = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
 PW = "correct horse battery staple 9"
@@ -322,7 +322,7 @@ def test_admins_place_knowledge_with_no_product(world):
     assert all(e["id"] != old.id for e in listing["entries"])
     lost = ada.get("/api/knowledge/list?unassigned=1").json()
     assert [(e["id"], e["product"], e["was"]) for e in lost["entries"]] == [(old.id, None, "klasio-old")]
-    assert eng.post(f"/api/knowledge/{old.id}/product", json={"product_id": pid(athena, "Klasio")}).status_code == 403
+    assert eng.post(f"/api/knowledge/{old.id}/product", json={"product_id": pid(athena, "Klasio")}).status_code == 404
     assert ada.post(f"/api/knowledge/{old.id}/product", json={}).status_code == 422
     moved = ada.post(f"/api/knowledge/{old.id}/product", json={"product_id": pid(athena, "Klasio")}).json()
     assert moved == {"id": old.id, "product_id": pid(athena, "Klasio"), "product": "Klasio"}
@@ -332,12 +332,13 @@ def test_admins_place_knowledge_with_no_product(world):
 
 def test_only_a_lead_verifies_and_a_support_engineer_proposes(world):
     athena, _, _ = world
+    engineers_work_cases_only(athena)
     sam = signed_in(athena, "sam@example.com")
     listing = sam.get(f"/api/knowledge/list?project={pid(athena, 'Klasio')}").json()
     assert listing["can_verify"] is False and listing["adds_as"] == "proposed" and listing["can_add"] is True
     refused = sam.post("/api/knowledge", json={"title": "Export to CSV", "body": "Use Reports → Export.", "kind": "faq"})
     assert refused.status_code == 422 and "belongs to a product" in refused.json()["detail"]
-    assert sam.post("/api/knowledge", json={"title": "x", "body": "y", "product": "Dokan"}).status_code == 403  # not his product
+    assert sam.post("/api/knowledge", json={"title": "x", "body": "y", "product": "Dokan"}).status_code == 422  # reads as no such product
     added = sam.post("/api/knowledge", json={"title": "Export to CSV", "body": "Use Reports → Export.", "kind": "faq",
                                              "product_id": pid(athena, "Klasio")})
     assert added.json()["status"] == "proposed" and added.json()["product"] == "Klasio"

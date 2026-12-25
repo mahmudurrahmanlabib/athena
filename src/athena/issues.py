@@ -23,7 +23,7 @@ from sqlalchemy import select
 
 from .connectors.github import parse_issue_url
 from .db import Case, Customer, DevIssue, Draft, Product, now
-from .db_sources import ProductSource
+from .db_sources import ProductSource, approved
 from .dispatch import DispatchError
 from .policy import Level
 from .redact import redact_personal
@@ -61,8 +61,8 @@ class Issues:
             return requested
         if case.product_id:
             with self.db.session() as s:
-                src = s.scalars(select(ProductSource).where(ProductSource.product_id == case.product_id,
-                                                            ProductSource.kind == "github_repo")).first()
+                src = next((x for x in s.scalars(select(ProductSource).where(
+                    ProductSource.product_id == case.product_id, ProductSource.kind == "github_repo")) if approved(x)), None)
             repo = _repo_from_url(src.url) if src and src.url else None
             if repo:
                 return repo
@@ -273,8 +273,14 @@ class Issues:
 
 
 def _repo_from_url(url: str) -> str | None:
-    p = urlparse(url)
+    """owner/name from a GitHub address, however it is written (www, a port, a user, doubled slashes, .git)."""
+    try:
+        p = urlparse(url.strip())
+        host = (p.hostname or "").lower()
+    except ValueError:
+        return None
     parts = [x for x in (p.path or "").split("/") if x]
-    if p.hostname in ("github.com", "www.github.com") and len(parts) >= 2:
-        return f"{parts[0]}/{parts[1].removesuffix('.git')}"
+    if host in ("github.com", "www.github.com") and len(parts) >= 2:
+        name = parts[1][:-4] if parts[1].lower().endswith(".git") else parts[1]
+        return f"{parts[0]}/{name}" if name else None
     return None
