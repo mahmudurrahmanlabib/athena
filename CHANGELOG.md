@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### Approval cards keep up with their drafts, and can do more than approve
+
+- **Cards that keep up** (`features: {card_actions: true}`, off by default): a card closes when its draft is decided, replaced, sent or withdrawn anywhere, and says how. It also shows what the customer was told, when the draft sends itself or why it was held, and what it was reworked from. See [Approval cards in chat](docs/FEATURES.md#approval-cards-in-chat).
+- **New buttons in Slack** on replies to customers: Redraft, Edit, Skip, Investigate, Stop, Quick rewrite (shorter, simpler words, ask for details first, closing reply) and More (snooze, no reply needed, assign, teach a rule). Reject is gone from these cards: Redraft and Skip say what it meant. The Slack app needs no new settings.
+- **Telegram** cards get the same actions except Edit, Assign and Teach a rule. Mattermost and Discord cards keep their buttons, and close with their draft.
+- **Nothing goes out without a person.** A reworked or rewritten draft never sends itself, and only a person closes a ticket.
+- **Contact details in your own direct message** (`show_contact_details: true` on a chat connector, off by default, only with `threads: false`): the reply on a card shows its email addresses and phone numbers.
+
+### A reviewer's reject is an instruction
+
+- **The next run is told** what the reviewer said and what the rejected draft was, and works from both. No flag. When no new draft follows, the team hears it once. See [A reviewer's reject is an instruction](docs/FEATURES.md#a-reviewers-reject-is-an-instruction).
+- **Changed:** a draft that reworks a rejected one never sends itself, and neither does any other draft on that ticket until the customer writes again.
+- **Fixed:** a draft that waits for approval is no longer written again, with a second card, because its ticket was flagged for a long wait or raised again with nothing new on it.
+- **Fixed:** a draft written while the customer was writing again is set aside, and the ticket is read again.
+- **Fixed:** "Draft waiting" comes off a ticket when its draft is rejected.
+- **Fixed:** in alone mode, no acknowledgment is drafted when someone came on shift or the ticket may not get one. The audit log says why (`holding.ack_skipped`).
+
+### At night Athena asks, and urgent tickets wake someone
+
+- **Questions at night** (`features: {night_reply: true}`, off by default; needs `first_reply`, `auto_send` and `jev`): with nobody on shift, a ticket that can't be started without more from the customer gets 2 to 4 questions, checked by code and by Jev, instead of the fixed text. The daily briefing says how the night went. See [At night](docs/FEATURES.md#at-night).
+- **Urgent tickets wake someone** (`features: {urgent_wake: true}`, off by default; needs `pager` and a ladder): with nobody on shift, a site down, failing payments, a security problem or data at risk starts a page.
+- **Pages reach Telegram**, with an "I've got it" button. A person gets one DM per chat app, however many Slack connections there are.
+- **Fixed:** a page says "(L5)" only for an L5 action, and one chat app that fails no longer keeps the page from the others.
+- **Fixed:** the first reply no longer goes to tickets marked spam or no reply needed, or through a connection that only saves drafts. Its wait counts from when the customer started waiting, and a refused one is told to the team once.
+
+### Rules the team teaches, and the helpdesk's owner
+
+- **Teach a rule** from a Slack card (with `card_actions`): how replies are written, or which tickets Athena leaves alone. An Admin or the product's Lead can. The product's page lists them, with Switch off and Delete. New table `team_rules` (migration `1801_team_rules`). See [Rules the team teaches](docs/FEATURES.md#rules-the-team-teaches).
+- **The helpdesk's owner counts** (`policy: {respect_helpdesk_owner: true}`, off by default): Athena writes no draft and sends no first reply on a ticket FreeScout has given to someone she doesn't know, and withdraws the drafts that wait when it goes to them.
+
 ### Only an Admin lets knowledge into a public repository
 
 - **Fixed:** a Lead could add a source with `store_public` through `POST /api/products/{id}/sources` or the product page's *Settings (JSON)*, although Knowledge → Sources keeps that choice for Admins. Both now refuse it, and nobody can send the settings Athena writes herself (`pending_approval`, `requested_schedule`, `proposed_by`, `uploads`). Sources that already have `store_public` keep it: an Admin can check them in Knowledge → Sources.
@@ -9,9 +39,6 @@
 ### The first reply goes out at once, the next one waits for you
 
 - **First reply** (`features: {first_reply: true}`, off by default): a new ticket or chat nobody owns goes to `first_reply.person`, and the customer hears back in their name. An answer that auto-send clears is the first reply; otherwise a short fixed text goes out and the answer waits for approval. `auto_send: {first_reply_only: true}` keeps every later message for a person.
-- **At night the first reply asks for what is missing** (`features: {night_reply: true}`, off by default; needs `first_reply`, `auto_send` and `jev`): with nobody on shift, a ticket that can't be started without more from the customer gets 2 to 4 questions, checked by code and by Jev, instead of the fixed text.
-- **Urgent tickets wake someone at night** (`features: {urgent_wake: true}`, off by default; needs `pager` and a ladder): with nobody on shift, a site down, failing payments, a security problem or data at risk starts a page. Pages now reach Telegram, go out once per chat however many Slack connections there are, and say "(L5)" only for an L5 action.
-- **Fixed:** the first reply no longer goes to tickets marked spam or no reply needed, or through a connection that only saves drafts; its waits count from when the customer wrote; and a refused one is told to the team once.
 - **Alerts on new messages** (`proactive: {new_message_alerts: true}`, off by default): notice kind `new_message` when a customer writes, comes back or replies again. `threads: false` on a chat connector posts each notice as its own message.
 - **Crisp** shows the approver's operator name and photo, records replies teammates send in Crisp, and notices chats they resolve there.
 - **Fixed:** the risk flags step no longer fails when the history mentions a case that was deleted.

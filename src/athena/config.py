@@ -252,7 +252,7 @@ FEATURES: dict[str, str] = {
     "slack_knowledge_first": "Slack and Mattermost: a question a verified knowledge entry answers gets that entry, named as such; the AI runs only when none does",
     "slack_teach": "Slack and Mattermost: a Teach Athena button under Athena's answers proposes the answer as internal knowledge, for a person to verify",
     "slack_ask_budget": "Slack and Mattermost: each person's asks are also bounded by what they cost in a day (the connector's ask_cost_per_day_usd, 2.00 by default), read from the model-call ledger",
-    "card_actions": "Approval cards in chat keep up with their draft (they close when it is decided elsewhere, and say what the customer was told), and Slack cards get Redraft, Edit, Skip, Investigate, quick rewrites and a More menu; Telegram cards get the ones that need no form.",
+    "card_actions": "Approval cards in chat keep up with their draft (they close when it is decided elsewhere, and say what the customer was told), and Slack cards get Redraft, Edit, Skip, Investigate, quick rewrites and a More menu; Telegram cards get most of them.",
     "night_reply": "At night (nobody who covers the product is on shift), a new ticket that needs more from the customer gets a short first reply that asks for it, in the first-reply person's name, checked by rules and by Jev before it goes. Needs first_reply, auto_send and jev.",
     "urgent_wake": "At night (nobody who covers the product is on shift), a ticket that reports a site down, payments failing, a security problem or lost data pages the people on the pager's ladder. Needs pager and a ladder; uses Jev when it is on.",
 }

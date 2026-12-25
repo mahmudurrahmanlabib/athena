@@ -91,12 +91,70 @@ Athena is a single agent that plays every support role. It puts on whichever rol
 - **Drafts with revisions.** Each draft carries a revision number, a content hash, a summary for the reviewer, evidence, and confidence. The console, Slack, Mattermost and Telegram cards all show the confidence and the evidence. Editing creates a new revision.
 - **Approval binds to the exact bytes.** An approval names the revision and content hash. Stale or changed drafts can't be approved, and approvals expire after `approval_ttl_hours`.
 - **Reviewers.** Each reviewer has a `max_level`. A reviewer can approve each draft only once.
-- **Rejection sends work back.** The reviewer's note is added to the case and Athena reworks the draft on the next cycle.
+- **Rejection sends work back.** The reviewer's note is added to the case and Athena reworks the draft on the next cycle. See [A reviewer's reject is an instruction](#a-reviewers-reject-is-an-instruction).
 - **Gated actions.** When Athena calls an L3+ tool in proactive mode, the call becomes an *action draft*. It runs only after approval.
 - **Idempotent delivery.** Each draft revision is delivered once. Retries and double clicks return the existing send. A failed delivery can be retried while its approval is still valid.
 - **Ambiguous sends.** A send that never confirmed is marked *unknown* and escalated to a human, never resent automatically.
 - **Closed cases.** Customer messages are refused on closed cases.
 - **Approval surfaces.** The web console, the JSON API, the browser chat (approval cards), Telegram buttons, the terminal UI, and ACP clients (`/approve`, or permission prompts). All of them go through the same checks.
+
+### Approval cards in chat
+
+Behind `features: {card_actions: true}` (`src/athena/cards.py`, `src/athena/card_actions.py`), off by default. Approval cards keep up with their drafts, and a reply to a customer gets more buttons than Approve and Reject.
+
+**A card keeps up with its draft.** When the draft is approved, rejected, edited, replaced, sent or withdrawn anywhere, its cards lose their buttons and one line says what happened, such as "Approved by Lena in the console (r2): sent". A draft edited in the console gets a new card. Athena follows a card for 7 days.
+
+**What a card can also say:**
+
+- What the customer was already told since they last wrote, and when.
+- When the draft sends itself, who stopped that, or why auto-send held it.
+- What the draft was reworked from, with the reviewer's note.
+- In Slack, when the reply is too long for the card, the button says how much it approves: "Approve all 3,200 characters".
+
+**What the buttons do.** They are on the Slack card of a reply, question, resolution or follow-up on a customer's ticket, below L5. Other cards keep the buttons they had.
+
+| Action | What happens |
+|---|---|
+| **Approve** | As before: this exact revision is approved and sent. |
+| **Redraft** | A form asks what should change. The draft is rejected with that note and a new one is started at once. |
+| **Edit** | A form with the whole text, up to 3,000 characters. **Just save** makes a new revision, which still waits. **Save and send** also approves it as you. |
+| **Skip** | You handle this ticket yourself. Its waiting drafts are dismissed, and Athena leaves it alone until the team has replied, for 7 days at most. **Draft it after all** on the closed card ends that. |
+| **Investigate** | The draft is kept while Athena digs deeper. She tells the team what she checked, what she found and what is still unsure. Then a new draft gets its card, or the old card comes back. |
+| **Stop** | Only while the reply is scheduled to send itself: it no longer does, and waits for a person. |
+| **Quick rewrite** | One call to the AI rewrites the draft: **Shorter**, **Simpler words**, **Ask for details first** or **Closing reply**. The new revision has its own card. At most 10 an hour on one ticket. |
+| **More: Snooze** | **1 hour**, **3 hours** or **Tomorrow 11:00** (your own time zone). The draft stays, and its card comes back then if it still waits. A new customer message ends the snooze. |
+| **More: No reply needed** | **Close: spam**, **merged or duplicate** or **nothing to answer**: the card asks first, then the ticket is closed in the helpdesk and in Athena, and nothing is sent. **Leave open, no reply**: the drafts are dismissed and Athena leaves the ticket alone until the customer writes again. |
+| **More: Assign to** | You, or someone on the ticket's inbox: they own it and the draft waits for them. **Someone else in FreeScout**: a FreeScout user Athena doesn't know gets the ticket, its drafts are dismissed, and Athena leaves it to them, for 7 days at most. |
+| **More: Teach a rule** | See [Rules the team teaches](#rules-the-team-teaches). |
+
+A proposal to close without a reply has a row of its own: **Close, no reply**, **Write a reply instead**, **Closing reply** and **Skip**.
+
+- **Who may press.** Someone Athena knows, who could approve that draft: a reviewer, with the ticket in their products and the level within their own. Redraft, Investigate, the rewrites, closing, Leave open, Assign and Draft it after all also need the permission to work cases. Anyone else changes nothing, only they are told, and the try is in the audit log. Pressing twice does the work once.
+- **What never happens.** No reply goes out from these buttons without a person: only Approve and Save and send do that. A reworked or rewritten draft never sends itself. Athena never closes a ticket by herself. Snooze, Assign, Investigate and Quick rewrite also cancel a planned automatic send.
+- **On a ticket that is skipped, snoozed, left open or given away**, Athena starts no draft by herself, sends no first reply and lets no draft send itself. **Draft a reply** in the console still works.
+- **Telegram** has Approve, Redraft (three of the quick rewrites by the same name, "Simpler", and a note), Skip, Stop, Investigate, Snooze, Leave open and Close. Edit and Assign stay in Slack and the console, and rules are taught in Slack only. See [Telegram](CONNECTORS.md#telegram).
+- **Mattermost and Discord** cards keep their buttons. They close with their draft and show the extra lines.
+
+### A reviewer's reject is an instruction
+
+No flag (`src/athena/rework.py`). When a reviewer rejects a reply, or a proposal to close without one, the next run on that ticket starts from it.
+
+- **What the run is given:** who rejected which draft, their note, the draft's text, and whether the customer has written since. With a note, it does what the note says and keeps what was right. Without one, it looks for what was wrong, and says what it needs if it can't tell.
+- **When the instruction is dropped:** once a new draft was written from it, after 7 days, or when the ticket moved on (the customer was answered, a new wait began, or the case was resolved or closed). A customer who writes again while still waiting doesn't end it.
+- **The new draft waits for a person.** It never sends itself. Neither does any other draft on that ticket until the customer writes again.
+- **A waiting draft isn't written again** while nothing has changed on the ticket. When the customer writes while a draft is being written, that draft is set aside and the ticket is read again.
+- **When no new draft follows,** the team gets one notice with what the run said.
+
+### Rules the team teaches
+
+Behind `features: {card_actions: true}` (`src/athena/rules.py`). Say something once instead of on every card: **More**, then **Teach a rule** on a Slack card.
+
+- **How replies are written:** a rule in your own words, up to 600 characters, such as "Never promise a date for a fix." Every draft on the product is given it, and so are the quick rewrites and the questions at night. A run gets the newest rules, 20 at most. A rule never lets anything go out without approval.
+- **Leave tickets like this alone:** Athena writes no draft and sends nothing by herself on tickets that match. The form offers what the ticket itself has: who owns it in the helpdesk (when Athena doesn't know them), the sender's address, the sender's mail domain (not one that anyone can have, such as gmail.com), or words in the subject (at least 4 characters). It is a plain comparison, and no AI decides. Saving also dismisses the waiting drafts of that ticket and says how many open tickets match now. Alerts still come.
+- **Who may:** an Admin, or a Lead who manages the product. Only an Admin can make a rule for every product. There can be 50 active rules for a product, and 50 for every product.
+- **Where they are:** the **Rules** section of the product's page lists each one, who added it and how often a leave-alone rule applied. Switch it off or delete it there.
+
+**The helpdesk's owner** (`policy: {respect_helpdesk_owner: true}`, off by default, no flag needed): when FreeScout says a ticket belongs to someone Athena doesn't know, she writes no draft and sends no first reply on it. When the ticket goes to such a person, the drafts that wait are withdrawn. When it is handed back and the customer still waits, Athena takes it up again. A ticket that already belonged to such a person when you turn this on is left alone too, but drafts that already wait on it stay.
 
 ### Auto-send
 
@@ -113,15 +171,43 @@ Behind `features: {first_reply: true}` (`src/athena/first_reply.py`). A new tick
 - **An easy question** is answered: a draft auto-send clears goes out as the first reply. With `auto_send: {first_reply_only: true}`, every later message waits for approval, whatever it says.
 - **Anything else** gets a short fixed text (`ticket_text`, `chat_text`) after `ticket_wait_minutes` (10) or `chat_wait_minutes` (2), or as soon as the draft turns out to need a person. The customer's wait goes on, and the real answer waits for approval.
 - **Limits.** It needs the person's own auto-send to be on, stops while auto-send is paused, and leaves alone other people's tickets, automated senders, public threads, conversations a teammate answered, and cases from before it was turned on.
-- **Not sent** to a ticket marked spam or no reply needed (or proposed as such), or where the connection only saves drafts. The wait and `max_age_hours` count from when the customer wrote. A first reply that is refused is told to the team once.
+- **Not sent** to a ticket marked spam or no reply needed (or proposed as such), or where the connection only saves drafts. The wait and `max_age_hours` count from when the customer started waiting, not from when Athena first saw the ticket. When a first reply is refused, the team is told once, so its owner can answer.
 - **In Crisp** a reply shows the first name and photo of the operator the approver confirmed as theirs.
 
-**At night** (`features: {night_reply: true}`, `src/athena/night.py`; needs `first_reply`, `auto_send` and `jev`): while nobody who covers the product is on shift, a new ticket that needs more from the customer gets a short reply that asks for it instead of the fixed text.
+### At night
 
-- It is night only when someone who covers the product saved working hours and nobody who covers it is on shift. Alone mode (`off_hours`) isn't needed.
-- Jev looks at the message once (`first_look.py`). The questions go out only when more is clearly needed and an outage, a payment problem, a security or data risk, a refund and a legal matter are each clearly ruled out, nothing is flagged and no full answer waits for approval.
-- Code and Jev check the text (no cause, fix, promise, time, link or secret). It gets two tries; then the fixed text goes, as it does whenever anything is unclear.
-- Once asked, the ticket is "Waiting on customer" until they write again. The daily briefing counts the night in one line.
+Two flags, both off by default. It is night for a product when nobody who covers it is on shift, and at least one of them has saved their working hours (Your profile → Working hours). Who covers a product is the list in `off_hours.cover` for its slug, else the people assigned to it and its lead, else everyone who works cases. [Alone mode](#alone-mode) can stay off.
+
+**What the customer gets** (`features: {night_reply: true}`, `src/athena/night.py`): the first of these that fits, for the tickets [the first reply](#the-first-reply) covers.
+
+1. An answer that auto-send clears, as in the day.
+2. Two to four questions for what the team needs to start, in the name of `first_reply.person`. The ticket is then "Waiting on customer" until they write again. Nobody chases a customer who doesn't answer.
+3. The usual short fixed text.
+
+A message that is clearly spam, or clearly needs no answer (a thank-you), gets no first reply, as long as a security or data risk is ruled out. That holds by day too while the flag is on.
+
+**Expect questions, not answers,** on most nights until the product has verified knowledge: without it, auto-send has little it may clear.
+
+**Before the questions go out:**
+
+- Jev looks at the message once (`first_look.py`). It must be clear that more is needed, and an outage, a payment problem, a security or data risk, and a refund, cancellation or legal matter must each be clearly ruled out.
+- The product allows auto-send, and it isn't paused. Nothing on the ticket is flagged, no person rejected a draft since the customer last wrote, and no other answer or person's draft waits.
+- Code checks the text: its length, 1 to 5 questions, no link or address, no time, no money, no promise, no security matter, no password, key, code or card number, nothing from internal knowledge.
+- Jev checks that it asks for something specific, fits the message, and doesn't guess a cause or a fix, promise, give a time, ask for a secret, or ask for what the customer already gave.
+- It gets two tries. Then the ticket is looked at again, because the customer or a teammate may have written meanwhile. If anything is unclear, the fixed text goes instead.
+
+**What wakes someone** (`features: {urgent_wake: true}`, `src/athena/urgent.py`): a customer who is waiting and wrote in the last hour that their site is down, payments fail, there is a security problem or data is at risk, or whose message Jev finds just as urgent. Without an answer from Jev, only a few plain phrases count, such as "our site is down".
+
+- The [pager](CONNECTORS.md#pager) reaches the first person on the ladder. After `pager.repeat_minutes` without an answer it goes to the next, through the ladder `pager.rounds` times, and then the whole team is told. **I've got it** stops it.
+- One wait of a customer pages once. If the page can't start, the team gets a notice instead.
+- With `first_reply.products` set, only those products page.
+
+**In the morning,** with `night_reply` on, the daily briefing has a line such as "Overnight: 3 asked for details, 1 answered automatically, 2 got the short first reply, 2 held for you." It counts the last 24 hours. "Held" are tickets where the questions didn't go out.
+
+| Flag | What it needs |
+|---|---|
+| `night_reply` | `features.first_reply`, `features.auto_send` and `features.jev` with its key; `first_reply.person` and `first_reply.products`; that person's own auto-send on; auto-send allowed on the product; saved working hours |
+| `urgent_wake` | `features.pager`, a ladder (`pager.ladder`, or one under `pager.products`), and saved working hours. `features.jev` is optional and catches more |
 
 ### No reply needed
 
@@ -537,7 +623,7 @@ console page shown there. The arrow keys move, Enter opens, Esc closes.
 
 At a terminal, `init` and `serve` open with a banner: Athena's picture and name. kitty, Ghostty, iTerm2, WezTerm, and Warp show the image itself; other terminals show it in braille. Set `ATHENA_BANNER=off` to hide it, `text` or `image` to force a form, and `NO_COLOR` to drop the colours. It never prints when output goes to a log.
 
-**Telegram:** team alerts, approval requests with ✅/✖️ buttons (identity is checked server-side), and optional customer chat.
+**Telegram:** team alerts, approval requests with ✅/✖️ buttons (identity is checked server-side), and optional customer chat. With `features.card_actions`, replies get [more buttons](#approval-cards-in-chat).
 
 **"Hello Athena"** (behind `features.hello_athena`, on the Slack and Mattermost bots): opt-in DMs with each teammate.
 - **Setup.** Someone DMs the bot "Hello Athena".

@@ -329,6 +329,7 @@ The connector's name is the URL path: a connector named `slack` listens at `/web
   - **Evidence** lists up to five items, checked ones first, then "and N more in the console". Email addresses, phone numbers and keys are hidden, mentions can't ping anyone, and a link always shows the site it opens. Mattermost and Telegram cards show the same. Telegram's **Edit in console** button needs a public `web.public_url`.
   - A button is only a request. The dispatcher checks the reviewer, their level, the revision and the content hash, as it does for the console.
   - **Reject** asks for a reason, and Athena reworks the draft from it.
+  - With `features: {card_actions: true}`, a reply to a customer gets the two rows described under [The card's buttons](#the-cards-buttons-featurescard_actions) instead.
   - After a decision, the card shows who decided and what happened. Errors such as a stale revision, a level that's too low, or a second click come back as a message only the clicker sees.
   - Clicks from unmapped people are refused and audited (`approval.unmapped_user`).
 - **@Athena and DMs.** Athena answers in the thread, with the thread's earlier messages as context. In a case thread it works on that case. There are no permission prompts in chat: an L3+ tool call becomes a draft that waits for approval. Each person may ask `ask_limit_per_hour` times an hour (default 20) and, with `features: {slack_ask_budget: true}`, spend `ask_cost_per_day_usd` a day (default 2.00). Intent, knowledge first and Teach Athena are described in [FEATURES.md](FEATURES.md#ways-to-work-with-athena).
@@ -338,6 +339,33 @@ The connector's name is the URL path: a connector named `slack` listens at `/web
 - **Project channels.** A product's `settings.slack_channel` (a channel id or `#name`) takes that project's case threads and approval cards to its own channel. A matching `routes:` entry still wins.
 - **Shared channels get counts.** With `shared_counts: true`, a case notice that would land in the shared team channel (its project has no channel and no route matched) says only what is waiting and for which project, with a console link: no title, no customer text, no approval card. Approve those in the console or in the project's channel.
 - **Security.** Every request must carry a valid `X-Slack-Signature`, and requests more than 5 minutes old are refused. Slack's retries are ignored because the first delivery was answered at once, and repeated events are dropped. Slow work runs in the background, because Slack gives up after 3 seconds.
+
+#### The card's buttons (`features.card_actions`)
+
+With `features: {card_actions: true}`, the card of a reply to a customer has two rows:
+
+- **Approve**, **Redraft…**, **Edit…**, **Skip**, **Investigate**, and **Stop** while the reply is scheduled to send itself.
+- The menus **Quick rewrite** and **More**, then **Edit in console** and the link to the ticket.
+
+What each one does, and who may press it, is in [FEATURES.md](FEATURES.md#approval-cards-in-chat). Redraft, Edit, "Someone else in FreeScout" and the two choices under Teach a rule open a form. What is missing or too long is said in the form before it closes.
+
+**Nothing new is needed in the Slack app.** The forms and menus use the interactivity the bot already has for Approve and Reject (Interactivity & Shortcuts, with the request URL `/webhooks/slack`), and no new scope.
+
+#### Notices in a direct message, and bots that post less
+
+Three settings on the connector. The Mattermost and Discord bots read them too.
+
+- **`threads: false`** posts each notice as a message of its own instead of in the case's thread. Use it when `channel` is one person's direct message: Slack doesn't notify them about a reply in a thread they never wrote in. Default: true.
+- **`routes_only: true`** posts only what a route sends. Default: false. See [Routing team notices](#routing-team-notices) before you use it.
+- **`show_contact_details: true`** shows the email addresses and phone numbers in the reply on an approval card, so they can be checked before it is approved. It works only together with `threads: false`, and only on cards in the bot's own `channel`. The ticket's title, the reviewer note and the evidence keep theirs hidden, and keys are always hidden. Default: false.
+
+```yaml
+  - type: slack
+    name: slack-owner
+    channel: U012AB3CD            # one person's direct message
+    threads: false
+    show_contact_details: true
+```
 
 #### Each person's own Slack (`features.slack_people`)
 
@@ -466,6 +494,17 @@ per bot.
 **Not there yet:** questions to @Athena, DMs, slash commands, "Hello Athena", a team channel per product
 (use `routes:`), and recording answers your team writes in Discord by hand.
 
+### Telegram
+
+Notices and approval cards go to `team_chat_ids`. People are known by the `telegram_id` on their account or reviewer entry; anyone else's press is refused. With `features: {card_actions: true}`, a reply to a customer gets these buttons:
+
+- **Approve**, **Redraft**, **Skip**, and **Stop** while the reply is scheduled to send itself; then **Investigate**, **More**, and **Edit in console** when `web.public_url` is a public address.
+- **Redraft** swaps the buttons for **Shorter**, **Simpler**, **Ask first**, **Closing** and **With a note**. **More** has the three snoozes, **No reply: leave open** and **Close without reply…**, which asks for the reason and then closes the ticket. **Back** and **Cancel** change nothing.
+- **With a note** posts a message that asks what should change. Your reply to that message, within 30 minutes, is the note. Only the person who pressed can give it.
+- A skipped card has no "Draft it after all" here: use Slack, or **Draft a reply** in the console.
+
+A page from the [pager](#pager) comes to the person's own chat with the bot, with an **I've got it** button.
+
 ### Routing team notices
 
 With `features: {chat_routing: true}`, the `slack`, `mattermost`, `discord`, `telegram` and `chat_webhook` connectors take `routes:`, which send a product, severity, case kind or notice kind to its own place:
@@ -495,6 +534,7 @@ With `features: {chat_routing: true}`, the `slack`, `mattermost`, `discord`, `te
   - A value can be a list.
 - **Matching.** Every condition in a route must match, and the first route that matches wins. A notice that matches no route goes to the connector's default: `channel` (or `alert_channel` for notices without a case), all of `team_chat_ids`, or `url`.
 - **Targets.** Each route names its target with the connector's own setting: `channel`, `chat_id` or `url`. A route without one, without a condition, or with an unknown key stops Athena at start.
+- **`routes_only: true`** (Slack, Mattermost and Discord bots) makes a bot post only what one of its routes matches, for example a channel that hears about incidents and nothing else. **A notice that no route matches isn't posted by this bot, isn't tried again, and nothing says so.** That includes approval cards, failed sends (`delivery_failed`, `delivery_unknown`), `risk_flag` and `page`. The one exception is a case this bot already started a thread for: its later notices still go there. So list every notice kind this bot must post, or make sure another connector gets the rest. With `chat_routing` off no route matches, and the bot posts no notices outside those threads. The pager's own messages don't go through routes.
 - **Moving threads.** A case keeps its Slack thread while its route stays the same. If the route changes, for example when triage sets the product, the next notice opens a thread in the new channel.
 
 ### Uptime Kuma
@@ -580,8 +620,11 @@ L5 means **Athena calls** (`features: {pager: true}`, `src/athena/connectors/pag
 time, up the product's ladder (on-call, backup, lead), until someone acknowledges:
 
 - **Slack or Mattermost:** an urgent DM with an **I've got it** button to the person (Slack by their `slack_user_id`;
-  Mattermost through their "Hello Athena" DM), and on the first page `@channel` in the product's alert channel.
-- **Telegram:** the same page in the person's own chat with the bot, when their `telegram_id` is set on their reviewer or
+  Mattermost through their "Hello Athena" DM). A person gets one DM per chat app, however many connections there are; the
+  next connection is tried when one fails.
+- **`@channel`** is used only for the first person of a page, once per channel: in the product's `alert_channel`, else the
+  bot's own `alert_channel` or `channel`.
+- **Telegram:** the same page, with **I've got it**, in the person's own chat with the bot, when their `telegram_id` is set on their reviewer or
   account. They must have pressed Start in that chat once, or Telegram refuses the message.
 - **Phone:** `pager.phone: twilio` places a call that reads the page out; pressing any key acknowledges it (the call's
   acknowledgment URL carries a token only that call had). `pager.phone: elevenlabs` calls through an ElevenLabs agent
@@ -595,7 +638,7 @@ whole team gets a `page` notice. Every page and acknowledgment is in the audit l
 
 With `features: {urgent_wake: true}` (`src/athena/urgent.py`) a customer's ticket starts a page too: while nobody who covers
 the product is on shift, a message from the last hour that reports a site down, failing payments, a security problem or
-data at risk. Jev decides (`first_look.py`); without an answer from Jev, only a few plain phrases do. Each wait of a customer
+data at risk (see [At night](FEATURES.md#at-night)). Jev decides (`first_look.py`); without an answer from Jev, only a few plain phrases do. Each wait of a customer
 pages once. When no page can start, the team gets a `risk_flag` notice instead.
 
 Pages also start three other ways: the `page_person(case_id, reason)` tool (for a risk of data loss, exposed credentials or a
