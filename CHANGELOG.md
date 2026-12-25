@@ -29,7 +29,7 @@
 
 ### Rules the team teaches, and the helpdesk's owner
 
-- **Teach a rule** from a Slack card (with `card_actions`): how replies are written, or which tickets Athena leaves alone. An Admin or the product's Lead can. The product's page lists them, with Switch off and Delete. New table `team_rules` (migration `1801_team_rules`). See [Rules the team teaches](docs/FEATURES.md#rules-the-team-teaches).
+- **Teach a rule** from a Slack card (with `card_actions`): how replies are written, or which tickets Athena leaves alone. An Admin or the product's Lead can. The product's page lists them, with Switch off and Delete. New table `team_rules` (migration `1901_team_rules`). See [Rules the team teaches](docs/FEATURES.md#rules-the-team-teaches).
 - **The helpdesk's owner counts** (`policy: {respect_helpdesk_owner: true}`, off by default): Athena writes no draft and sends no first reply on a ticket FreeScout has given to someone she doesn't know, and withdraws the drafts that wait when it goes to them.
 
 ### Only an Admin lets knowledge into a public repository

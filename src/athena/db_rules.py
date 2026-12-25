@@ -1,5 +1,5 @@
 """Rules the team taught Athena (rules.py): how replies are written, and which tickets she leaves alone. Created by
-migrations/1801_team_rules.py."""
+migrations/1901_team_rules.py."""
 
 from __future__ import annotations
 
