@@ -717,6 +717,10 @@ class Intake:
                 # someone is writing a reply in the helpdesk (only that they are, never the text): SLA nudges hold off
                 case.meta = {**(case.meta or {}), "helpdesk_draft_by": p.get("drafting_by")}
                 changes["drafting_by"] = p.get("drafting_by")
+            if assignee_known:
+                from .hands_off import owner_changed  # it imports this module
+
+                owner_changed(case, p.get("assignee"))  # a ticket given away from a card came back (features.card_actions)
             if assignee is not None and case.assignee != assignee:
                 case.assignee = changes["assignee"] = assignee
             elif assignee_known and p.get("assignee") is None and case.assignee is not None:

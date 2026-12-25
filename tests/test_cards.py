@@ -162,7 +162,7 @@ async def test_with_the_flag_off_nothing_is_stored_and_the_card_is_the_same(tmp_
     after = fake.of("chat.postMessage")[-1]
     assert len(fake.of("chat.postMessage")) == 3 and without_rows(after) == without_rows(before)
     assert [said(e) for e in rows_of(before["blocks"])[0]] == ["Approve", "Reject", "Edit in console"]
-    assert [[said(e) for e in row] for row in rows_of(after["blocks"])] == [["Approve", "Reject", "Skip"], ["More", "Edit in console"]]
+    assert [[said(e) for e in row] for row in rows_of(after["blocks"])] == [["Approve", "Redraft…", "Edit…", "Skip", "Investigate"], ["Quick rewrite", "More", "Edit in console"]]
     assert [c["ts"] for c in remembered(athena, d.id)] == ["100.0003"]
 
 
@@ -950,7 +950,7 @@ async def test_the_card_says_it_sends_itself_once_auto_send_has_decided_and_clos
     assert (update["channel"], update["ts"]) == ("CSUP", "100.0002")
     assert re.search(rf"\nSends itself at (\d+ \w+ )?{row.due_at:%H:%M}$", summary(update))
     # It can still be decided, and stopped (card_actions.py).
-    assert [said(b) for b in buttons(update)] == ["Approve", "Reject", "Skip", "Stop", "More", "Edit in console"]
+    assert [said(b) for b in buttons(update)] == ["Approve", "Redraft…", "Edit…", "Skip", "Investigate", "Stop", "Quick rewrite", "More", "Edit in console"]
     assert buttons(update)[0]["value"] == key(d)
     assert await cards.settle(athena) == 0 and len(fake.of("chat.update")) == 1  # nothing changed since: left alone
 
@@ -1048,11 +1048,13 @@ async def test_with_the_flag_off_a_card_with_everything_to_say_is_todays_card(tm
     extra = summary(on).removeprefix(summary(off)).split("\n")
     assert extra[0] == "" and extra[1].startswith("Customer was told ") and extra[2] == "Reworked from r1: Longer" and len(extra) == 3
     assert buttons(on)[0]["text"]["text"] == "Approve all 3,200 characters"
-    # Nothing else differs, but the rows of buttons (card_actions.py): what was there is still there, in its order.
+    # Nothing else differs, but the rows of buttons (card_actions.py): Redraft and Skip say what Reject meant, and the rest
+    # of what was there is still there, in its order.
     on["blocks"][0]["text"]["text"] = summary(off)
     buttons(on)[0]["text"]["text"] = "Approve"
     assert without_rows(on) == without_rows(off)
-    assert [b for b in buttons(on) if not b["action_id"].startswith("athena_card_")] == buttons(off)
+    assert [b for b in buttons(on) if not b["action_id"].startswith("athena_card_")] == [
+        b for b in buttons(off) if b["action_id"] != "athena_reject"]
 
 
 # ----- contact details in one person's own DM (a setting, not the flag) -----------------------------------------------
@@ -1293,7 +1295,7 @@ async def test_the_approve_button_names_the_full_length_when_the_card_was_cut(tm
     d = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body="Hi Priya. " * 320, case_id=case_id))
     card = fake.of("chat.postMessage")[-1]
     assert "truncated" in card["blocks"][1]["text"]["text"]
-    assert [said(b) for b in buttons(card)] == ["Approve all 3,200 characters", "Reject", "Skip", "More", "Edit in console"]
+    assert [said(b) for b in buttons(card)] == ["Approve all 3,200 characters", "Redraft…", "Edit…", "Skip", "Investigate", "Quick rewrite", "More", "Edit in console"]
     assert buttons(card)[0]["value"] == key(d)
 
     described = athena.dispatcher.describe(d)

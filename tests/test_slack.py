@@ -507,12 +507,14 @@ async def test_a_reply_card_has_the_new_rows_within_slacks_limits(tmp_path):
     key = f"{d.id}:{d.revision}:{d.content_hash[:16]}"
     card = fake.of("chat.postMessage")[-1]
     one, two = rows_of(card["blocks"])
-    assert [said(e) for e in one] == ["Approve", "Reject", "Skip"]
-    assert [(e["action_id"], e["value"]) for e in one] == [("athena_approve", key), ("athena_reject", key), ("athena_card_skip", key)]
-    assert [said(e) for e in two] == ["More", "Edit in console"]
-    more = two[0]
+    assert [said(e) for e in one] == ["Approve", "Redraft…", "Edit…", "Skip", "Investigate"]
+    assert [(e["action_id"], e["value"]) for e in one] == [("athena_approve", key), ("athena_card_redraft", key),
+                                                             ("athena_card_edit", key), ("athena_card_skip", key),
+                                                             ("athena_card_dig", key)]
+    assert [said(e) for e in two] == ["Quick rewrite", "More", "Edit in console"]
+    more = two[1]
     assert (more["type"], more["action_id"]) == ("static_select", "athena_card_more")
-    assert [g["label"]["text"] for g in more["option_groups"]] == ["Snooze"]
+    assert [g["label"]["text"] for g in more["option_groups"]] == ["Snooze", "No reply needed"]
     assert [(o["text"]["text"], o["value"]) for o in more["option_groups"][0]["options"]] == [
         ("1 hour", f"snooze_1h|{key}"), ("3 hours", f"snooze_3h|{key}"), ("Tomorrow 11:00", f"snooze_tomorrow|{key}")]
     within_slacks_limits(card["blocks"])
@@ -521,12 +523,12 @@ async def test_a_reply_card_has_the_new_rows_within_slacks_limits(tmp_path):
     link = {"url": "https://desk.example.com/conversation/4821", "label": "#4821", "title": "FreeScout"}
     long = {**athena.dispatcher.describe(d), "case_link": link, "revision": 9999, "content_hash": "f" * 64}
     blocks = bot.blocks(long)
-    assert [said(e) for e in rows_of(blocks)[1]] == ["More", "Edit in console", "FreeScout #4821"]
+    assert [said(e) for e in rows_of(blocks)[1]] == ["Quick rewrite", "More", "Edit in console", "FreeScout #4821"]
     within_slacks_limits(blocks)
 
 
-@pytest.mark.parametrize("what", ["a tool action", "a level 5 reply", "a proposal to close without a reply", "an acknowledgment",
-                                  "a draft on no ticket", "a reply on Athena's own work"])
+@pytest.mark.parametrize("what", ["a tool action", "a level 5 reply", "an acknowledgment", "a draft on no ticket",
+                                  "a reply on Athena's own work"])
 async def test_every_other_card_keeps_todays_row(tmp_path, what):
     athena, bot, fake = build(tmp_path, features={"card_actions": True})
     case_id = (await athena.ingest(message_event())).case_id
@@ -539,7 +541,6 @@ async def test_every_other_card_keeps_todays_row(tmp_path, what):
         "a tool action": {"kind": "action", "body": "Restart the shop", "case_id": case_id, "required_level": 4,
                           "action": {"tool": "restart_site", "input": {"site": "shop"}}},
         "a level 5 reply": {"kind": "reply", "body": "Your data is deleted.", "case_id": case_id, "required_level": 5},
-        "a proposal to close without a reply": {"kind": "no_reply", "body": "Close without a reply: spam.", "case_id": case_id},
         "an acknowledgment": {"kind": "ack", "body": "We have your message.", "case_id": case_id, "required_level": 3},
         "a draft on no ticket": {"kind": "reply", "body": "A reply that belongs to no ticket."},
         "a reply on Athena's own work": {"kind": "reply", "body": "Noted.", "case_id": own_id},

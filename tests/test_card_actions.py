@@ -122,15 +122,15 @@ async def sending_itself(tmp_path: Any) -> tuple[Athena, Any, FakeSlack, str, Dr
 async def test_stop_is_on_the_card_only_while_the_reply_is_scheduled_to_send_itself(tmp_path):
     athena, bot, fake, case_id, d = await sending_itself(tmp_path)
     first = fake.of("chat.postMessage")[-1]  # posted before auto-send looked at the draft
-    assert [said(e) for e in rows_of(first["blocks"])[0]] == ["Approve", "Reject", "Skip"]
+    assert [said(e) for e in rows_of(first["blocks"])[0]] == ["Approve", "Redraft…", "Edit…", "Skip", "Investigate"]
     shown = fake.of("chat.update")[-1]
     one, two = rows_of(shown["blocks"])
-    assert [said(e) for e in one] == ["Approve", "Reject", "Skip", "Stop"] and [said(e) for e in two] == ["More", "Edit in console"]
-    assert (one[3]["action_id"], one[3]["value"]) == (STOP, key(d))
+    assert [said(e) for e in one] == ["Approve", "Redraft…", "Edit…", "Skip", "Investigate", "Stop"] and [said(e) for e in two] == ["Quick rewrite", "More", "Edit in console"]
+    assert (one[5]["action_id"], one[5]["value"]) == (STOP, key(d))
 
 
 def test_every_button_and_choice_of_the_card_has_something_it_does():
-    for row in slack_cards.layout():
+    for row in slack_cards.layout() + slack_cards.layout("no_reply"):
         for item in row:
             if isinstance(item, slack_cards.Press):
                 assert item.action in card_actions.ACTIONS and item.action.startswith(card_actions.PREFIX)
@@ -261,7 +261,7 @@ async def test_after_skip_on_a_follow_ups_card_the_next_follow_up_is_not_drafted
     (first,) = follow_ups(athena, case_id)
     assert (first.status, first.meta["stage"]) == ("pending", 1)
     card = fresh_ts(fake)
-    assert [said(e) for e in rows_of(fake.of("chat.postMessage")[-1]["blocks"])[0]] == ["Approve", "Reject", "Skip"]
+    assert [said(e) for e in rows_of(fake.of("chat.postMessage")[-1]["blocks"])[0]] == ["Approve", "Redraft…", "Edit…", "Skip", "Investigate"]
     await press(bot, "ULEAD", "skip", first, ts=card)  # Lena checks in with the customer herself
     assert line_of(updates_of(fake, card)[-1]) == SKIPPED and status(athena, first) == "superseded"
 
@@ -400,7 +400,7 @@ async def test_snooze_keeps_the_draft_stops_its_automatic_send_and_brings_the_ca
     fresh = fake.of("chat.postMessage")[-1]  # a new card, in the ticket's thread, for the same revision
     assert len(fake.of("chat.postMessage")) == posted + 1 and fresh["thread_ts"] == "100.0001"
     assert buttons(fresh)[0]["value"] == key(d) and summary(fresh).endswith(f"\n{STOPPED}")
-    assert [said(e) for e in rows_of(fresh["blocks"])[0]] == ["Approve", "Reject", "Skip"]  # nothing is scheduled any more
+    assert [said(e) for e in rows_of(fresh["blocks"])[0]] == ["Approve", "Redraft…", "Edit…", "Skip", "Investigate"]  # nothing is scheduled any more
     assert [c["ts"] for c in remembered(athena, d.id)] == [fresh_ts(fake)]
     assert athena.db.kv_items(hands_off.NS) == {} and athena.db.kv_items(card_actions.SNOOZE_NS) == {}
     (ended,) = audits(athena, "case.snooze_ended")
@@ -563,7 +563,7 @@ async def test_stop_cancels_the_scheduled_send_and_the_card_says_so(tmp_path):
     assert (send.status, send.decided_by, send.reason) == ("cancelled", "lead", "stopped from slack")
     update = fake.of("chat.update")[-1]  # the same card stays, and can still be decided
     assert update["ts"] == "100.0002" and summary(update).endswith(f"\n{STOPPED}") and "Sends itself" not in summary(update)
-    assert [said(e) for e in rows_of(update["blocks"])[0]] == ["Approve", "Reject", "Skip"] and buttons(update)[0]["value"] == key(d)
+    assert [said(e) for e in rows_of(update["blocks"])[0]] == ["Approve", "Redraft…", "Edit…", "Skip", "Investigate"] and buttons(update)[0]["value"] == key(d)
     assert status(athena, d) == "pending" and len(remembered(athena, d.id)) == 1 and whispers(fake) == []
     (row,) = audits(athena, "autosend.cancelled")
     assert (row.actor, row.detail["note"]) == ("lead", "stopped from slack")
@@ -726,7 +726,7 @@ async def test_a_press_on_a_card_the_tick_had_given_up_still_changes_that_card(t
     await press(bot, "ULEAD", what, d)
     (update,) = updates_of(fake)[before:]  # the card that was pressed says what happened, like any other
     if what == "stop":
-        assert summary(update).endswith(f"\n{STOPPED}") and [said(e) for e in rows_of(update["blocks"])[0]] == ["Approve", "Reject", "Skip"]
+        assert summary(update).endswith(f"\n{STOPPED}") and [said(e) for e in rows_of(update["blocks"])[0]] == ["Approve", "Redraft…", "Edit…", "Skip", "Investigate"]
         assert [c["ts"] for c in remembered(athena, d.id)] == ["100.0002"]  # its draft waits: the tick keeps it up to date again
     else:
         assert re.fullmatch(SKIPPED if what == "skip" else SNOOZED, line_of(update)) and remembered(athena, d.id) == []

@@ -249,7 +249,7 @@ FEATURES: dict[str, str] = {
     "slack_knowledge_first": "Slack and Mattermost: a question a verified knowledge entry answers gets that entry, named as such; the AI runs only when none does",
     "slack_teach": "Slack and Mattermost: a Teach Athena button under Athena's answers proposes the answer as internal knowledge, for a person to verify",
     "slack_ask_budget": "Slack and Mattermost: each person's asks are also bounded by what they cost in a day (the connector's ask_cost_per_day_usd, 2.00 by default), read from the model-call ledger",
-    "card_actions": "Approval cards in chat keep up with their draft (they close when it is decided elsewhere, and say what the customer was told), and Slack cards get Redraft, Edit, Skip, Investigate, quick rewrites and a More menu.",
+    "card_actions": "Approval cards in chat keep up with their draft (they close when it is decided elsewhere, and say what the customer was told), and Slack cards get Redraft, Edit, Skip, Investigate, quick rewrites and a More menu; Telegram cards get the ones that need no form.",
 }
 
 # What each feature needs on this install before it can do anything (readiness.py says it in words, Settings shows it).
@@ -317,7 +317,7 @@ FEATURE_NEEDS: dict[str, tuple[str, ...]] = {
     "slack_knowledge_first": ("connector:slack|connector:mattermost", "knowledge"),
     "slack_teach": ("connector:slack|connector:mattermost",),
     "slack_ask_budget": ("connector:slack|connector:mattermost", "feature:model_ledger"),
-    "card_actions": ("connector:slack|connector:mattermost|connector:discord",),
+    "card_actions": ("connector:slack|connector:mattermost|connector:discord|connector:telegram",),
 }
 
 

@@ -1,7 +1,8 @@
 """One gate for "Athena leaves this ticket alone" (`features: {card_actions: true}`, off by default).
 
 A person can tell Athena, from an approval card, to leave a ticket alone (card_actions.py): Skip means "I'll handle
-this one myself", Snooze means "not now". What they said is a hold on the case, and everything that would act on the
+this one myself", Snooze means "not now", "Leave open, no reply" means nothing needs saying, and "Someone else in
+FreeScout" means a person Athena doesn't know has it. What they said is a hold on the case, and everything that would act on the
 ticket by itself asks `reason` first:
 
 - the loop: a held case leaves the queue like one nobody waits on (`sift`, Athena._worth_working);
@@ -24,7 +25,10 @@ When a hold ends (REASONS, one line each):
   sends by itself. When nobody was waiting (a follow-up was skipped), it ends once anything has gone out to the
   customer since. Also after SKIP_KEEP.
 - snooze: at its time, or as soon as the customer writes again.
+- no_reply: as soon as the customer writes again.
+- assigned: when the conversation is no longer that person's in the helpdesk (`owner_changed`), or after ASSIGNED_KEEP.
 - any hold: when the case is closed, or when a person lifts it (`lift`, audited as case.hold_lifted).
+When an "assigned" hold ends, the case's note of who has it (HELPDESK_ASSIGNEE) goes with it.
 A hold that has ended is let go of by whoever asks next. With the flag off no hold counts and none is touched.
 
 Kept in kv namespace "hands_off", one entry per case: {"why", "by", "at", "until", "wait", "waiting"}, and "told" once
@@ -51,6 +55,9 @@ if TYPE_CHECKING:
 FLAG = "card_actions"  # the flag of cards.py and card_actions.py: the holds come from the card's buttons
 NS = "hands_off"
 SKIP_KEEP = timedelta(days=7)  # a skip nobody followed up on ends by itself
+ASSIGNED_KEEP = timedelta(days=7)  # and so does a ticket that was given to someone in the helpdesk
+# On a case (meta): who it was given to in the helpdesk from a card, someone Athena doesn't know: {"id", "name"}.
+HELPDESK_ASSIGNEE = "helpdesk_assignee"
 
 
 @dataclass(frozen=True)
@@ -81,10 +88,32 @@ def _snooze_over(case: Case, entry: dict[str, Any], at: datetime) -> bool:
     return until is None or at >= until or _this_wait(case) != entry.get("wait")
 
 
+def _no_reply_over(case: Case, entry: dict[str, Any], at: datetime) -> bool:
+    from .runtime import _this_wait  # it imports this module
+
+    return _this_wait(case) != entry.get("wait")
+
+
+def _assigned_over(case: Case, entry: dict[str, Any], at: datetime) -> bool:
+    since = parse_time(entry.get("at"))
+    return since is None or at - since > ASSIGNED_KEEP or not (case.meta or {}).get(HELPDESK_ASSIGNEE)
+
+
+def owner_changed(case: Case, owner: dict[str, Any] | None = None) -> None:
+    """Whoever owns the conversation in the helpdesk now is `owner` ({"external_user_id", ...}, None for nobody, or for
+    someone who took it on in Athena). A ticket that was given to someone Athena doesn't know (HELPDESK_ASSIGNEE) and is
+    no longer theirs loses that note, and with it the hold. In the caller's session."""
+    kept = (case.meta or {}).get(HELPDESK_ASSIGNEE)
+    if kept and str((owner if isinstance(owner, dict) else {}).get("external_user_id") or "") != str(kept.get("id")):
+        case.meta = {k: v for k, v in (case.meta or {}).items() if k != HELPDESK_ASSIGNEE}
+
+
 # Every reason a case can be held for. A new reason is one more line here.
 REASONS: dict[str, Reason] = {
     "skip": Reason(_skip_over, "{name} said they handle this ticket themselves.", handled=True),
     "snooze": Reason(_snooze_over, "{name} snoozed this ticket until {until}."),
+    "no_reply": Reason(_no_reply_over, "{name} said this ticket needs no reply.", handled=True),
+    "assigned": Reason(_assigned_over, "{name} assigned this ticket to someone else in the helpdesk.", handled=True),
 }
 
 
@@ -107,6 +136,15 @@ def release(athena: Athena, case_id: str) -> None:
         s.execute(delete(KV).where(KV.namespace == NS, KV.key == case_id))
 
 
+def _forget_assignee(athena: Athena, case_id: str, entry: Any) -> None:
+    """A hold that has ended was for a ticket given to someone in the helpdesk: the note of who has it goes too."""
+    if not isinstance(entry, dict) or entry.get("why") != "assigned":
+        return
+    with athena.db.session() as s:
+        if (case := s.get(Case, case_id)) is not None:
+            owner_changed(case)
+
+
 def held(athena: Athena, case: Case, at: datetime | None = None) -> dict[str, Any] | None:
     """The hold on this case now, as it is kept ({"why", "by", ...}), or None when Athena does not leave the case alone.
     `case` is the case as it is now; `at` is now. A hold that has ended is let go of here."""
@@ -119,6 +157,7 @@ def held(athena: Athena, case: Case, at: datetime | None = None) -> dict[str, An
     kind = REASONS.get(why) if isinstance(why, str) else None  # an entry nobody can read holds nothing
     if kind is None or case.status == "closed" or kind.over(case, entry, at or now()):
         release(athena, case.id)
+        _forget_assignee(athena, case.id, entry)
         return None
     return entry
 
@@ -151,6 +190,7 @@ def lift(athena: Athena, case_id: str, by: str, *, via: str = "") -> bool:
     with athena.db.session() as s:  # only the one that takes the entry away writes the row, also when two ask at once
         if not s.execute(delete(KV).where(KV.namespace == NS, KV.key == case_id)).rowcount:
             return False
+    _forget_assignee(athena, case_id, entry)
     athena.db.audit(athena.config.organization_id, by, "case.hold_lifted", case_id, why=entry.get("why"), held_by=entry.get("by"),
                     **({"via": via} if via else {}))
     return True

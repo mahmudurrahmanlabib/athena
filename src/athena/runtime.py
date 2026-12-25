@@ -946,7 +946,7 @@ class Athena:
             rework.give(ctx, asked)
         task = self._case_task(case_id, reason, work=work)
         if run_env is None:  # the team's AI: Sonnet drafts, Opus takes heavy cases (features.model_routing)
-            model_id = self._route(ctx, "draft", case_id, current=model_id) or model_id
+            model_id = self._route(ctx, "draft", case_id, deep_triage=rework.wants_deep(asked), current=model_id) or model_id
         try:
             result = await self._guarded_run(f"case:{case_id}", task, ctx, listener=listener, case_id=case_id,
                                              model_id=model_id, run_env=run_env)
@@ -1050,6 +1050,7 @@ class Athena:
             if s.get(Case, case_id) is not None:
                 s.add(Message(case_id=case_id, direction="internal", author="athena", body=f"No draft: {words}"))
         self.db.audit(self.config.organization_id, person, "case.draft_failed", case_id, reason=words[:300])
+        await rework.broke_off(self, case_id)  # a draft someone asked to look deeper into gets its card back
         if listener is not None:
             await listener.text(words)
 

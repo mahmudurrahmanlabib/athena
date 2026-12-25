@@ -838,3 +838,29 @@ async def test_after_a_rework_the_customer_overtook_a_run_that_writes_nothing_is
     assert (audit.case_id, audit.detail) == (case_id, {"draft_id": old.id, "asked_by": "agent"})
     await athena.work_case(case_id)  # the next one ends the same way: nobody is told twice
     assert no_draft_notices(athena) == [said] and WROTE_SINCE in assignment(tasks[2])
+
+
+async def test_a_customer_who_writes_after_the_draft_was_made_leaves_the_ticket_on_the_queue(athena, monkeypatch):
+    case_id = (await athena.ingest(message_event())).case_id
+
+    async def run(task: str, *, ctx: ToolContext, **_: Any) -> RunResult:
+        out = await athena.toolbox.call("draft_reply", {"case_id": case_id, "body": "Try clearing the cache."}, ctx)
+        assert not out.is_error, out.content
+        await athena.ingest(message_event("It also fails on my phone.", key="m2"))  # intake sets the draft aside itself
+        return RunResult(text="", stop_reason="end_turn")
+
+    monkeypatch.setattr(athena.brain, "run", run)
+    await athena.draft_for(case_id, "agent")
+    assert replies(athena, case_id) == []
+    with athena.db.session() as s:
+        assert s.get(Case, case_id).needs_attention  # nobody has read their second message yet
+
+
+async def test_of_two_runs_given_one_instruction_the_one_that_drafts_uses_it_up_whichever_ends_first(athena):
+    case_id, old = await rejected(athena)
+    given = rework.pending(athena, case_id)
+    assert not await rework.after_run(athena, case_id, given, RunResult(text="Nothing.", stop_reason="end_turn"), [old.id])
+    assert rework.pending(athena, case_id)["tried"]
+    athena.dispatcher.create_draft(kind="reply", body="Shorter.", case_id=case_id, meta={"rework_of": old.id})
+    assert await rework.after_run(athena, case_id, given, RunResult(text="", stop_reason="end_turn"), [old.id])
+    assert rework.pending(athena, case_id) is None

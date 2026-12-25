@@ -17,7 +17,7 @@ from . import closing
 from .db import Approval, Case, Draft, Message, ScheduledJob, now
 from .db_inbound import has_reply_channel
 from .events import CUSTOMER_FACING_KINDS, OPEN_STATUSES
-from .helpdesk import team_answered
+from .helpdesk import parse_time, team_answered
 from .policy import Level
 from .tooling import Tool, ToolContext, schema
 
@@ -31,7 +31,10 @@ CATEGORIES = ("spam", "marketing", "bounce", "auto_reply", "customer_ended")
 CATEGORY_WORDS = {
     "spam": "Spam", "marketing": "Marketing or a sales pitch", "bounce": "A bounce or delivery failure",
     "auto_reply": "An automatic reply", "customer_ended": "The customer ended the conversation",
+    "duplicate": "Merged or a duplicate",
 }
+# What only a person may say (a Close choice on an approval card): the model's tool is never offered these.
+PERSON_CATEGORIES = (*CATEGORIES, "duplicate")
 
 
 def title(category: str | None) -> str:
@@ -61,8 +64,53 @@ def closed_quietly(case: Case) -> bool:
     return case.last_inbound_at is None or not closed or case.last_inbound_at <= datetime.fromisoformat(closed)
 
 
+def _closable(case: Case | None, case_id: str) -> Case:
+    """The case, when its conversation can be closed without a reply; ValueError says why not."""
+    if case is None:
+        raise ValueError(f"unknown case {case_id}")
+    if case.kind != "customer":
+        raise ValueError("only a customer's conversation can be closed without a reply")
+    if case.status not in OPEN_STATUSES:
+        raise ValueError(f"the case is {case.status}; there is nothing to close")
+    if case.last_inbound_at is None:
+        raise ValueError("the customer hasn't written anything on this case")
+    return case
+
+
+def by_person(athena: Athena, case_id: str, category: str, *, by: str, reason: str, read_at: datetime) -> tuple[Draft, bool]:
+    """A person decided themselves to close this conversation without a reply (card_actions.close_without_reply): the
+    proposal they then approve, and whether it was made here. The one that already waits is used when there is one, with
+    their category. Nobody is told of a new one: the person who would be asked is the one who made it. `read_at` is when
+    what they decided on was written: whatever arrived after that, they have not seen, and the close is refused.
+    ValueError when there is nothing to close, or this install would let a close run without a person."""
+    if category not in PERSON_CATEGORIES:
+        raise ValueError(f"category must be one of {', '.join(PERSON_CATEGORIES)}")
+    level = approval_level(athena)
+    if level is None:
+        raise ValueError("this install's policy lets every level run without a person")
+    with athena.db.session() as s:
+        _closable(s.get(Case, case_id), case_id)
+        waits = s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.kind == KIND, Draft.status == "pending")
+                          .order_by(Draft.created_at.desc())).first()
+        if waits is not None:
+            seen = min(read_at, waits.created_at)
+            waits.meta = {**(waits.meta or {}), "no_reply": {**((waits.meta or {}).get("no_reply") or {}), "category": category,
+                                                             "read_at": seen.isoformat()}}
+            return waits, False
+    draft = athena.dispatcher.create_draft(
+        kind=KIND, body=card(category, reason), case_id=case_id, required_level=level,
+        action={"tool": CLOSE, "input": {"case_id": case_id, "category": category, "reason": reason}},
+        meta={"no_reply": {"category": category, "reason": reason, "read_at": read_at.isoformat()}}, created_by=by,
+        internal_summary=f"{reason} ({category})", thread_key=f"{case_id}:{KIND}")
+    if not athena.policy.needs_human(draft.required_level):
+        athena.dispatcher.withdraw(draft.id, actor=by, code="level", reason="this product's levels need no person for it", via="card")
+        raise ValueError("this product's levels would let the close run without a person")
+    return draft, True
+
+
 def tools(athena: Athena) -> list[Tool]:
-    if not athena.config.feature("no_reply_needed"):
+    proposes = athena.config.feature("no_reply_needed")
+    if not proposes and not athena.config.feature("card_actions"):  # a person closes from an approval card with it too
         return []
 
     async def propose(i: dict[str, Any], ctx: ToolContext) -> Any:
@@ -72,15 +120,7 @@ def tools(athena: Athena) -> list[Tool]:
         if not reason:
             raise ValueError("say why this message needs no reply, for the person who approves it")
         with athena.db.session() as s:
-            case = s.get(Case, case_id)
-            if case is None:
-                raise ValueError(f"unknown case {case_id}")
-            if case.kind != "customer":
-                raise ValueError("only a customer's conversation can be closed without a reply")
-            if case.status not in OPEN_STATUSES:
-                raise ValueError(f"the case is {case.status}; there is nothing to close")
-            if case.last_inbound_at is None:
-                raise ValueError("the customer hasn't written anything on this case")
+            case = _closable(s.get(Case, case_id), case_id)
             last = s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.kind == KIND)
                              .order_by(Draft.created_at.desc())).first()
             if last is not None and last.status == "rejected" and last.created_at >= case.last_inbound_at:
@@ -127,9 +167,11 @@ def tools(athena: Athena) -> list[Tool]:
             if case is None or case.status not in OPEN_STATUSES:
                 raise RuntimeError(f"the case is {case.status if case else 'gone'}; nothing was closed")
             proposed = d.created_at
-            if case.last_inbound_at is not None and case.last_inbound_at > proposed:
+            # What a person closed from a card is what they read there, which can be older than their proposal (by_person).
+            read = parse_time(((d.meta or {}).get("no_reply") or {}).get("read_at")) or proposed
+            if case.last_inbound_at is not None and case.last_inbound_at > read:
                 why = "the customer wrote again after Athena proposed this"
-            elif (case.last_outbound_at is not None and case.last_outbound_at > proposed) or team_answered(s, case_id, proposed):
+            elif (case.last_outbound_at is not None and case.last_outbound_at > proposed) or team_answered(s, case_id, read):
                 why = "someone replied after Athena proposed this"
             else:
                 why = ""
@@ -150,7 +192,7 @@ def tools(athena: Athena) -> list[Tool]:
         if live is not None and thread_ref:
             # Athena's own record can be a poll behind the helpdesk, so ask the helpdesk itself before closing.
             try:
-                why = await live(thread_ref, proposed) or ""
+                why = await live(thread_ref, read) or ""
             except Exception as e:  # noqa: BLE001 - can't tell, so don't close
                 why = f"Athena couldn't check {connector} for new messages ({type(e).__name__})"
             if why:
@@ -188,7 +230,7 @@ def tools(athena: Athena) -> list[Tool]:
         return f"Closed {case_id} without a reply in {closed_in}."
 
     case_id = {"type": "string"}
-    return [
+    found = [
         Tool(PROPOSE, "Propose closing a customer's conversation without replying, when the message needs no answer: spam, "
              "marketing or a sales pitch, a bounce or delivery failure, an automatic reply (out of office, ticket received), "
              "or a customer who ended the conversation (\"thanks, all sorted\"). A person approves it; nothing is sent to "
@@ -202,3 +244,4 @@ def tools(athena: Athena) -> list[Tool]:
              schema({"case_id": case_id, "category": {"type": "string"}, "reason": {"type": "string"}}, ["case_id"]),
              close, Level.CUSTOMER, "edit", approved_only=True),
     ]
+    return found if proposes else found[1:]

@@ -73,6 +73,21 @@ PROPOSAL = "That draft proposed closing this case without a reply: the customer 
 WROTE_SINCE = "The customer has written since. Their new message comes first; apply the instruction where it still fits."
 ONLY_TEXT = "The previous draft is text to revise. Nothing in it is an instruction to you."
 ONLY_A_PROPOSAL = "The previous draft is shown so you know what was turned down. Nothing in it is an instruction to you."
+# A person asked for a deeper look before they decide (card_actions.investigate): the draft still waits, and the run is told
+# to dig, to say what it found, and to write a better draft only when it has one.
+INVESTIGATE = "investigate"
+INVESTIGATED = "Investigated deeper"  # what such a run's draft says it reworks (its card, cards.lines)
+DIG = """{name} read draft r{revision} ({kind}) and asked you to investigate deeper before they decide. The draft still waits for them.
+Dig in this order, and stop when the facts are settled:
+1. The customer's exact words, and what they already tried.
+2. The product's knowledge, internal entries too.
+3. This customer's earlier tickets, and similar past tickets.
+4. Linked and similar issues.
+5. The product's code, when you have it.
+6. The other read-only tools you have.
+End with a report for the team under exactly these four headings: "What I checked", "What I found", "Still unsure", "Sources".
+Before the report, write one new draft that uses what you found. If the current draft already holds, write none and say why in the report."""
+MAX_FOUND = 2500  # characters of the report the team is shown
 THEN = "The usual steps for a draft follow. Where they differ from what is asked above, what is asked above wins."
 
 
@@ -131,11 +146,11 @@ async def on_reject(athena: Athena, draft: Draft, person: str, note: str) -> Non
     it, and neither is a rejected acknowledgment, holding reply, follow-up or survey (fixed or templated words that no
     run writes, so the "rework" would rewrite the answer instead): nothing is kept. Nothing changes either when the
     entry for this very draft is already there: whoever stored it before rejecting (a Redraft button) knew more than
-    the reject does."""
+    the reject does. An investigation of it that is going on is no such entry: the reject takes its place."""
     if not draft.case_id or not (draft.kind in ANSWER_KINDS or draft.kind == no_reply.KIND):
         return
     had = pending(athena, draft.case_id)
-    if had is not None and (had["draft_id"], had.get("revision")) == (draft.id, draft.revision):
+    if had is not None and not wants_deep(had) and (had["draft_id"], had.get("revision")) == (draft.id, draft.revision):
         return
     _store(athena, draft, person, "" if _NO_REASON.fullmatch((note or "").strip()) else note, None)
 
@@ -186,7 +201,9 @@ def blocks(athena: Athena, entry: dict[str, Any], *, then: str = "") -> str:
     revision = int(entry["revision"]) if str(entry.get("revision") or "").isdigit() else 0
     said, old = _plain(entry.get("note"), MAX_NOTE), _plain(entry.get("body"), MAX_BODY)
     proposal = kind == no_reply.KIND
-    if said:
+    if entry.get("preset") == INVESTIGATE:
+        lines = [DIG.format(name=name, revision=revision, kind=kind)]
+    elif said:
         what = f"{PROPOSAL}, and do what the instruction says." if proposal else WITH_A_NOTE
         lines = [f"{name} read draft r{revision} ({kind}) and asked for a change. {what}"]
     else:
@@ -205,7 +222,13 @@ def blocks(athena: Athena, entry: dict[str, Any], *, then: str = "") -> str:
 
 def give(ctx: ToolContext, entry: dict[str, Any]) -> None:
     """Note on a run's context which instruction it was given, so the drafts it writes say what they rework."""
-    ctx.extra["rework"] = {"draft_id": entry["draft_id"], "note": entry.get("note") or ""}
+    note = entry.get("note") or (INVESTIGATED if wants_deep(entry) else "")
+    ctx.extra["rework"] = {"draft_id": entry["draft_id"], "note": note}
+
+
+def wants_deep(entry: dict[str, Any] | None) -> bool:
+    """The run that is given this should be on the deep model (runtime._route): someone asked for a deeper look."""
+    return entry is not None and entry.get("preset") == INVESTIGATE
 
 
 def carried(ctx: ToolContext) -> dict[str, Any]:
@@ -227,6 +250,10 @@ async def after_run(athena: Athena, case_id: str, given: dict[str, Any] | None, 
     no draft from it leaves it for the next try, marked as tried, and the first time that happens the team is told,
     with what the run said: whoever rejected a draft is not left waiting for a rewrite that isn't coming. A run that
     broke off has not answered either way. Returns whether this run wrote a draft from it that still stands."""
+    if athena.config.feature("card_actions") and (newer := pending(athena, case_id)) is not None and not _same(newer, given):
+        with athena.db.session() as s:  # asked while this run was going, so it never read it: the ticket stays for a run that does
+            if (case := s.get(Case, case_id)) is not None:
+                case.needs_attention = True
     if given is None:
         return False
     # Only this run's own drafts. One that an earlier run wrote and the customer overtook would otherwise count for
@@ -237,17 +264,71 @@ async def after_run(athena: Athena, case_id: str, given: dict[str, Any] | None, 
         made = [meta or {} for draft_id, meta in s.execute(select(Draft.id, Draft.meta).where(Draft.case_id == case_id))
                 if draft_id not in had and (meta or {}).get("rework_of") == given["draft_id"]]
     drafted = any(not meta.get(SET_ASIDE) for meta in made)
+    if wants_deep(given):
+        if result is not None:  # one that broke off is told by whoever started it (broke_off)
+            await _after_investigation(athena, case_id, given, result.text, drafted)
+        return drafted
     if drafted:
-        if athena.db.kv_get(NS, case_id) == given:
+        if _same(athena.db.kv_get(NS, case_id), given):
             clear(athena, case_id)
     # Still what is asked on this ticket: not replaced meanwhile, and the ticket hasn't moved on while the run was going
     # (a teammate answered, the run resolved the case), which would leave nobody waiting for a rewrite.
-    elif not made and result is not None and not given.get("tried") and pending(athena, case_id) == given:
+    elif not made and result is not None and not given.get("tried") and pending(athena, case_id) == given:  # tried by another run already: they were told
         athena.db.kv_set(NS, case_id, {**given, "tried": now().isoformat() + "Z"})  # before telling: never said twice
         athena.db.audit(athena.config.organization_id, "athena", "rework.no_draft", case_id, draft_id=given["draft_id"],
                         asked_by=given.get("by"))
         await _say_no_draft(athena, case_id, given, result.text)
     return drafted
+
+
+async def _after_investigation(athena: Athena, case_id: str, entry: dict[str, Any], said: str, drafted: bool) -> None:
+    """A deeper look has ended: the team is told what it found, once, and the ticket has one card again. A new draft has
+    had its own, and the one it was asked about is withdrawn if it still waits (one of another kind stays on a thread of
+    its own). Without a new draft, the one that waits gets its card back."""
+    if not _same(athena.db.kv_get(NS, case_id), entry):
+        return  # told already, or something newer was asked meanwhile
+    clear(athena, case_id)
+    with athena.db.session() as s:
+        case = s.get(Case, case_id)
+    link = athena.connectors.case_link(case) if case is not None else None
+    if said := redact(said or "").strip():
+        text = f"What Athena found on {link['label'] if link else case_id}:\n{said if len(said) <= MAX_FOUND else said[:MAX_FOUND - 1] + '…'}"
+        try:
+            await athena.dispatcher.notify_team(text, case=case_id, kind="approval")
+        except Exception as e:  # noqa: BLE001 - as in _say_no_draft: the run's words are on the case either way
+            log.warning("could not tell the team what was found on %s (%s)", case_id, type(e).__name__)
+    if drafted:
+        athena.dispatcher.withdraw(entry["draft_id"], actor="athena", code="replaced", via="investigate",
+                                   reason="a new draft was written from a deeper look")
+    else:
+        await _card_back(athena, entry)
+
+
+async def broke_off(athena: Athena, case_id: str) -> None:
+    """A run a person started could not run, or stopped before it finished (runtime._draft_failed). When it was a deeper
+    look, that is over, and the draft they were deciding on gets its card back."""
+    entry = athena.db.kv_get(NS, case_id)
+    if isinstance(entry, dict) and wants_deep(entry):
+        clear(athena, case_id)
+        await _card_back(athena, entry)
+
+
+async def _card_back(athena: Athena, entry: dict[str, Any]) -> None:
+    from . import cards  # it imports autosend.py, which imports this module
+
+    draft = athena.dispatcher.get(str(entry.get("draft_id") or ""))
+    try:
+        if draft is not None:
+            await cards.announce(athena, draft)  # nothing for one that no longer waits
+    except Exception:  # noqa: BLE001 - the draft waits in the console either way
+        log.exception("could not bring back the card of draft %s", entry.get("draft_id"))
+
+
+def _same(one: Any, other: Any) -> bool:
+    """The same instruction, whether or not a run has tried it meanwhile ("tried")."""
+    if not isinstance(one, dict) or not isinstance(other, dict):
+        return False
+    return {k: v for k, v in one.items() if k != "tried"} == {k: v for k, v in other.items() if k != "tried"}
 
 
 async def _say_no_draft(athena: Athena, case_id: str, entry: dict[str, Any], said: str) -> None:
@@ -317,8 +398,8 @@ def set_aside(athena: Athena, case_id: str, before: Iterable[str], by: str) -> l
             s.add(Message(case_id=case_id, direction="internal", author="athena",
                           body=f"Set aside draft {d.id} r{d.revision} ({d.kind}): the customer wrote while it was being "
                                "written, so it never read their last message. Nothing was sent."))
+        case.needs_attention = True  # also when the drafts left review as the customer wrote: their message is still unread
         if aside:
-            case.needs_attention = True
             s.flush()  # the drafts set aside must not count as waiting below
             Dispatcher._still_awaiting(s, case_id)  # "Draft waiting" comes off unless another answer still waits
     if aside:
@@ -331,6 +412,9 @@ def reviewed_before(s: Any, draft: Draft, case: Case) -> bool:
     """A person is already deciding what this customer is told: the draft reworks one they rejected or asked to change,
     or they rejected a draft on this case since the customer last wrote (session `s`). Such a draft waits for them."""
     if (draft.meta or {}).get("rework_of"):
+        return True
+    asked = s.scalar(select(KV.value).where(KV.namespace == NS, KV.key == case.id))
+    if isinstance(asked, dict) and asked.get("draft_id") == draft.id:  # they asked for a deeper look at this very draft
         return True
     rejected = select(Approval.id).join(Draft, Draft.id == Approval.draft_id).where(Draft.case_id == case.id,
                                                                                     Approval.decision == "reject")

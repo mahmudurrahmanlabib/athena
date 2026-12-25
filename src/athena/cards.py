@@ -17,6 +17,7 @@ edited, sent automatically or withdrawn kept its live Approve and Reject buttons
   the tick closes the draft's other cards and leaves that one as the click wrote it.
 - A button on a card (card_actions.py) closes the draft's cards at once with its own line, and may leave buttons on
   them (`close`); a press on a card whose draft no longer waits closes them with what became of it (`close_stale`).
+  A question, or "being done now", takes the place of the buttons for a while (`pause`), and `refresh` ends it.
 
 Kept in kv namespace "draft_cards", one entry per draft: a list of {"connector", "channel", "ts", "at"}, one per card,
 with "shows" (a mark of what the card shows, to tell when that changed) and "failures" once an update was refused.
@@ -498,6 +499,35 @@ async def close(athena: Athena, draft_id: str, outcome: str, buttons: list[Butto
         draft = athena.dispatcher.get(draft_id) if _cards(athena, draft_id) else None
         if draft is not None:  # a card closed with no words would keep its buttons, so it always gets some
             await _show(athena, draft, now(), line=outcome.strip() or "No longer waiting.", buttons=buttons)
+
+
+async def pause(athena: Athena, draft_id: str, line: str, *, buttons: list[Button] | None = None,
+                only: tuple[str, str, str] | None = None, comes_back: bool = False) -> None:
+    """Show `line` in place of the buttons on the cards of a draft that still waits, with `buttons` under it: a question
+    before something is done, or that it is being done. Nothing is decided by it, so the cards stay remembered: they
+    close with the draft like any other, and `refresh` puts their own buttons back. `only` is one card, as (connector,
+    channel, message id). With `comes_back` the tick puts the buttons back too, for work that could be cut off midway."""
+    if not enabled(athena):
+        return
+    async with _lock(draft_id):
+        draft = athena.dispatcher.get(draft_id)
+        cards = [c for c in _cards(athena, draft_id) if only is None or _key(c) == only]
+        if draft is None or draft.status != "pending" or not cards:
+            return
+        described = {**dressed(athena, athena.dispatcher.describe(draft))[0], BUTTONS: list(buttons or [])}
+        shown = set()
+        for card in cards:
+            try:
+                if not await _update(athena, card, described, line):
+                    shown.add(_key(card))
+            except _Unreachable as e:
+                log.warning("%s gave no answer (%s): its card stays as it is", card.get("connector"), e)
+        kept = []
+        for card in _cards(athena, draft_id):
+            if _key(card) in shown:
+                card = {k: v for k, v in card.items() if k != "shows"} | ({"shows": ""} if comes_back else {})
+            kept.append(card)
+        _save(athena, draft_id, kept)
 
 
 async def refresh(athena: Athena, draft_id: str, *, changed_only: bool = False) -> int:

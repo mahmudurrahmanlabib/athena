@@ -382,17 +382,9 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
         if person is None:
             raise HTTPException(422, "say who: {\"user\": <their id>}")
         try:
-            said = await owner_sla.take(athena, case_id, person.id)
+            said = await owner_sla.assign_to(athena, case_id, person.id, r.id)
         except owner_sla.SlaError as e:
-            said = str(e) if person.id == r.id else str(e).replace("your inboxes", "their inboxes")
-            raise HTTPException(409, said) from e
-        with athena.db.session() as s:
-            assignee = s.get(Case, case_id).assignee
-        if assignee != person.id:  # someone else already took it: theirs stands
-            raise HTTPException(409, said)
-        athena.db.audit(athena.config.organization_id, r.id, "case.assigned", case_id, to=person.id)
-        if person.id != r.id:
-            said = f"{person.name or person.id} owns it now." + (" Assign it to them in FreeScout too." if "FreeScout" in said else "")
+            raise HTTPException(409, str(e)) from e
         return {"said": said, "assignee": person.id}
 
     @app.post("/api/cases/{case_id}/work", status_code=202)

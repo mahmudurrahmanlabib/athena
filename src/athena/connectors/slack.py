@@ -326,6 +326,10 @@ class Slack(ChatBot):
         return WebhookReply()
 
     def check_dialog(self, callback: str, values: dict[str, str]) -> dict[str, str]:
+        from .. import card_actions  # the new card's forms (features.card_actions); it imports the dispatcher
+
+        if callback.startswith(card_actions.PREFIX):
+            return card_actions.check(callback, values)
         if self.team is not None:
             return self.team.check_dialog(callback, values)
         return {}
