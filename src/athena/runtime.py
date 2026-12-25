@@ -31,6 +31,7 @@ from . import (
     person_tools,
     product_voice,
     rework,
+    rules,
     scope,
     tool_levels,
 )
@@ -182,6 +183,7 @@ class Athena:
         self.dispatcher.level_for = self.offhours.draft_level  # the product's level (levels.for_draft), and alone mode's
         self.dispatcher.auto_actor = self.offhours.auto_actor
         self.intake.acknowledge_now = self.offhours.acknowledge_now
+        self.intake.acknowledges = lambda case_id: hands_off.acknowledges(self, case_id)
         self.dispatcher.action_executor = self.toolbox.execute_approved
         self.recheck = Rechecker(self)  # checking waiting approvals again (recheck.py)
         self.dispatcher.on_sent.append(self._after_sent)
@@ -895,6 +897,8 @@ class Athena:
         voice = product_voice.for_case(self, snapshot["case"])
         if voice:  # the team's own settings, in their own block: never mixed into the record, where customers' words are
             task += "\n\n" + product_voice.block(voice)
+        if taught := rules.writing_block(self, snapshot["case"].get("product_id")):  # features.card_actions
+            task += "\n\n" + taught
         style = self.learning.style_prompt(snapshot["case"].get("product_id"))
         if style:  # the customer-care hat, tuned to this product by its reviewers' edits (PRD R20)
             task += f"\n\n<product_style>\n{style}\n</product_style>\nWrite customer-facing drafts on this case in that style."

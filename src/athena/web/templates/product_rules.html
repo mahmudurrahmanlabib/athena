@@ -1,0 +1,22 @@
+{#- The rules the team taught Athena for one product (included by product.html; web/rules_web.py). Needs: p, team_rules. -#}
+{% import "_ui.html" as ui %}
+{% if team_rules is not none %}
+<section class="pj-stack" style="gap:8px" id="rules" aria-labelledby="rules-h">
+  {% call ui.section_head('Rules', id='rules-h') %}{% endcall %}
+  {% if team_rules %}
+  <ul class="list">
+    {% for x in team_rules %}
+    <li class="row wrap">
+      <span class="row-main">
+        <span class="row-title">{{ x.text }}</span>
+        <span class="row-meta">{{ x.kind }}{% if x.every %} · Every product{% endif %} · added by {{ x.by }} on {{ x.at }}{% if x.hits is not none %} · applied {{ x.hits }} {{ 'time' if x.hits == 1 else 'times' }}{% if x.last %}, last on {{ x.last }}{% endif %}{% endif %}</span>
+      </span>
+      <span class="row-end">{% if not x.active %}{{ ui.pill('Off') }}{% endif %}{% if x.mine %}
+        <form method="post" action="/products/{{ p.id }}/rules/{{ x.id }}/{{ 'off' if x.active else 'on' }}"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm">{{ 'Switch off' if x.active else 'Switch on' }}</button></form>
+        <form method="post" action="/products/{{ p.id }}/rules/{{ x.id }}/delete"><input type="hidden" name="token" value="{{ csrf }}"><button class="sm ghost">Delete</button></form>{% endif %}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}{{ ui.empty("No rules yet", "Teach one from an approval card: More, then Teach a rule.", "book") }}{% endif %}
+</section>
+{% endif %}

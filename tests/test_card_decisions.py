@@ -73,7 +73,7 @@ async def close(bot: Any, d: Draft, choice: str = "close_spam", user: str = "ULE
 # ----- the menu ------------------------------------------------------------------------------------------------------------
 
 
-async def test_the_more_menu_has_its_three_groups_within_slacks_limits(tmp_path):
+async def test_the_more_menu_has_its_four_groups_within_slacks_limits(tmp_path):
     athena, bot, fake, _, case_id, d = await ticket(tmp_path)
     for n in range(12):
         athena.accounts.create(email=f"p{n}@example.com", role="lead", name=f"Person {n:02} " + "x" * 80, by=CLI)
@@ -81,7 +81,7 @@ async def test_the_more_menu_has_its_three_groups_within_slacks_limits(tmp_path)
     card = fake.of("chat.postMessage")[-1]
     within_slacks_limits(card["blocks"])
     groups = menu(card)
-    assert list(groups) == ["Snooze", "No reply needed", "Assign to"]
+    assert list(groups) == ["Snooze", "No reply needed", "Assign to", "Teach a rule"]
     assert groups["No reply needed"] == ["Close: spam", "Close: merged or duplicate", "Close: nothing to answer", "Leave open, no reply"]
     named = groups["Assign to"][:-1]
     assert named[0] == "Assign to me" and len(named) == 8 and groups["Assign to"][-1] == "Someone else in FreeScout…"
@@ -288,7 +288,7 @@ async def test_giving_a_ticket_to_the_same_freescout_user_again_dismisses_the_ne
     await save(bot, "ULEAD", FORM, d, user="7")
     if lifted:
         hands_off.lift(athena, case_id, "lead")
-        assert "helpdesk_assignee" not in case(athena, case_id).meta
+        assert hands_off.held(athena, case(athena, case_id)) is None  # the hold is over; whose it is there stays known
     new = await athena.dispatcher.submit(athena.dispatcher.create_draft(kind="reply", body="Hi Priya, one more thing.", case_id=case_id))
     await save(bot, "ULEAD", FORM, new, user="7")
     assert status(athena, new) == "superseded" and hands_off.held(athena, case(athena, case_id))["why"] == "assigned"

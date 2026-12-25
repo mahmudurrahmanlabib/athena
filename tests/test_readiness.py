@@ -125,7 +125,7 @@ def test_with_every_flag_on_and_nothing_configured_each_feature_says_what_it_wai
         "slack_knowledge_first": ["a Slack or Mattermost bot connection", "knowledge for at least one product"],
         "slack_teach": ["a Slack or Mattermost bot connection"],
         "slack_ask_budget": ["a Slack or Mattermost bot connection"],
-        "card_actions": ["a Slack, Mattermost or Discord bot connection"],
+        "card_actions": ["a Slack, Mattermost, Discord or Telegram bot connection"],
         "night_reply": ["a Jev key (jev.api_key_env, OPENROUTER_API_KEY by default, in .env)"],
         "urgent_wake": ["a pager ladder (pager.ladder or pager.products.<slug>.ladder)"],
     }

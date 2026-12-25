@@ -23,7 +23,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from athena import owner_sla
+from athena import owner_sla, rules
 from athena.config import PolicyConfig
 from athena.db import AuditEvent, Case, Draft, now
 from athena.db_accounts import User
@@ -534,6 +534,24 @@ def test_no_late_ack_while_a_teammate_is_drafting(tmp_path, monkeypatch, fake):
     assert posted(fake) == []
     with athena.db.session() as s:
         assert s.get(Draft, d.id).status == "pending"
+
+
+@pytest.mark.parametrize("why", ["owner", "rule"])
+def test_no_late_ack_on_a_ticket_athena_leaves_alone(tmp_path, monkeypatch, fake, why):
+    athena, case_id = world(tmp_path, monkeypatch, fake, ack=True, live=True, owner=None)
+    if why == "owner":
+        athena.config.policy.respect_helpdesk_owner = True
+        with athena.db.session() as s:
+            s.get(Case, case_id).meta = {"helpdesk_assignee": {"id": "31", "name": "Nils"}}
+    else:
+        athena.config.features["card_actions"] = True
+        rules.add(athena, "alex", product_id=None, kind="leave_alone", text="Exports", match={"subject_contains": "export"})
+    tick(athena, WED + timedelta(minutes=61))
+    tick(athena, WED + timedelta(hours=13))
+    assert posted(fake) == []
+    with athena.db.session() as s:
+        assert s.scalars(select(Draft).where(Draft.case_id == case_id, Draft.kind == "ack")).all() == []
+        assert {a.case_id for a in s.scalars(select(AuditEvent).where(AuditEvent.action == "case.ack_skipped"))} == {case_id}
 
 
 def test_no_late_ack_after_a_helpdesk_reply(tmp_path, monkeypatch, fake):

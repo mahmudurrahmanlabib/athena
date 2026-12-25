@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import or_, select
 
-from . import owner_sla, routines
+from . import hands_off, owner_sla, routines
 from .db import KV, Case, Product, now
 from .events import OPEN_STATUSES
 
@@ -82,6 +82,8 @@ async def tick(athena: Athena, at: datetime | None = None) -> dict[str, int] | N
     default = mode_of(athena, None, off)
     candidates = [c for c in waiting if _unowned(c) and c.id not in claimed and modes.get(c.product_id or "", default) != "off"]
     by_id = {p.id: p for p in everyone}
+    # A ticket the helpdesk gave to someone else, and that Athena leaves to them, is never taken back from them.
+    candidates = [c for c in candidates if hands_off.owner_of(c) is None or hands_off.reason(athena, c, at) is None]
     for case in candidates[:BATCH]:
         mode = modes.get(case.product_id or "", default)
         full = {pid for pid, n in load.items() if n >= cap}

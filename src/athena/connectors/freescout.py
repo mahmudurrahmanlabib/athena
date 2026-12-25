@@ -316,13 +316,17 @@ def note_events(source: str, conv: dict[str, Any], after: int = 0) -> list[Inbou
 def status_event(source: str, conv: dict[str, Any], turns: list[Turn], state: dict[str, str] | None,
                  own_user: str | None = None) -> InboundEvent | None:
     """`case.status.changed` when the conversation's status, owner, number, waiting time or who is drafting a reply
-    differs from what was last reported (`state`: conversation id -> fingerprint, updated here). None when nothing
-    changed."""
+    differs from what was last reported (`state`: conversation id -> "fingerprint" or "fingerprint:chain", updated here).
+    None when nothing changed.
+
+    A conversation can return to a state it was in before (assigned by mistake, then handed back), and intake drops an
+    event whose key it has handled. So the key of every change after the first is a chain over all the changes before it:
+    the same change read again from the same `state` keeps its key, a return to an old state gets a new one."""
     assignee = conv.get("assignee")
     if isinstance(assignee, dict) and assignee.get("id") is not None:
         who = {"external_user_id": str(assignee["id"]), "email": assignee.get("email"),
                "name": " ".join(filter(None, [assignee.get("firstName"), assignee.get("lastName")])).strip()
-               or assignee.get("name") or None}
+               or assignee.get("name") or None, **({"own": True} if assignee.get("own") else {})}
     elif assignee not in (None, "", 0) and not isinstance(assignee, dict):
         who = {"external_user_id": str(assignee), "name": None, "email": None}
     else:
@@ -330,14 +334,17 @@ def status_event(source: str, conv: dict[str, Any], turns: list[Turn], state: di
     payload = {"thread_ref": str(conv["id"]), "status": conv.get("status"), "assignee": who,
                "closed_at": conv.get("closedAt"), "waiting_since": waiting_since(turns), "number": conv.get("number"),
                "drafting_by": drafting(turns, own_user)}
-    mark = hashlib.sha1(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    key = mark = hashlib.sha1(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:16]
     cid = str(conv["id"])
     if state is not None:
-        if state.get(cid) == mark:
+        before = state.get(cid)
+        if before is not None and before.partition(":")[0] == mark:
             return None
+        if before is not None:
+            key = hashlib.sha1(f"{before}>{mark}".encode()).hexdigest()[:16]
         state.pop(cid, None)  # re-insert at the end: the newest are kept when the cursor is trimmed
-        state[cid] = mark
-    return InboundEvent(event_type="case.status.changed", source=source, idempotency_key=f"status:{cid}:{mark}",
+        state[cid] = mark if before is None else f"{mark}:{key}"
+    return InboundEvent(event_type="case.status.changed", source=source, idempotency_key=f"status:{cid}:{key}",
                         payload=payload)
 
 
@@ -992,12 +999,18 @@ class FreeScout(Connector):
 
 def with_owner(conv: dict[str, Any]) -> dict[str, Any]:
     """freescout-mcp's conversation with its owner as id and name together (`assignee_id`, `assignee`), so the case gets
-    the person and not a name taken for an id. The signed-in agent's own name comes as "Mina Cole (you)"."""
+    the person and not a name taken for an id. The signed-in agent's own name comes as "Mina Cole (you)": that is Athena
+    herself in the helpdesk, so the owner is marked `own` (hands_off.follow_owner)."""
     owner = conv.get("assignee_id")
     if not isinstance(owner, int) or owner <= 0:
         return conv
     name = re.sub(r"\s*\(you\)$", "", str(conv.get("assignee") or ""))
-    return {**conv, "assignee": {"id": owner, "name": name or None}}
+    return {**conv, "assignee": {"id": owner, "name": name or None, **({"own": True} if _is_own(conv) else {})}}
+
+
+def _is_own(conv: dict[str, Any]) -> bool:
+    """Whether freescout-mcp says the signed-in agent owns this conversation: "Mina Cole (you)", or only "you"."""
+    return re.search(r"(^|\()you\)?$", str(conv.get("assignee") or "")) is not None
 
 
 def _short(e: BaseException) -> str:
@@ -1267,7 +1280,7 @@ class FreeScoutMcp(Connector):
         is, so what is written meanwhile comes in if the conversation returns to someone on the list. Returns its owner's
         name, and whether that is the signed-in agent."""
         conv = await self.call("get_conversation", {"id": int(cid)})
-        mine = re.search(r"(^|\()you\)?$", str(conv.get("assignee") or "")) is not None  # "Mina Cole (you)", or only "you"
+        mine = _is_own(conv)
         conv = with_owner(conv)
         run.read += 1
         wanted, now_with = included_assignees(self.settings), conv.get("assignee_id")

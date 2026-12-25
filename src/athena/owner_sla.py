@@ -698,6 +698,8 @@ async def _acknowledge(athena: Athena, plan: Plan) -> None:
             product_id = case.product_id
         if not routines.runs(athena.db, "ack", product_id):
             continue
+        if not hands_off.acknowledges(athena, case_id):  # its draft may be gone just because someone else has the ticket
+            continue
         if await _answered_in_helpdesk(athena, case):
             continue
         if not live:
@@ -791,7 +793,7 @@ async def take(athena: Athena, case_id: str, user_id: str) -> str:
     with athena.db.session() as s:
         row = s.get(Case, case_id)
         row.assignee, row.last_activity_at = user_id, now()
-        hands_off.owner_changed(row)  # theirs now, not the person's it was given to in the helpdesk (hands_off.py)
+        hands_off.forget_owner(row)  # theirs now, not the person's it was given to in the helpdesk (hands_off.py)
     conn = athena.connectors.get(case.connector) or athena.connectors.get(case.source)
     assign = getattr(conn, "assign", None)
     fs_user = freescout_user_id(athena.db, conn.name, user_id) if conn is not None and assign is not None else None

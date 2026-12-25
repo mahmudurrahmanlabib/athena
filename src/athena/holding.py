@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
-from . import closing, ledger, product_voice
+from . import closing, hands_off, ledger, product_voice
 from . import jev as J
 from .db import AgentRun, Case, Customer, Draft, Message, Outbound, now
 from .dispatch import DispatchError, on_hold
@@ -153,8 +153,17 @@ class HoldingReplies:
             return "a teammate answered"
         return None
 
+    def _left_alone(self, case_id: str | None) -> str | None:
+        """Why Athena leaves this ticket to someone else (hands_off.reason), or None. It may write, so it is asked outside
+        any open session."""
+        with self.db.session() as s:
+            case = s.get(Case, case_id) if case_id else None
+        return hands_off.reason(self.athena, case, handled=True) if case is not None else None
+
     def claim(self, case_id: str) -> str | None:
         """Take this case's one holding reply before anything is written. Returns why it can't have one, or None."""
+        if (why := self._left_alone(case_id)) is not None:
+            return why
         with self.db.session() as s:
             case = s.get(Case, case_id)
             if (why := self._refusal(s, case)) is not None:
@@ -224,6 +233,7 @@ class HoldingReplies:
             why = None if had else self._refusal(s, s.get(Case, case_id))
         if had:
             return "ack", had  # the customer has the fixed text already: the same words twice help nobody
+        why = why or self._left_alone(case_id)
         if why is not None or not self.athena.offhours.alone_on(case_id):
             why = why or "someone is on shift now"
             log.info("no acknowledgment for %s: %s", case_id, why)
@@ -336,6 +346,8 @@ class HoldingReplies:
             raise DispatchError("a holding reply goes out only after its check passed")
         if not self.athena.offhours.alone_on(draft.case_id):
             raise DispatchError("someone is on shift for this product: answer the customer instead of holding them")
+        if (why := self._left_alone(draft.case_id)) is not None:
+            raise DispatchError(f"no holding reply: {why}")
         with self.db.session() as s:
             if (why := self._refusal(s, s.get(Case, draft.case_id))) is not None:
                 raise DispatchError(f"no holding reply: {why}")

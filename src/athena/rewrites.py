@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
-from . import no_reply, product_voice, quick_write, rework
+from . import no_reply, product_voice, quick_write, rework, rules
 from .db import Case, Customer, Draft, Message
 from .dispatch import WITHDRAWN
 from .events import SET_ASIDE
@@ -68,7 +68,7 @@ PRESETS: dict[str, Preset] = {
 
 
 def task(athena: Athena, draft: Draft, preset: Preset) -> str:
-    """What the writer is given, block by block. A new block (the team's own rules, say) is one more part here."""
+    """What the writer is given, block by block. A new block is one more part here."""
     with athena.db.session() as s:
         case = s.get(Case, draft.case_id)
         customer = s.get(Customer, case.customer_id) if case.customer_id else None
@@ -85,6 +85,8 @@ def task(athena: Athena, draft: Draft, preset: Preset) -> str:
         parts.append(product_voice.block(voice))
     if style := athena.learning.style_prompt(case.product_id):
         parts.append(f"<product_style>\n{style}\n</product_style>")
+    if block := rules.writing_block(athena, case.product_id):
+        parts.append(block)
     parts.append(f"The team's instruction: {preset.instruction}")
     return "\n\n".join(parts)
 

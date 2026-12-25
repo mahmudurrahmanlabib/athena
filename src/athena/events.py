@@ -105,6 +105,8 @@ class Intake:
         self.interceptors: list[Callable[[InboundEvent], Awaitable[IngestResult | None]]] = []
         # Whether a new case is acknowledged at once even with the SLA clock on (offhours.py: nobody is on shift)
         self.acknowledge_now: Callable[[str | None], bool] = lambda product_id: False
+        # Whether a new case may be acknowledged at all (hands_off.acknowledges: not one Athena leaves alone)
+        self.acknowledges: Callable[[str], bool] = lambda case_id: True
         self._in_flight: set[str] = set()  # events being handled right now, by idempotency key
 
     async def ingest(self, ev: InboundEvent) -> IngestResult:
@@ -352,7 +354,7 @@ class Intake:
         # A managed inbound webhook (scope_bound) never sends: not even the templated ack, whose destination is a thread the sender named
         at_once = not self.config.feature("owner_sla") or self.acknowledge_now(product_id)  # alone mode: nobody to answer first
         if created and acknowledge and self.config.policy.auto_acknowledge and at_once and not p.get("scope_bound"):
-            result.then.append(lambda: self.dispatcher.acknowledge(case_id))
+            result.then.append(lambda: self._acknowledge(case_id))
         meta = p.get("case_meta") if isinstance(p.get("case_meta"), dict) else {}
         if meta.get("marketplace"):  # a question, a customer's reply, or a review on a listing (AppSumo)
             where = f"{meta['marketplace']}" + (f" · {p.get('product')}" if p.get("product") else "")
@@ -366,6 +368,10 @@ class Intake:
             text = f"📩 {what} · {product_name or 'no product yet'}: {title}" + (f"\n> {excerpt}" if excerpt else "")
             result.then.append(lambda: self.dispatcher.notify_team(text, case=case_id, kind="new_message"))
         return result
+
+    async def _acknowledge(self, case_id: str) -> None:
+        if self.acknowledges(case_id):
+            await self.dispatcher.acknowledge(case_id)
 
     async def _on_voice_call(self, ev: InboundEvent) -> IngestResult:
         p = ev.payload
@@ -679,6 +685,8 @@ class Intake:
     async def _on_status(self, ev: InboundEvent) -> IngestResult:
         """The helpdesk changed the conversation's status, owner or number. The helpdesk is the record (D1): closed there
         is closed here, its assignee is the case's owner when Athena knows that person."""
+        from . import hands_off  # it imports this module
+
         p = ev.payload
         status = str(p.get("status") or "").strip().lower()
         identity = getattr(self.dispatcher, "identity", None)
@@ -717,10 +725,6 @@ class Intake:
                 # someone is writing a reply in the helpdesk (only that they are, never the text): SLA nudges hold off
                 case.meta = {**(case.meta or {}), "helpdesk_draft_by": p.get("drafting_by")}
                 changes["drafting_by"] = p.get("drafting_by")
-            if assignee_known:
-                from .hands_off import owner_changed  # it imports this module
-
-                owner_changed(case, p.get("assignee"))  # a ticket given away from a card came back (features.card_actions)
             if assignee is not None and case.assignee != assignee:
                 case.assignee = changes["assignee"] = assignee
             elif assignee_known and p.get("assignee") is None and case.assignee is not None:
@@ -728,8 +732,10 @@ class Intake:
                 changes["assignee"] = None
             if changes:
                 case.last_activity_at = now()
+            left = hands_off.follow_owner(self, s, case, ev, assignee)  # an owner Athena doesn't know
         if changes:
             self.db.audit(self.org_id, ev.source, "case.status_from_helpdesk", case_id, event_id=ev.event_id, **changes)
+        hands_off.audit_owner(self, ev, case_id, left)
         return IngestResult(event_id=ev.event_id, case_id=case_id)
 
     async def _on_generic(self, ev: InboundEvent) -> IngestResult:

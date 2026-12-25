@@ -142,6 +142,19 @@ async def test_alone_an_l3_draft_is_queued_and_the_customer_gets_one_holding_rep
     assert kinds(athena, case_id) == ["holding"]  # a second message, no second holding reply
 
 
+async def test_a_ticket_left_to_its_helpdesk_owner_gets_no_holding_reply(tmp_path, monkeypatch, night):
+    athena, jev = build(tmp_path, monkeypatch, script=says(GOOD), policy={"auto_acknowledge": False, "respect_helpdesk_owner": True})
+    case_id = await opened(athena)
+    with athena.db.session() as s:
+        s.get(Case, case_id).meta = {"helpdesk_assignee": {"id": "31", "name": "Nils"}}
+    await drafted(athena, case_id)
+    assert desk(athena).sent == [] and jev.asked == []
+    assert await athena.holding._acknowledge(case_id) == ("none", None)  # assigned while the holding reply was written
+    ack = athena.dispatcher.create_draft(kind="ack", body="We have it.", case_id=case_id, required_level=2, meta={"stage": "held"})
+    with pytest.raises(DispatchError, match="owns this ticket"):
+        athena.holding.guard(ack)
+
+
 async def test_covered_hours_send_no_holding_reply_and_queue_nothing(tmp_path, monkeypatch, night):
     night.alone = False
     athena, jev = build(tmp_path, monkeypatch)

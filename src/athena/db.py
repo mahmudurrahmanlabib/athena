@@ -455,4 +455,4 @@ def _sqlite_pragmas(dbapi_conn: Any, _record: Any) -> None:
 
 # Tables kept in their own modules (one per area, so phases built in parallel don't collide).
 # Tables kept in their own modules (one per area, so phases built in parallel don't collide).
-from . import db_access, db_accounts, db_attachments, db_automation, db_backups, db_connectors, db_evals, db_feedback, db_flags, db_github, db_inbound, db_learning, db_ledger, db_mcp, db_pager, db_posting, db_queue, db_releases, db_sources, db_storage, db_techwatch, db_watch  # noqa: E402,F401,I001
+from . import db_access, db_accounts, db_attachments, db_automation, db_backups, db_connectors, db_evals, db_feedback, db_flags, db_github, db_inbound, db_learning, db_ledger, db_mcp, db_pager, db_posting, db_queue, db_releases, db_rules, db_sources, db_storage, db_techwatch, db_watch  # noqa: E402,F401,I001

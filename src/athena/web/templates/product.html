@@ -122,6 +122,8 @@
 
       {{ pj.flags(flags, p, is_lead, csrf, '/products/' ~ p.id) }}
 
+      {% include "product_rules.html" %}
+
       {% include "product_access.html" %}
     </div>
 

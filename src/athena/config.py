@@ -138,6 +138,9 @@ class PolicyConfig(BaseModel):
     # A product's own settings.auto_assign wins over this.
     auto_assign: Literal["off", "suggest", "assign"] = "suggest"
     auto_assign_max_open: int = 15  # nobody is given another ticket while they hold this many waiting ones
+    # The helpdesk's owner counts even when Athena doesn't know them (hands_off.py): she writes no draft and sends no first
+    # reply on a ticket FreeScout has assigned to such a person, and withdraws the drafts that wait on it.
+    respect_helpdesk_owner: bool = False
     still_working_template: str = (
         "Hi {customer_name},\n\nA quick update: we're still working on your request (reference {case_id}) and haven't "
         "forgotten you. We'll reply as soon as we have a proper answer.\n\n— {sender_name}, {team_name}"

@@ -55,6 +55,7 @@ from .flags_api import flags_router
 from .knowledge import can_assign, is_lead, may_propose, may_read
 from .metrics_api import metrics_router
 from .recheck_api import recheck_router, withdrawn_on_case
+from .rules_web import rules_router
 from .search_api import search_router
 from .techwatch_api import techwatch_router
 from .views_api import views_router
@@ -805,6 +806,7 @@ def create_app(athena: Athena, *, run_loop: bool = True) -> FastAPI:
 
     # Products, sources, and onboarding (Phase 2; feature: product_onboarding).
     products_web.register(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)
+    app.include_router(rules_router(athena, reviewer, check_csrf))  # /products/{id}/rules: features.card_actions
     posting_web.register(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)  # feature: marketplace
     issues_web.register(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)  # feature: github_drafts
     releases_web.register(app, athena, reviewer=reviewer, page=page, check_csrf=check_csrf)  # feature: release_followups

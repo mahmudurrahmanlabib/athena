@@ -514,9 +514,11 @@ async def test_a_reply_card_has_the_new_rows_within_slacks_limits(tmp_path):
     assert [said(e) for e in two] == ["Quick rewrite", "More", "Edit in console"]
     more = two[1]
     assert (more["type"], more["action_id"]) == ("static_select", "athena_card_more")
-    assert [g["label"]["text"] for g in more["option_groups"]] == ["Snooze", "No reply needed"]
+    assert [g["label"]["text"] for g in more["option_groups"]] == ["Snooze", "No reply needed", "Teach a rule"]
     assert [(o["text"]["text"], o["value"]) for o in more["option_groups"][0]["options"]] == [
         ("1 hour", f"snooze_1h|{key}"), ("3 hours", f"snooze_3h|{key}"), ("Tomorrow 11:00", f"snooze_tomorrow|{key}")]
+    assert [(o["text"]["text"], o["value"]) for o in more["option_groups"][-1]["options"]] == [
+        ("How replies are written…", f"teach_writing|{key}"), ("Leave tickets like this alone…", f"teach_leave|{key}")]
     within_slacks_limits(card["blocks"])
 
     # The ticket where it lives stays the last link, and the longest ids a draft can have still fit.

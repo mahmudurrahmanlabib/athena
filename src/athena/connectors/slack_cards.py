@@ -10,8 +10,8 @@ and for a proposal to close without a reply:
 
     [Close, no reply] [Write a reply instead] [Closing reply] [Skip] [Edit in console] [FreeScout #4821]
 
-More is one menu (Slack draws its arrow); its groups hold the choices (`more_groups`): Snooze, No reply needed, Assign to. Every other card keeps today's row, and so does
-every card while the flag is off. `layout` is the one list all of this is built from: a new button, menu or group is
+More is one menu (Slack draws its arrow); its groups hold the choices (`more_groups`): Snooze, No reply needed, Assign
+to, Teach a rule. Every other card keeps today's row, and so does every card while the flag is off. `layout` is the one list all of this is built from: a new button, menu or group is
 one more line there, and what a press of it does goes in card_actions.py (ACTIONS, CHOICES).
 
 A button carries the draft, its revision and the start of its hash (chat_bot.approval_key), as Approve does. A menu
@@ -73,7 +73,8 @@ class Menu:
 
 
 def layout(kind: str = "reply") -> list[list[Press | Menu | str]]:
-    """The rows of a reply card, or of the card of a proposal to close without one, top to bottom, each from left to right: the one list its buttons and menus are in.
+    """The rows of a reply card, or of the card of a proposal to close without one, top to bottom, each from
+    left to right: the one list its buttons and menus are in.
     APPROVE and LINKS stand for today's buttons. A new button, menu or group is one more line here."""
     from .. import card_actions as do  # it imports the dispatcher, which imports the connectors
 
@@ -96,6 +97,7 @@ def more_groups() -> tuple[Group, ...]:
         Group("No reply needed", (("Close: spam", "close_spam"), ("Close: merged or duplicate", "close_duplicate"),
                                   ("Close: nothing to answer", "close_nothing"), ("Leave open, no reply", do.LEAVE_OPEN))),
         Group("Assign to", more=do.assignees),
+        Group("Teach a rule", (("How replies are written…", do.TEACH_WRITING), ("Leave tickets like this alone…", do.TEACH_LEAVE))),
     )
 
 
@@ -151,7 +153,7 @@ async def open_form(bot: Any, trigger: str, callback: str, title: str, inputs: l
 def _input(field: Any) -> dict[str, Any]:
     element: dict[str, Any] = {"action_id": field.name}
     if field.kind == "text":
-        element.update(type="plain_text_input", multiline=True, **({"max_length": field.max_length} if field.max_length else {}),
+        element.update(type="plain_text_input", multiline=field.multiline, **({"max_length": field.max_length} if field.max_length else {}),
                        **({"initial_value": field.value} if field.value else {}))
     else:
         options = [{"text": _words(words), "value": value} for words, value in field.choices[:MAX_OPTIONS]]
@@ -159,6 +161,7 @@ def _input(field: Any) -> dict[str, Any]:
         if (first := next((o for o in options if o["value"] == field.value), None)) is not None:
             element["initial_option"] = first
     return {"type": "input", "block_id": field.name, "label": {"type": "plain_text", "text": field.label}, "element": element,
+            "optional": field.optional,
             **({"hint": {"type": "plain_text", "text": field.hint}} if field.hint else {})}
 
 

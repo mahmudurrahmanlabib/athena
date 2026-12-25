@@ -29,6 +29,7 @@ meant something else, and now have a button of their own:
 - Assign to: a person on the ticket's inbox owns it, as with the console's Assign, and the draft waits for them.
   "Someone else in FreeScout" gives it to a FreeScout user Athena doesn't know: its drafts are dismissed and Athena
   leaves the ticket to them.
+- Teach a rule (teach.py): how replies are written, or which tickets Athena leaves alone, said once in a form.
 While a ticket is skipped or snoozed, no reply on it is scheduled to send itself, and one that was is not sent
 (autosend.py asks hands_off): a press that comes before auto-send has looked at the draft counts all the same.
 
@@ -57,6 +58,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any
 from weakref import WeakValueDictionary
 from zoneinfo import ZoneInfo
@@ -96,6 +98,7 @@ SNOOZE_1H, SNOOZE_3H, SNOOZE_TOMORROW = "snooze_1h", "snooze_3h", "snooze_tomorr
 SNOOZES: dict[str, timedelta | None] = {SNOOZE_1H: timedelta(hours=1), SNOOZE_3H: timedelta(hours=3), SNOOZE_TOMORROW: None}
 TOMORROW_AT = time(11, 0)
 SNOOZE_NS = "card_snoozes"
+TEACH_WRITING, TEACH_LEAVE = "teach_writing", "teach_leave"  # choices of the More menu, and with PREFIX the ids of their forms
 REPLY_KINDS = (*ANSWER_KINDS, "followup")  # a reply to a customer: the drafts whose card gets the new actions
 CARD_KINDS = (*REPLY_KINDS, no_reply.KIND)  # and a proposal to close without one, which gets a row of its own
 SKIP_REASON = "I'll handle it myself"  # why a skipped draft was dismissed, as its record and its case say it
@@ -151,6 +154,8 @@ class Input:
     choices: tuple[tuple[str, str], ...] = ()
     max_length: int | None = None
     hint: str = ""
+    optional: bool = False
+    multiline: bool = True  # free text: a box, or one line
 
 
 @dataclass
@@ -276,11 +281,12 @@ def check(callback: str, values: dict[str, str]) -> dict[str, str]:
     return found(values) if found is not None else {}
 
 
-async def _open(c: Click, callback: str, title: str, inputs: list[Input], *, submit: str = "Save") -> None:
-    """Open a form for the person who pressed. What it needs to find its card again travels in the form."""
+async def _open(c: Click, callback: str, title: str, inputs: list[Input], *, submit: str = "Save",
+                more: dict[str, str] | None = None) -> None:
+    """Open a form for the person who pressed. What it needs to find its card again travels in the form, with `more`."""
     from .connectors import slack_cards  # the one surface with forms like these
 
-    meta = {"key": c.key, "channel": c.channel, "ts": c.message_id, "thread": c.thread}
+    meta = {"key": c.key, "channel": c.channel, "ts": c.message_id, "thread": c.thread, **(more or {})}
     try:
         if not c.trigger or c.bot.surface != "slack":
             raise ValueError("no form can be shown here")
@@ -485,6 +491,24 @@ async def _assign_saved(c: Click, values: dict[str, str]) -> None:
     await cards.close(c.athena, c.draft_id, line)
 
 
+async def _teach(c: Click) -> None:
+    from . import teach  # it imports this module
+
+    await teach.open_form(c)
+
+
+async def _taught(bot: Any, **sent: Any) -> dict[str, str]:
+    from . import teach
+
+    return await teach.save(bot, **sent)
+
+
+def _teachable(values: dict[str, str]) -> dict[str, str]:
+    from . import teach
+
+    return teach.check(values)
+
+
 def _done_before(c: Click, found: Callable[[Draft], Any]) -> bool:
     """Whether the work of this press was done before it came (`found` gives something for its draft): the press was
     delivered twice, or someone else did the same a moment ago. Asked before the action runs."""
@@ -510,13 +534,16 @@ CHOICES: dict[str, Does] = {**{choice: Does("snooze", _snooze) for choice in SNO
                             **{choice: Does("rewrite", _rewrite, now=True) for choice in PRESETS},
                             **{choice: Does("close", _ask_close) for choice in CLOSES},
                             LEAVE_OPEN: Does("leave_open", _leave_open), ASSIGN: Does("assign", _assign),
-                            ASSIGN_ELSE: Does("assign", _assign_else, now=True)}
+                            ASSIGN_ELSE: Does("assign", _assign_else, now=True),
+                            TEACH_WRITING: Does("teach_writing", _teach, now=True), TEACH_LEAVE: Does("teach_leave", _teach, now=True)}
 # What each form does once it is sent in, by callback id: it is called with the bot, person, user, values and meta, and
 # returns field errors to show, or {} to close the form.
 FORMS: dict[str, Callable[..., Awaitable[dict[str, str]]]] = {
-    ASSIGN_FORM: _saves(_assign_saved), REDRAFT_FORM: _saves(_redraft_saved), EDIT_FORM: _saves(_edit_saved)}
+    ASSIGN_FORM: _saves(_assign_saved), REDRAFT_FORM: _saves(_redraft_saved), EDIT_FORM: _saves(_edit_saved),
+    PREFIX + TEACH_WRITING: partial(_taught, kind=TEACH_WRITING), PREFIX + TEACH_LEAVE: partial(_taught, kind=TEACH_LEAVE)}
 # What is checked before a form closes, by callback id: from its values, the errors to show by field.
-CHECKS: dict[str, Callable[[dict[str, str]], dict[str, str]]] = {REDRAFT_FORM: _check_note, EDIT_FORM: _check_edit}
+CHECKS: dict[str, Callable[[dict[str, str]], dict[str, str]]] = {
+    REDRAFT_FORM: _check_note, EDIT_FORM: _check_edit, PREFIX + TEACH_WRITING: _teachable, PREFIX + TEACH_LEAVE: _teachable}
 
 
 # ----- who may --------------------------------------------------------------------------------------------------------------
@@ -1101,8 +1128,8 @@ async def assign_in_helpdesk(athena: Athena, draft_id: str, revision: int, perso
         given = {"id": to, "name": name, "by": person.id}
         with athena.db.session() as s:
             row = s.get(Case, case.id)
-            row.assignee, row.meta = None, {**(row.meta or {}), hands_off.HELPDESK_ASSIGNEE: given}
-        hands_off.hold(athena, case, why="assigned", by=person.id)
+            row.assignee, row.meta = None, {**(row.meta or {}), hands_off.OWNER: given}
+        hands_off.hold(athena, case, why="assigned", by=person.id, to=to)
         try:
             dismissed = _dismiss(athena, draft, person, GIVEN_REASON.format(name=name), via)
         except Refused:  # someone decided the draft while FreeScout was asked: the ticket is theirs all the same
@@ -1122,7 +1149,7 @@ def _given(athena: Athena, draft: Draft, to: str) -> dict[str, Any] | None:
                                                 Draft.kind.in_(CUSTOMER_FACING_KINDS)).limit(1)) is not None
     if case is None or not to:
         return None
-    kept = (case.meta or {}).get(hands_off.HELPDESK_ASSIGNEE)
+    kept = (case.meta or {}).get(hands_off.OWNER)
     kept = kept if isinstance(kept, dict) and str(kept.get("id")) == to else None
     name = kept.get("name") if kept is not None else dict(helpdesk_people(athena, case)).get(to)
     if name and (by := _dismissed_by(draft, GIVEN_REASON.format(name=name))) is not None:
